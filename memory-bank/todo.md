@@ -1,5 +1,8 @@
 # Todo
 
+- P1 / Pending（2026-11-26，演示录制发现，未改代码）：`edit` 在不存在的父目录里新建文件时策略评估抛错并“failed closed”，模型拿到失败后这一轮直接结束、没有任何回复（复现：让智能体把脚本写到 `~/Desktop/x.py` 而该目录不存在）。建议父目录不存在时给出明确错误或先请求创建，并保证失败后模型继续回复。
+- P1 / Pending（2026-11-26）：用完整桌面包内置 CLI（`ELECTRON_RUN_AS_NODE=1 pspore-desktop resources/app.asar/dist/cli/main.js tui`）启动 TUI 时，`ensureRunning` 按调用进程重写用户服务单元并丢掉 `ELECTRON_RUN_AS_NODE=1`，守护进程反复以 Electron GUI 方式启动后退出，最终 `start-limit-hit`，桌面端 DISCONNECTED；重启桌面应用会写回正确单元。
+
 - P2 / Pending（2026-11-26，录制演示视频时在 0.1.47 ARM64 官方桌面包 + DeepSeek 上发现，未改代码）：`schedule` 工具描述没有任务 JSON 字段说明，模型逐字段试探（曾连续十余次 put），每次都弹 `schedule.write` 审批。建议在工具描述或参数 schema 里给出完整字段与示例。
 - P2 / Pending（2026-11-26）：agent 类定时任务的运行没有可打开的会话（run `sessionId` 为空，`notify` 来源为 `run:<id>`），通知卡片「进入会话」只回到当前会话；`local-notification` 投递的正文是英文 `Job … succeeded` / `Run finished with status …`，不含结果摘要。
 - P3 / Pending（2026-11-26）：智能体用 `schedule` 新建任务后，检查器「自动化」列表不自动刷新，需点顶栏刷新。
