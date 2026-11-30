@@ -7,7 +7,7 @@ import { userInfo } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
-import { CmdOutputDecoder, resolveWindowsShell, spawnWindowsShell, terminateWindowsTree, WINDOWS_PTY_UNAVAILABLE, windowsTaskkillPath, } from "./windows-shell.js";
+import { CmdOutputDecoder, resolveWindowsShell, spawnWindowsShell, terminateWindowsTree, WINDOWS_PIPE_SYNTAX_GUIDELINES, WINDOWS_PTY_UNAVAILABLE, windowsTaskkillPath, } from "./windows-shell.js";
 const PTY_BRIDGE_SOURCE = String.raw `
 const { spawn } = require("node:child_process");
 const shell = process.env.PSPORE_PTY_SHELL;
@@ -368,6 +368,9 @@ export class ShellService {
         }
         return undefined;
     }
+}
+export function pipeShellSyntaxGuidelines(platform = process.platform) {
+    return platform === "win32" ? WINDOWS_PIPE_SYNTAX_GUIDELINES : [];
 }
 export async function resolveUserShell(options = {}) {
     const env = options.env ?? process.env;

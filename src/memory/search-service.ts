@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
 import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
-import { basename, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import { decodeUnicodeText } from "../documents/plain-text.js";
+import { localPathKey, matchesLocalPathGlob, readOnlyOpenFlags } from "../platform/local-filesystem.js";
 import { atomicWriteJson } from "../storage/atomic.js";
 import { rankBm25 } from "./bm25.js";
 import { estimateTokens, tokenize } from "./tokenizer.js";
@@ -175,7 +175,7 @@ export class SearchService {
         (chunk) =>
           scopes.has(chunk.scope) &&
           (!prefix || isWithin(prefix, chunk.path)) &&
-          (!query.glob || matchesGlob(chunk.path, query.glob)),
+          (!query.glob || matchesLocalPathGlob(chunk.path, query.glob)),
       );
     const bm25 = new Map(
       rankBm25(
@@ -303,7 +303,7 @@ export async function searchExactText(options: ExactTextSearchOptions, signal?: 
       ? walkSearchFiles(root, root, signal)
       : metadata.isFile() && isTextCandidate(basename(root)) ? [root] : [];
   scan: for await (const path of candidates) {
-    if (options.glob && !matchesGlob(path, options.glob)) continue;
+    if (options.glob && !matchesLocalPathGlob(path, options.glob)) continue;
     const limit = Math.min(DEFAULT_MAX_FILE_BYTES, EXACT_SEARCH_MAX_READ_BYTES - searchedBytes);
     if (limit === 0) {
       truncated = true;
@@ -354,9 +354,9 @@ async function discoverCandidates(options: SearchServiceOptions, signal: AbortSi
   for (const { root, defaultScope } of roots) {
     for await (const canonical of walkSearchFiles(root, root, signal)) {
       const relativePath = relative(root, canonical).split(sep).join("/");
-      const memoryPath = process.platform === "win32" ? relativePath.toLowerCase() : relativePath;
+      const memoryPath = localPathKey(relativePath);
       const scope =
-        defaultScope === "workspace" && (memoryPath === (process.platform === "win32" ? "memory.md" : "MEMORY.md") || memoryPath.startsWith("memory/"))
+        defaultScope === "workspace" && (memoryPath === localPathKey("MEMORY.md") || memoryPath.startsWith("memory/"))
           ? "memory"
           : defaultScope;
       const existing = found.get(canonical);
@@ -397,8 +397,7 @@ async function readBoundedTextFile(path: string, limit: number, signal: AbortSig
   throwIfAborted(signal);
   const canonical = await canonicalSearchPath(path);
   if (!canonical || relative(path, canonical) !== "") return undefined;
-  const flags = process.platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW;
-  const handle = await open(path, flags).catch((error: unknown) => {
+  const handle = await open(path, readOnlyOpenFlags("no-follow")).catch((error: unknown) => {
     if (fileUnavailable(error)) return undefined;
     throw error;
   });
@@ -610,13 +609,6 @@ function validateQuery(query: SearchQuery): void {
   if (!Number.isSafeInteger(query.maxReturnedTokens) || query.maxReturnedTokens < 1) {
     throw new Error("Search maxReturnedTokens must be a positive safe integer");
   }
-}
-
-function matchesGlob(path: string, glob: string): boolean {
-  const normalize = (value: string) => process.platform === "win32" ? value.replaceAll("\\", "/").toLowerCase() : value;
-  const target = normalize(path);
-  const normalizedGlob = normalize(glob);
-  return posix.matchesGlob(target, isAbsolute(glob) ? normalizedGlob : `**/${normalizedGlob}`);
 }
 
 function limitTextByTokens(text: string, maxTokens: number): string {

@@ -9,7 +9,7 @@ import { StringDecoder } from "node:string_decoder";
 
 import {
   CmdOutputDecoder, resolveWindowsShell, spawnWindowsShell, terminateWindowsTree,
-  WINDOWS_PTY_UNAVAILABLE, windowsTaskkillPath,
+  WINDOWS_PIPE_SYNTAX_GUIDELINES, WINDOWS_PTY_UNAVAILABLE, windowsTaskkillPath,
 } from "./windows-shell.js";
 
 export type ShellMode = "pipe" | "pty";
@@ -464,6 +464,10 @@ export class ShellService {
     }
     return undefined;
   }
+}
+
+export function pipeShellSyntaxGuidelines(platform = process.platform): readonly string[] {
+  return platform === "win32" ? WINDOWS_PIPE_SYNTAX_GUIDELINES : [];
 }
 
 export async function resolveUserShell(options: ResolveShellOptions = {}): Promise<ResolvedShell> {

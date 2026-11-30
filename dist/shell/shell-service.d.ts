@@ -87,6 +87,7 @@ export declare class ShellService {
     run(request: ShellRequest, onChunk?: (chunk: ShellChunk) => void): Promise<ShellResult>;
     start(request: ShellRequest, onChunk?: (chunk: ShellChunk) => void): Promise<ShellProcessHandle>;
 }
+export declare function pipeShellSyntaxGuidelines(platform?: NodeJS.Platform): readonly string[];
 export declare function resolveUserShell(options?: ResolveShellOptions): Promise<ResolvedShell>;
 export declare function shellDisplayName(path: string): string;
 //# sourceMappingURL=shell-service.d.ts.map

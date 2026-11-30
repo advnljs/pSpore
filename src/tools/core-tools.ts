@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
-import { spawn } from "node:child_process";
-import { constants, type Stats } from "node:fs";
+import type { Stats } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
@@ -13,8 +12,10 @@ import {
   UnsupportedDocumentError,
 } from "../documents/extract.js";
 import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js";
-import { searchExactText, type SearchHit, type SearchScope, type SearchService } from "../memory/search-service.js";
-import { ShellService } from "../shell/shell-service.js";
+import type { SearchHit, SearchScope, SearchService } from "../memory/search-service.js";
+import { searchStandaloneText } from "../memory/standalone-search.js";
+import { localPathKey, readOnlyOpenFlags } from "../platform/local-filesystem.js";
+import { pipeShellSyntaxGuidelines, type ShellService } from "../shell/shell-service.js";
 import { atomicWriteFile } from "../storage/atomic.js";
 
 export interface CoreToolOptions {
@@ -252,7 +253,7 @@ export function createCoreTools(options: CoreToolOptions): readonly ToolDefiniti
       throwIfAborted(signal);
       const path = absolutePath(params.path, options.workspaceRoot);
       const target = join(await realpath(dirname(path)), basename(path));
-      const lockKey = process.platform === "win32" ? target.toLowerCase() : target;
+      const lockKey = localPathKey(target);
       const edit = (pendingEdits.get(lockKey) ?? Promise.resolve()).then(async () => {
         throwIfAborted(signal);
         const current = await currentFile(target, maxReadBytes, signal);
@@ -313,8 +314,7 @@ export function createCoreTools(options: CoreToolOptions): readonly ToolDefiniti
         };
       }
       const path = absolutePath(params.path ?? options.workspaceRoot, options.workspaceRoot);
-      const searchFiles = process.platform === "win32" ? searchExactText : runRipgrep;
-      const result = await searchFiles(
+      const result = await searchStandaloneText(
         {
           query: params.query,
           path,
@@ -349,9 +349,7 @@ export function createCoreTools(options: CoreToolOptions): readonly ToolDefiniti
     promptSnippet: "Run commands in the host shell",
     promptGuidelines: [
       "Use shell only when read, edit, or search cannot perform the task more safely.",
-      ...(process.platform === "win32" ? [
-        "Use Windows PowerShell syntax by default. When configured for Command Prompt, use cmd.exe syntax.",
-      ] : []),
+      ...pipeShellSyntaxGuidelines(),
     ],
     parameters: shellParameters,
     executionMode: "sequential",
@@ -394,70 +392,6 @@ export function createCoreTools(options: CoreToolOptions): readonly ToolDefiniti
   return [read, document, edit, search, shell];
 }
 
-interface RipgrepOptions {
-  query: string;
-  path: string;
-  glob?: string;
-  maxResults: number;
-  maxOutputBytes: number;
-}
-
-async function runRipgrep(options: RipgrepOptions, signal: AbortSignal | undefined) {
-  throwIfAborted(signal);
-  const args = ["--fixed-strings", "--with-filename", "--line-number", "--no-heading", "--color", "never"];
-  if (options.glob) args.push("--glob", options.glob);
-  args.push("--", options.query, options.path);
-  const child = spawn("rg", args, { stdio: ["ignore", "pipe", "pipe"] });
-  const chunks: Buffer[] = [];
-  let capturedBytes = 0;
-  let completeLines = 0;
-  let truncated = false;
-  const capture = (chunk: Buffer | string) => {
-    if (truncated) return;
-    const buffer = Buffer.from(chunk);
-    let end = Math.min(buffer.length, options.maxOutputBytes - capturedBytes);
-    if (completeLines === options.maxResults) end = 0;
-    for (let index = 0; index < end; index++) {
-      if (buffer[index] === 10 && ++completeLines === options.maxResults) {
-        end = index + 1;
-        break;
-      }
-    }
-    const accepted = buffer.subarray(0, end);
-    chunks.push(accepted);
-    capturedBytes += accepted.byteLength;
-    if (accepted.byteLength < buffer.byteLength) {
-      truncated = true;
-      child.kill("SIGTERM");
-    }
-  };
-  child.stdout.on("data", capture);
-  child.stderr.resume();
-  const abort = () => child.kill("SIGTERM");
-  signal?.addEventListener("abort", abort, { once: true });
-  try {
-    const { code, error } = await new Promise<{ code: number | null; error?: Error }>((resolveResult) => {
-      let spawnError: Error | undefined;
-      child.once("error", (error) => {
-        spawnError = error;
-      });
-      child.once("close", (code) => resolveResult({ code, ...(spawnError ? { error: spawnError } : {}) }));
-    });
-    if (error) throw error;
-    if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("Search aborted");
-    if (code !== 0 && code !== 1 && !truncated) throw new Error(`ripgrep exited with code ${String(code)}`);
-    const output = Buffer.concat(chunks).toString("utf8").trimEnd();
-    return {
-      output: `${output}${truncated ? "\n[pSpore: search output truncated]" : ""}`.trimStart(),
-      matchCount: output ? output.split("\n").length : 0,
-      capturedBytes,
-      truncated,
-    };
-  } finally {
-    signal?.removeEventListener("abort", abort);
-  }
-}
-
 async function currentFile(path: string, maxBytes: number, signal: AbortSignal | undefined): Promise<{
   sha256: string; mode: number; content?: Buffer;
 }> {
@@ -479,8 +413,7 @@ async function readFileSnapshot(path: string, maxBytes: number, signal: AbortSig
   const original = await stat(path);
   if (!original.isFile()) throw new Error(`Not a regular file: ${path}`);
   if (original.size > maxBytes) throw new Error(`File exceeds read limit of ${maxBytes} bytes: ${path}`);
-  const flags = process.platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NONBLOCK;
-  const file = await open(path, flags);
+  const file = await open(path, readOnlyOpenFlags("nonblocking"));
   try {
     const metadata = await file.stat();
     const changed = () => new Error(`File changed while being read: ${path}`);

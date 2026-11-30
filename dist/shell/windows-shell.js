@@ -16,6 +16,9 @@ if ($?) { exit $LASTEXITCODE }
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 exit 1`, "utf16le").toString("base64");
 export const WINDOWS_PTY_UNAVAILABLE = "PTY mode is unavailable on Windows. Use pipe mode for non-interactive commands.";
+export const WINDOWS_PIPE_SYNTAX_GUIDELINES = [
+    "Use Windows PowerShell syntax by default. When configured for Command Prompt, use cmd.exe syntax.",
+];
 function isFullyQualifiedPath(path) {
     return /^[a-z]:[\\/]|^\\\\[^\\]+\\[^\\]+\\/i.test(path);
 }

@@ -1,5 +1,7 @@
 # Module: Memory and Search
 
+独立文件搜索入口为 `src/memory/standalone-search.ts`。Windows 使用已有 Node exact，POSIX 使用 ripgrep。共享索引和文件工具从 `src/platform/local-filesystem.ts` 获取路径比较、glob 与打开标志。回归测试见 `test/integration/host-filesystem.test.ts`。
+
 ## 模块职责
 
 构造稳定 pinned context，管理受控记忆写入，索引 workspace/project/session 文本，并提供 exact + BM25 检索和引用读取。

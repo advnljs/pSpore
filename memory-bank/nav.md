@@ -101,6 +101,8 @@
 | `src/sessions/session-catalog.ts` | 持久根会话目录、legacy 最近会话迁移与 Pi JSONL 路径边界 |
 | `src/policy/` | capability/risk、审批持久化、scope grant 与 Pi tool gate |
 | `src/tools/core-tools.ts` | read/document/edit/search/shell 固定基础工具 |
+| `src/platform/local-filesystem.ts` | 文件比较键、按本机语法匹配 glob、快照和索引读取的打开标志 |
+| `src/memory/standalone-search.ts` | 没有索引服务时，按平台选择内嵌 Node 搜索或 ripgrep |
 | `src/documents/` | 文档正文抽取：按魔数分派到 OOXML(zip)/OLE 复合文档/PDF/纯文本，`extract.ts` 是唯一入口 |
 | `src/articles/` | 长文文稿：版本文件、段落 diff、预览节流、txt/docx 转换。面板在 `src/desktop/renderer/article-panel.ts`，导出在 `src/desktop/article-export.ts` |
 | `src/articles/writer.ts` / `writer-context.ts` | article write 普通文本流与参考上下文隔离；正文走私有进度，回执识别/单次重试，成功后保存版本 |

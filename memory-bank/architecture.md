@@ -1,5 +1,7 @@
 # Architecture
 
+文件工具共用编辑、摘要、检索和权限流程。文件名比较、glob 语法和只读打开标志由 `platform/local-filesystem.ts` 提供。独立搜索适配器选择 Windows 的 Node 实现或 POSIX 的 ripgrep；模型收到的解释器说明由 shell 接口提供。
+
 ## Windows 10 x64 试用版（2026-11-30）
 
 GUI、TUI 与 CLI 在 `createUserService` 处选择平台生命周期。Windows 在当前登录会话启动包内控制台 Node，正常客户端退出后保留 Daemon，协议停止或用户注销时结束。Linux 使用原 systemd user service。Windows 私有本机通讯使用 loopback、每实例密钥和 TLS-PSK，命名管道仅用于单实例互斥。POSIX socket 和 Windows 实现承载同一 v1 协议。Node 文件工具、Pi 会话、Kernel、审批与调度共用。

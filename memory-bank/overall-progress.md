@@ -1,5 +1,11 @@
 # Overall Progress
 
+## 2026-11-30 18:34 CST — 文件系统接口收敛与 Windows 双核对照
+
+- 文件工具和索引服务共用平台文件名、glob 和打开标志接口。独立搜索把平台选择放在检索入口，shell 适配器给出对应解释器的用法；Agent 上层继续共用同一组工具。独立 Linux 测试及新旧行为重放通过，包含实际 ripgrep、标准错误、截断、取消、Unicode 路径、POSIX 符号链接和 Windows 分支选择。详见本机 `.cache/win10-gui/build/qa-contracts/host-interface-75483eb/`。
+- 同一 Win10 系统盘、3 GiB 内存与同一 201bcbd 安装，在 2 vCPU 下从正常 NTFS 入口冷启，约 4 分 40 秒进入在线桌面，两会话可见；设置读到之前保存的模型。桌面从托盘正常退出后 CLI 仍见原 Agent，显式停止返回 inactive。1 vCPU 的 90 秒失败已有独立记录。两组时间均来自 Apple ARM64 上 QEMU TCG 模拟 x64。
+- 75483eb 的独立 npm 包从 Git 重建 615 个文件，全套 Linux 检查 361 通过、10 按平台跳过、0 失败。真实 160×45 TUI、审批、隔离后台与重连通过。Win32 权限矩阵在此之后独立运行；下一完整安装候选包含本阶段新文件接口。npm 尚未发布。
+
 ## 2026-11-30 18:22 CST — 独立复现冷启动故障与构建 Win32 候选
 
 - 同一 Win10 普通用户在 1 vCPU、3 GiB 下从 NTFS 安装目录正常冷启 `201bcbd`，90 秒后报告私有工作区检查超时，关闭错误窗口后安装目录相关进程全部退出。这排除了先前测试将进程工作目录设为 FAT 是充分原因。证据见本机 `.cache/win10-gui/evidence/operator-201-cold-error-visible.png`。

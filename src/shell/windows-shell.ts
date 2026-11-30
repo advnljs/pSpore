@@ -23,6 +23,9 @@ exit 1`,
 ).toString("base64");
 
 export const WINDOWS_PTY_UNAVAILABLE = "PTY mode is unavailable on Windows. Use pipe mode for non-interactive commands.";
+export const WINDOWS_PIPE_SYNTAX_GUIDELINES = [
+  "Use Windows PowerShell syntax by default. When configured for Command Prompt, use cmd.exe syntax.",
+] as const;
 
 function isFullyQualifiedPath(path: string): boolean {
   return /^[a-z]:[\\/]|^\\\\[^\\]+\\[^\\]+\\/i.test(path);
