@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { parseConfig } from "../config/config.js";
 import { atomicWriteFile, atomicWriteJson } from "../storage/atomic.js";
 import { loadConfig } from "../storage/home.js";
+import { validateModel } from "./llm-model-validation.js";
 import { decodeLlmSettingsUpdate, isCustomHeaderName, PROVIDER_OPTIONS, RESERVED_HEADER_NAMES, } from "./llm-settings.js";
 import { apiKeyCredentialPath, cookieCredentialPath, credentialReference, headerCredentialPath, isManagedCredentialReference, modelConfigRecord as record, readModelsFile, } from "./managed-model-credentials.js";
 const DEFAULT_PROVIDER = "deepseek";
@@ -17,10 +18,12 @@ export class LlmSettingsService {
     #home;
     #paths;
     #platform;
-    constructor(home, paths, platform = process.platform) {
+    #validator;
+    constructor(home, paths, platform = process.platform, validator = validateModel) {
         this.#home = home;
         this.#paths = paths;
         this.#platform = platform;
+        this.#validator = validator;
     }
     /**
      * Mirrors the daemon's own gate: without a persisted model it answers every prompt
@@ -236,14 +239,7 @@ export class LlmSettingsService {
             const authPath = join(temporaryDirectory, "auth.json");
             await atomicWriteJson(modelsPath, models, 0o600);
             await atomicWriteJson(authPath, {}, 0o600);
-            const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
-            const runtime = await ModelRuntime.create({ authPath, modelsPath, refreshOnCreate: false });
-            if (!runtime.getModel(provider, model)) {
-                throw new Error(`Model ${provider}/${model} is not built in; enable custom model and select a compatible API`);
-            }
-            const compositionError = runtime.getError();
-            if (compositionError)
-                throw new Error(`Model configuration is invalid: ${compositionError}`);
+            await this.#validator({ authPath, modelsPath, provider, model });
         }
         finally {
             await rm(temporaryDirectory, { recursive: true, force: true });

@@ -7,6 +7,7 @@ import { resolvePsporeHome } from "../config/config.js";
 import { serviceLaunchSpec } from "../service/service-launch.js";
 import { createUserService } from "../service/user-service.js";
 import { IndexingSettingsService } from "../settings/indexing-settings-service.js";
+import { createProcessModelValidator } from "../settings/llm-model-validator-process.js";
 import { LlmSettingsService } from "../settings/llm-settings-service.js";
 import { BYPASS_PERMISSION_MODE } from "../settings/llm-settings.js";
 import { initializePsporeHome } from "../storage/home.js";
@@ -31,6 +32,8 @@ let notifications;
 let daemonSupervisor;
 let systemService;
 let settingsService;
+let modelValidator;
+let savingModelSettings;
 let unsubscribeBridge;
 let rendererUrl = "";
 let exitCode = 0;
@@ -53,6 +56,9 @@ export async function startDesktop(options, startupWindow) {
     await startup.setMessage(mt("正在唤醒本地助手"));
     if (shuttingDown)
         return;
+    let validationLaunch = {
+        executable: process.execPath, environment: { ELECTRON_RUN_AS_NODE: "1" },
+    };
     if (arguments_.smokeDirectory && process.platform !== "win32") {
         // The visual harness owns an isolated temporary daemon and must never
         // register persistent services in the developer's real user manager.
@@ -70,6 +76,7 @@ export async function startDesktop(options, startupWindow) {
             electron: true,
             ...(app.isPackaged ? { resourcesPath: process.resourcesPath } : {}),
         });
+        validationLaunch = launch;
         systemService = createUserService(home, launch);
         const service = systemService;
         const ensured = await runDesktopSmokeStep(windowsSmoke, "Start or reuse the Agent", () => service.ensureRunning(launch));
@@ -92,7 +99,8 @@ export async function startDesktop(options, startupWindow) {
         },
     });
     bridge.start();
-    settingsService = new LlmSettingsService(home, paths);
+    modelValidator = createProcessModelValidator(validationLaunch);
+    settingsService = new LlmSettingsService(home, paths, process.platform, modelValidator.validate);
     const indexingService = new IndexingSettingsService(home, paths);
     await startup.setMessage(mt("正在整理工作空间"));
     if (shuttingDown)
@@ -286,7 +294,9 @@ function installIpc(target, daemonBridge, desktopSettings, indexingSettings) {
         const update = decodeDesktopLlmSettingsUpdate(candidate);
         const indexingUpdate = indexingCandidate === undefined ? undefined : decodeDesktopIndexingSettingsUpdate(indexingCandidate);
         return withSettingsSave(async () => {
-            const settings = await desktopSettings.save(update);
+            const saving = desktopSettings.save(update);
+            savingModelSettings = saving;
+            const settings = await saving.finally(() => { savingModelSettings = undefined; });
             let indexing;
             let notice = bypassNotice(settings);
             if (indexingUpdate) {
@@ -1715,6 +1725,8 @@ export function requestShutdown(code) {
     notifications?.dispose();
     notifications = undefined;
     void (async () => {
+        await modelValidator?.close();
+        await savingModelSettings?.catch(() => undefined);
         await bridge?.stop();
         // Production GUI is only a shell. The system service intentionally keeps
         // sessions, automation, and integrations alive after every window closes.

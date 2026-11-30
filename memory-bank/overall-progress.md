@@ -1,5 +1,12 @@
 # Overall Progress
 
+## 2026-11-30 20:08 CST — 桌面模型校验 V4 隔离候选
+
+- 在 `9fe5ccf1` 的独立 `codex/win10-settings-candidate` 分支应用冻结 V4 补丁，更新 `src/desktop/application.ts`、`src/settings/` 中的共享校验和桌面子进程、对应 `dist/` 及五项独立回归测试。长期空闲及父端停顿后正确换进程，延迟的成功应答仍有效。子进程收到请求后异常退出时不自动重放；超时和 GUI 关闭中断校验时不写配置或凭据。
+- macOS 上 `npm run build`、`npm run typecheck` 与设置、桌面 IPC、CLI、TUI、模拟 Windows 凭据及子进程定向测试通过，共 45 项，0 失败，0 跳过。独立复验在真实进程回收场景中确认父端暂停后，下一次校验可首轮切换进程并成功。
+- 同一候选用固定 Node、Electron 和锁定依赖在隔离 worktree 离线打包成功，候选 ZIP 的 SHA-256 为 `ea36fb46e68603abcd63eecebb3bbe42a599aae6ac23e596b4f3a8257f08ecc8`。
+- Win10 V4 原生设置保存、闲置回收和 GUI 重连仍待独立验收。已有 4720d04 安装结果及更早的 V2 对照保留原状态。候选仅在本地分支，未发布。
+
 ## 2026-11-30 19:40 CST — 系统策略边界与原生契约
 
 - 在 4720d04 的 Win10 22H2 普通用户安装上，原生契约首次 41 项中 39 通过。两个测试把 POSIX 语法预期用于 Windows。明确两个测试的平台输入并补上 Windows 原有审批、技能读写边界后，原版本单独复跑策略组 9/9 通过。两轮的 16 个产品文件均与冻结 ZIP 一致。文件、shell、审批、传输、NTFS、守卫锁和合成凭据共 41 项及一个并发文件探针取得通过记录，没有跳过项。原始结果与跨次对照保存在本机 `.cache/win10-gui/evidence/4720d04-installed/contract-aggregate-audit.json`。

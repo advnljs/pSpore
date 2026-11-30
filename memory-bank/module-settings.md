@@ -8,6 +8,8 @@
 
 - `src/settings/llm-settings.ts`
 - `src/settings/llm-settings-service.ts`
+- `src/settings/llm-model-validation.ts` 提供共享的 Pi 模型校验。
+- `src/settings/llm-model-validator-process.ts` 和 `src/settings/llm-model-validator-child.ts` 管理 GUI 校验子进程和应答。回归覆盖见 `test/unit/model-validator-process.test.ts`。
 
 ## 关键文件
 
@@ -43,6 +45,8 @@
 - `permissionMode` 与模型设置走同一 `save()`，写入 `config.permissions.mode`，不改动 `rules` 与 `approvalTimeoutMs`；`allow_all`（CLI/TUI 别名 `bypass`）跳过全部审批，必须在三端都给出风险说明，且不得宣称为沙箱。
 - `autoCompactionTriggerTokens` 是 active context 的直接触发长度，默认 `100000`；达到阈值调用 Pi 原生 `compact()`。`reserveTokens` 仍负责模型 context hard limit 前的安全余量，`keepRecentTokens` 决定压缩后保留内容。三项均限制为正整数且不超过 `1000000`，旧配置缺 `triggerTokens` 时读取默认值。
 - 保存到 owned Daemon 的客户端会安全重启并重连；external Daemon 只提示 restart-required。
+- V4 候选的 GUI 保存将同一校验交给按需启动的子进程，CLI 与 TUI 直接调用共享校验。每次均读取该次保存的私有模型草稿和空认证文件。校验成功后才能写入配置、模型目录和凭据。超时或 GUI 退出会回收子进程并清理草稿，已经发送的请求失败时由调用方决定是否重试。
+- 连续保存可复用已加载的 SDK。校验最多等待 90 秒，30 秒复用期自请求发出时计算，父端暂停后从同一事件循环继续处理也会在发送前回收过期进程。Win10 V4 原生验收待定。
 
 ## 常见修改点
 
