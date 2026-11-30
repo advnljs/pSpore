@@ -1,5 +1,12 @@
 # Overall Progress
 
+## 2026-11-30 17:59 CST — 双向审批字节、客户端退出与设置失败复现
+
+- Win10 `6f03313` 的普通桌面及 ConHost 共用同一 Agent 和会话。GUI 发起、TUI 批准后测试文件从 35 字节变为预期的 38 字节。TUI 发起、GUI 拒绝后另一测试文件的原始 34 字节及 SHA-256 完全相同。两个决定均获得模型续轮。关闭桌面至托盘、恢复、显式退出桌面及正常 `/quit` 终端之后，CLI 仍看到相同的 ready 实例与两个会话；显式停止后状态为 inactive。原始文件、摘要、状态及时间线见本机 `.cache/win10-gui/evidence/6f03313-interactive/`。
+- Win10 的 GUI 设置读取同一份私有 `config.json` 时，两次 .NET 权限验证均达到 90 秒上限，面板最终报告读取失败。正常 GUI 冷启动也出现过同一路径的超时。此缺陷仍在排查，当前不能签收设置或冷启动。ConHost 帮助页前后的截图也未证明翻页成功。独立对照见 `.cache/win10-gui/build/qa-desktop/windows-linux-6f03313-visual.md`。
+- 新提交 `201bcbd` 在两个 ZIP 间逐文件核对，19,497 个成员中仅共享的 `dist/ui/tui/view.js` 有变化。Linux 重新构建、371 项检查（361 通过、0 失败、10 跳过）及全新 npm prefix 的真实 160×45 TUI 通过。确认新标题、Downloads 提示，双 CLI 与会话恢复通过，尚未发布 npm。
+- 本机 Windows 已安装并能从系统盘正常启动。移除了已卸载、可从原微软地址和原 SHA-256 重新获取的 5.2 GiB 安装镜像，以及退役的中间诊断光盘。虚拟机目录实占由约 20 GiB 降至约 15 GiB。运行中的系统盘、图形桌面、样本和证据均在该目录，日常启动使用 `Start.command`。
+
 ## 2026-11-30 17:40 CST — Windows 生产客户端的首次双端审批
 
 - Win10 在 TUI 中启动隔离 Agent，再从安装目录打开正常的 `pSpore.exe`。GUI 与 TUI 同时在线并显示 CLI 创建的同一个会话。实际键盘通过会话搜索、Esc 和 Shift+Enter 两行草稿。GUI 发起允许写入的请求，TUI 显示同一编辑审批，输入 `/approve` 后看到批准和模型续轮。原始截图在 `.cache/win10-gui/evidence/6f03313-gui-online.png`、`6f03313-tui-approval-granted.png`。拒绝与最终字节验证继续进行。
