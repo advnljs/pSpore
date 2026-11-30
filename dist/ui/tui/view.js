@@ -155,7 +155,7 @@ export function renderTuiSnapshot(state, width = 160, height = 45, input = "", o
     const configuredModel = selected?.model ?? state.configuredModel;
     const model = configuredModel ? `${configuredModel.provider}/${configuredModel.model}` : "model not configured";
     const top = paint(`┌${"─".repeat(innerWidth)}┐`, "border", color);
-    const header = fullRow(sideBySide(` ${paint("∴", "brand", color)} ${paint("pSpore", "brand", color)}  ${paint("LOCAL COWORK AGENT", "faint", color)}`, `${paint(state.connected ? "● ONLINE" : "○ OFFLINE", state.connected ? "live" : "muted", color)}   ${paint(model, "model", color)} `, innerWidth), innerWidth);
+    const header = fullRow(sideBySide(` ${paint("pSpore", "brand", color)}  ${paint("LOCAL COWORK AGENT", "faint", color)}`, `${paint(state.connected ? "● ONLINE" : "○ OFFLINE", state.connected ? "live" : "muted", color)}   ${paint(model, "model", color)} `, innerWidth), innerWidth);
     const activeState = activeWorkLabel(state, animationFrame);
     const context = fullRow(sideBySide(` ${paint("session", "faint", color)} ${paint(shortId(state.selectedSessionId), "lichen", color)}   ${paint(activeState, selected?.status === "running" ? "honey" : "muted", color)}`, `${stat("context", selected?.context ? `~${formatTokens(selected.context.tokens)}` : "—", color)}   ${stat("total", formatTokens(selected?.usage.total ?? 0), color)}   ${stat("rev", String(state.kernel.revision), color)}   ${stat("approvals", String(metrics.pendingApprovals), color)} `, innerWidth), innerWidth);
     const offset = options.scrollOffset ?? 0;
@@ -424,7 +424,7 @@ function bracketedPaste(data) {
 const SPINNER_FRAMES = [".", "o", "O", "o"];
 const ROLE_GUTTER = 8;
 const EXAMPLE_TASKS = [
-    "organise ~/Downloads: archive last week's files by type, plan first",
+    "plan how to archive last week's files from my Downloads folder by type",
     "find the 10 largest directories on this machine",
     "every day at 09:00, summarise yesterday's log errors into memory",
 ];

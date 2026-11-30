@@ -1,5 +1,11 @@
 # Overall Progress
 
+## 2026-11-30 17:40 CST — Windows 生产客户端的首次双端审批
+
+- Win10 在 TUI 中启动隔离 Agent，再从安装目录打开正常的 `pSpore.exe`。GUI 与 TUI 同时在线并显示 CLI 创建的同一个会话。实际键盘通过会话搜索、Esc 和 Shift+Enter 两行草稿。GUI 发起允许写入的请求，TUI 显示同一编辑审批，输入 `/approve` 后看到批准和模型续轮。原始截图在 `.cache/win10-gui/evidence/6f03313-gui-online.png`、`6f03313-tui-approval-granted.png`。拒绝与最终字节验证继续进行。
+- 此前由实验启动器从结果卷启动 GUI，私有目录验证在 90 秒后失败。后续由 Windows 的普通 `start` 从本机 NTFS 包目录打开成功，当时 TUI 和 Agent 已在线。两轮的工作目录和后台状态不同，分别保留记录，继续复测正常冷启动。首次模型请求使用回环合成服务，来宾日志已记录真实到达。
+- 独立对照发现 Windows 10 传统控制台的字体无法显示终端标题的装饰字符。共享标题改为直接显示 pSpore，下载目录示例改为两平台都能理解的自然语言。改动在 `src/ui/tui/view.ts` 和 `test/unit/tui-store-view.test.ts`，本地构建、类型检查和 19 项定向测试通过。传统控制台的可见宽度与缓冲宽度还要分别测量。
+
 ## 2026-11-30 17:20 CST — 固定候选 6f03313 的独立 Linux 与 Win10 安装验收
 
 - Linux 普通用户从固定 Git archive 重建，`npm run check` 共 371 项，361 通过、10 跳过、0 失败。所有重新生成的 dist 文件均与提交逐字相同。从干净 prefix 冷安装候选后，两种 CLI 名称均可用，160×45 TUI 通过真实 systemd 服务实测流式回复、跨客户端一次性批准写入、退出再进入后同实例恢复会话。此处模型为本地合成 SSE 服务。

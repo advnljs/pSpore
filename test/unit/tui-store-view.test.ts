@@ -437,7 +437,7 @@ describe("TUI 160x45 snapshot", () => {
     if (process.env["PSPORE_PRINT_TUI_SNAPSHOT"] === "1") process.stderr.write(`\n${screen}\n`);
     assert.match(screen, /\u001b\[38;5;109m/);
     assert.match(screen, /\u001b\[38;5;151m/);
-    assert.match(plain, /pSpore  LOCAL COWORK AGENT/);
+    assert.match(plain, /^│ pSpore  LOCAL COWORK AGENT/m);
     assert.match(plain, /deepseek\/deepseek-v4-flash/);
     assert.match(plain, /CONVERSATION  agent:child-1/);
     assert.match(plain, /pSpore  child result in progress/);
@@ -455,7 +455,7 @@ describe("TUI 160x45 snapshot", () => {
     assert.match(plain, /\/config setup/);
     assert.match(plain, /to child-1 › inspect workspace/);
     assert.match(plain, /context\s+—\s+total/);
-    assert.equal(createHash("sha256").update(screen).digest("hex"), "f01e161cc0bf9c3227b018176e8a23929627367bc86232883969c3b9376e0444");
+    assert.equal(createHash("sha256").update(screen).digest("hex"), "b7e6a30a3a9e21438c78a6899e95bf614935372b8e45534eae8804ebe7d708b1");
   });
 
   test("labels every follow-up with the requested queue and direct-send wording", () => {
@@ -639,6 +639,7 @@ describe("TUI 160x45 snapshot", () => {
     const screen = renderTuiSnapshot(store.snapshot(), 96, 30, "", { color: false }).join("\n");
     assert.match(screen, /deepseek\/deepseek-v4-flash/);
     assert.doesNotMatch(screen, /model not configured/);
+    assert.match(screen, /plan how to archive last week's files from my Downloads folder by type/);
   });
 });
 
