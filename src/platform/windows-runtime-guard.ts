@@ -8,7 +8,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { assertWindowsPrivateDirectory } from "./windows-private-storage.js";
 
 /** Use the Windows kernel to release the guard when its owning process exits. */
-export async function acquireWindowsRuntimeGuard(path: string, deadline?: number): Promise<() => Promise<void>> {
+export async function acquireWindowsRuntimeGuard(
+  path: string, deadline?: number, mode: "wait" | "try" = "wait",
+): Promise<() => Promise<void>> {
   const pending = (cause?: unknown) => new Error(`The pSpore Agent is still starting or stopping in ${dirname(dirname(path))}`, { cause });
   const remaining = () => deadline === undefined ? undefined : Math.ceil(deadline - performance.now());
   const timeout = remaining();
@@ -35,7 +37,8 @@ export async function acquireWindowsRuntimeGuard(path: string, deadline?: number
       });
     } catch (error) {
       const afterBind = remaining();
-      if (afterBind === undefined || !(error instanceof Error && "code" in error && error.code === "EADDRINUSE")) throw error;
+      if (mode === "try" || afterBind === undefined ||
+          !(error instanceof Error && "code" in error && error.code === "EADDRINUSE")) throw error;
       if (afterBind <= 0) throw pending(error);
       await delay(Math.min(250, afterBind));
     }

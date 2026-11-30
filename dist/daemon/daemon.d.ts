@@ -10,6 +10,8 @@ export interface DaemonRuntimeFactoryContext {
     tools: readonly ToolDefinition[];
     skillPaths: () => Promise<readonly string[]>;
 }
+export type AgentStartupPhase = "initialize-home" | "acquire-lock" | "load-model-runtime" | "restore-sessions" | "publish-endpoint";
+export type ReportAgentStartup = (phase: AgentStartupPhase) => void;
 export interface StartDaemonOptions {
     home: string;
     runtimeFactory?: (context: DaemonRuntimeFactoryContext) => Promise<AgentRuntimePort>;
@@ -17,6 +19,7 @@ export interface StartDaemonOptions {
     idFactory?: () => string;
     scheduled?: true;
     onHomeInitialized?: (paths: PsporePaths) => Promise<void>;
+    onStartupProgress?: ReportAgentStartup;
     onWarning?: (message: string) => void;
 }
 export declare class PsporeDaemon {

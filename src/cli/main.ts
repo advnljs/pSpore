@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 
 import type { SessionView } from "../domain/runtime.js";
 import { parseConfig, type PsporeConfig } from "../config/config.js";
+import type { ReportAgentStartup } from "../daemon/daemon.js";
 import type { KernelState } from "../kernel/state.js";
 import { ProtocolClient } from "../protocol/client.js";
 import { resolvePsporeHome } from "../config/config.js";
@@ -139,7 +140,7 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
   }
 }
 
-async function runDaemon(home: string, scheduled = false): Promise<number> {
+async function runDaemon(home: string, scheduled = false, report?: ReportAgentStartup): Promise<number> {
   const { PsporeDaemon } = await import("../daemon/daemon.js");
   let logFile: FileHandle | undefined;
   let pendingLog = Promise.resolve();
@@ -162,6 +163,7 @@ async function runDaemon(home: string, scheduled = false): Promise<number> {
   try {
     const daemon = await PsporeDaemon.start({
       home,
+      ...(report === undefined ? {} : { onStartupProgress: report }),
       ...(scheduled ? {
         scheduled: true,
         onHomeInitialized: async (paths: PsporePaths) => {

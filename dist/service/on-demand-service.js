@@ -7,12 +7,16 @@ import { localConnectTimeoutMs } from "../platform/local-transport.js";
 import { acquireWindowsRuntimeGuard } from "../platform/windows-runtime-guard.js";
 import { ProtocolClient } from "../protocol/client.js";
 import { psporePaths } from "../storage/home.js";
-import { adoptOnDemandChild, agentStartupGuardPath, managedWorkspaceEnv, startupClaim, startupPermit } from "./on-demand-ownership.js";
+import { adoptOnDemandChild, agentStartupGuardPath, managedWorkspaceEnv, startupClaim, startupContended, startupPermit } from "./on-demand-ownership.js";
+import { createAgentStartupDeadline, isStartupProgress } from "./on-demand-startup.js";
 import { WindowsLogonTask } from "./windows-logon-task.js";
 const START_TIMEOUT_MS = process.platform === "win32" ? 300_000 : 30_000;
+const WINDOWS_START_MAX_MS = 600_000;
 const STOP_TIMEOUT_MS = process.platform === "win32" ? 120_000 : 30_000;
 const PROBE_TIMEOUT_MS = localConnectTimeoutMs ?? 2_500;
 const CONCURRENT_START_GRACE_MS = process.platform === "win32" ? 120_000 : 5_000;
+const COMPETING_GUARD_PROBE_MS = 10_000;
+const STARTUP_IPC_DRAIN_MS = 1_000;
 const ENDPOINT_POLL_MS = 125;
 const FIRST_PROBE_RETRY_MS = 250;
 const MAX_PROBE_RETRY_MS = 2_000;
@@ -255,7 +259,7 @@ export class OnDemandService {
             throw error;
         }
     }
-    async #instance(record, deadline, shutdown = false) {
+    async #instance(record, deadline, shutdown = false, signal) {
         if (!record || (!shutdown && record.state !== "ready" && record.state !== "degraded"))
             return undefined;
         // Service callers initialize the private run directory before probing it.
@@ -270,19 +274,23 @@ export class OnDemandService {
             throw error;
         }
         const remaining = deadline - performance.now();
-        if (remaining <= 0)
+        if (remaining <= 0 || signal?.aborted)
             return undefined;
         const client = new ProtocolClient({
             socketPath: this.#paths.socket,
             clientId: `service-${randomUUID()}`,
             connectTimeoutMs: Math.min(PROBE_TIMEOUT_MS, remaining),
         });
+        const interrupt = () => { void client.close(); };
+        signal?.addEventListener("abort", interrupt, { once: true });
         try {
             let hello;
             try {
                 hello = await client.connect();
             }
             catch (error) {
+                if (signal?.aborted)
+                    return undefined;
                 const code = error instanceof Error && "code" in error ? String(error.code) : "";
                 if (["ENOENT", "ECONNREFUSED", "ECONNRESET", "EPIPE", "ETIMEDOUT"].includes(code) || /^ERR_(?:SSL|TLS)_/.test(code))
                     return undefined;
@@ -309,17 +317,83 @@ export class OnDemandService {
             return instanceId;
         }
         finally {
+            signal?.removeEventListener("abort", interrupt);
             await client.close();
         }
     }
     async #launchAndWait(spec, deadline) {
         const log = await open(this.#log, "a", 0o600);
         const managed = process.platform === "win32";
+        const progress = managed ? createAgentStartupDeadline(deadline - START_TIMEOUT_MS, START_TIMEOUT_MS, WINDOWS_START_MAX_MS) : undefined;
+        const probeInterrupt = managed ? new AbortController() : undefined;
         let child;
         let exited;
+        let closed;
         let failure;
-        let exitedAt;
+        let exit;
+        let competing;
         let cleanupStarted = false;
+        let claimed = false;
+        let lockContended = false;
+        let ownEndpointPublished = false;
+        const startupDeadline = () => progress?.deadline ?? deadline;
+        const startupStage = () => ownEndpointPublished
+            ? "authenticating the published Agent endpoint"
+            : progress?.stage ?? (claimed ? "waiting for the permitted Agent to enter its workspace" : "waiting for the Agent startup claim");
+        const earlyExitDeadline = () => exit ? exit.at + CONCURRENT_START_GRACE_MS : Infinity;
+        const launch = {
+            deadline: () => Math.min(startupDeadline(), managed ? earlyExitDeadline() : Infinity),
+            ended: async () => {
+                if (failure) {
+                    if (!managed)
+                        throw failure;
+                    throw new Error(`Unable to start the pSpore Agent while ${startupStage()}: ${failure.message}. See ${this.#log}`, { cause: failure });
+                }
+                if (!exit)
+                    return false;
+                if (managed) {
+                    try {
+                        if (competing === undefined) {
+                            if (!lockContended && closed) {
+                                // Node can report process exit before delivering the last IPC message.
+                                const timer = new AbortController();
+                                try {
+                                    await Promise.race([
+                                        closed,
+                                        delay(Math.min(STARTUP_IPC_DRAIN_MS, Math.max(0, launch.deadline() - performance.now())), undefined, { signal: timer.signal }),
+                                    ]);
+                                }
+                                finally {
+                                    timer.abort();
+                                }
+                            }
+                            competing = lockContended || await hasCompetingDaemon(this.#paths.lock, launch.deadline());
+                        }
+                    }
+                    catch (error) {
+                        const reason = error instanceof Error ? error.message : String(error);
+                        throw new Error(`${launch.error().message}. Could not verify another Agent: ${reason}`, { cause: error });
+                    }
+                    if (!competing)
+                        return true;
+                }
+                return performance.now() > earlyExitDeadline();
+            },
+            error: () => {
+                if (!progress)
+                    return new Error(`Daemon failed to become ready. See ${this.#log}`);
+                if (exit) {
+                    const result = exit.signal ? `signal ${exit.signal}` : `exit code ${exit.code}`;
+                    return new Error(`The pSpore Agent exited before becoming ready while ${startupStage()} (${result}). See ${this.#log}`);
+                }
+                return new Error(`Daemon failed to become ready while ${startupStage()}. See ${this.#log}`);
+            },
+            ...(probeInterrupt === undefined ? {} : {
+                probeSignal: probeInterrupt.signal,
+                probing: (record) => { if (record.pid === child?.pid)
+                    ownEndpointPublished = true; },
+            }),
+        };
         try {
             try {
                 const launched = spawn(spec.executable, [...spec.args], {
@@ -331,33 +405,45 @@ export class OnDemandService {
                 child = launched;
                 child.on("error", error => { failure = error; });
                 exited = new Promise(resolve => {
-                    launched.once("exit", () => {
-                        exitedAt = performance.now();
+                    launched.once("exit", (code, signal) => {
+                        exit = { at: performance.now(), code, signal };
+                        probeInterrupt?.abort();
                         resolve();
                     });
                 });
                 if (managed)
+                    closed = new Promise(resolve => { launched.once("close", () => resolve()); });
+                if (managed)
                     child.on("message", message => {
-                        if (message === startupClaim)
+                        if (message === startupClaim && !claimed && !exit) {
+                            claimed = true;
                             launched.send(startupPermit, error => { if (error)
                                 failure = error; });
+                        }
+                        else if (claimed) {
+                            if (message === startupContended)
+                                lockContended = true;
+                            else if (!exit && isStartupProgress(message))
+                                progress?.observe(message, performance.now());
+                        }
                     });
             }
             finally {
                 await log.close();
             }
-            const ready = await this.#waitForAgent(deadline, undefined, false, () => {
-                if (failure)
-                    throw failure;
-                // A concurrent client may have launched the winning daemon independently.
-                return exitedAt !== undefined && performance.now() - exitedAt > CONCURRENT_START_GRACE_MS;
-            });
+            const ready = await this.#waitForAgent(deadline, undefined, false, launch);
             if (ready.pid !== child.pid) {
                 cleanupStarted = true;
                 await stopLaunchedChild(child, exited);
             }
             else if (managed) {
-                await adoptOnDemandChild(child, AbortSignal.timeout(Math.max(1, Math.ceil(deadline - performance.now()))));
+                try {
+                    await adoptOnDemandChild(child, AbortSignal.timeout(Math.max(1, Math.ceil(startupDeadline() - performance.now()))));
+                }
+                catch (error) {
+                    const reason = error instanceof Error ? error.message : String(error);
+                    throw new Error(`Could not complete the pSpore Agent startup handoff: ${reason}. See ${this.#log}`, { cause: error });
+                }
             }
         }
         catch (startError) {
@@ -376,15 +462,20 @@ export class OnDemandService {
             child?.unref();
         }
     }
-    async #waitForAgent(deadline, replacedInstance, scheduled, launchEnded) {
+    async #waitForAgent(deadline, replacedInstance, scheduled, launch) {
         let lastProbedInstance;
         let probeRetryMs = FIRST_PROBE_RETRY_MS;
-        while (performance.now() < deadline) {
+        const deadlineAt = () => launch?.deadline() ?? deadline;
+        while (performance.now() < deadlineAt()) {
+            const ownedChildExited = launch?.probeSignal?.aborted;
+            if (ownedChildExited && await launch?.ended())
+                break;
             const record = await this.#record();
             let waitMs = ENDPOINT_POLL_MS;
             if (record && (!scheduled || record.scheduled) && record.instanceId !== replacedInstance &&
                 (record.state === "ready" || record.state === "degraded")) {
-                if (await this.#instance(record, deadline))
+                launch?.probing?.(record);
+                if (await this.#instance(record, deadlineAt(), false, ownedChildExited ? undefined : launch?.probeSignal))
                     return record;
                 if (record.instanceId !== lastProbedInstance)
                     probeRetryMs = FIRST_PROBE_RETRY_MS;
@@ -392,11 +483,34 @@ export class OnDemandService {
                 waitMs = probeRetryMs;
                 probeRetryMs = Math.min(probeRetryMs * 2, MAX_PROBE_RETRY_MS);
             }
-            if (launchEnded?.())
+            if (!ownedChildExited && await launch?.ended())
                 break;
-            await delay(Math.min(waitMs, Math.max(0, deadline - performance.now())));
+            await delay(Math.min(waitMs, Math.max(0, deadlineAt() - performance.now())));
         }
-        throw new Error(`Daemon failed to become ready. See ${this.#log}`);
+        throw launch?.error() ?? new Error(`Daemon failed to become ready. See ${this.#log}`);
+    }
+}
+async function hasCompetingDaemon(lock, deadline) {
+    if (performance.now() >= deadline)
+        return false;
+    try {
+        await lstat(lock);
+    }
+    catch (error) {
+        if (hasCode(error, "ENOENT"))
+            return false;
+        throw error;
+    }
+    const verificationDeadline = Math.min(deadline, performance.now() + COMPETING_GUARD_PROBE_MS);
+    try {
+        const release = await acquireWindowsRuntimeGuard(lock, verificationDeadline, "try");
+        await release();
+        return false;
+    }
+    catch (error) {
+        if (hasCode(error, "EADDRINUSE"))
+            return true;
+        throw error;
     }
 }
 async function stopLaunchedChild(child, exited) {

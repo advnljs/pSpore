@@ -50,6 +50,9 @@ export interface DaemonRuntimeFactoryContext {
   skillPaths: () => Promise<readonly string[]>;
 }
 
+export type AgentStartupPhase = "initialize-home" | "acquire-lock" | "load-model-runtime" | "restore-sessions" | "publish-endpoint";
+export type ReportAgentStartup = (phase: AgentStartupPhase) => void;
+
 export interface StartDaemonOptions {
   home: string;
   runtimeFactory?: (context: DaemonRuntimeFactoryContext) => Promise<AgentRuntimePort>;
@@ -57,6 +60,7 @@ export interface StartDaemonOptions {
   idFactory?: () => string;
   scheduled?: true;
   onHomeInitialized?: (paths: PsporePaths) => Promise<void>;
+  onStartupProgress?: ReportAgentStartup;
   onWarning?: (message: string) => void;
 }
 
@@ -138,9 +142,11 @@ export class PsporeDaemon {
     // Use the same validated configuration that selected the workspace for
     // this startup. A second read can mix runtime settings from a newer file
     // with directories initialized using the previous workspace.
+    options.onStartupProgress?.("initialize-home");
     const { config, paths } = await initializePsporeHome(options.home);
     await options.onHomeInitialized?.(paths);
     const logWarning = options.onWarning ?? warn;
+    options.onStartupProgress?.("acquire-lock");
     const lock = await acquireDaemonLock(paths.lock, clock());
     let gateway: LocalGateway | undefined;
     let application: AgentApplication | undefined;
@@ -276,6 +282,7 @@ export class PsporeDaemon {
         ...createMcpTools(mcpControl),
       ];
       const tools = toolsFor("main");
+      options.onStartupProgress?.("load-model-runtime");
       const runtime = options.runtimeFactory
         ? await options.runtimeFactory({ paths, config, toolGate, tools, skillPaths: () => extensions?.skillPaths() ?? Promise.resolve([]) })
         : await PiRuntimeAdapter.create({
@@ -370,7 +377,9 @@ export class PsporeDaemon {
       });
       await scheduler.initialize();
       application.setAutomation(scheduler);
+      options.onStartupProgress?.("restore-sessions");
       const sessionRestoreFailures = await application.restoreRootSessions();
+      options.onStartupProgress?.("publish-endpoint");
       gateway = new LocalGateway({
         socketPath: paths.socket,
         instanceId: lock.instanceId,

@@ -10,6 +10,8 @@ GUI、TUI 与 CLI 在 `createUserService` 处选择平台生命周期。Windows 
 
 详细设计和验收范围见 [Windows 10 设计](../docs/windows-10.md)。
 
+Windows 按需适配器在父子 IPC 上判断启动进展。它复用 Node 模块读取和公共 Agent 启动阶段，用有界期限区分持续推进、静默及进程退出。核心只提供可选的阶段回调。ready 验证、进程交接、Linux 用户服务和显式登录任务各沿用原有入口。
+
 V4 候选把桌面设置的 Pi 校验移出 Electron 主进程，在 Windows 复用嵌入 Node，在 Linux 复用 Electron 的 Node 启动规范。GUI、TUI 和 CLI 共用模型校验与写盘顺序。桌面子进程只接收请求编号、私有草稿路径和模型标识，复用 SDK 加载，每次重新校验后返回同一请求编号。进程在闲置、超时或 GUI 退出时回收，退出等待校验草稿清理。Win10 V4 原生验收待定。
 
 `platform/local-transport.ts` 负责连接、监听、握手取消和关闭，`ProtocolClient`、`LocalGateway` 共用原协议。Windows NTFS 所有者、权限和重解析点核验集中在随包的 Win32 x64 小程序。嵌入 Node 在运行前检查程序摘要。助手通过同一个只请求 READ_CONTROL 的文件句柄检查 NTFS 对象类型、重解析点和 ACL；读取失败会中止调用。GUI 和 TUI 继续使用同一配置服务、权限策略、文件工具和会话服务。Windows 按需启动；显式注册登录任务使用普通用户的交互令牌。Linux 客户端自动连接时，只有同一构建且经核实健康的既有服务才能跨 Node 与 Electron 运行器复用。

@@ -120,7 +120,7 @@ export async function runCli(argv = process.argv.slice(2)) {
             throw new CliError(`Unknown command: ${command}\n\n${helpText()}`);
     }
 }
-async function runDaemon(home, scheduled = false) {
+async function runDaemon(home, scheduled = false, report) {
     const { PsporeDaemon } = await import("../daemon/daemon.js");
     let logFile;
     let pendingLog = Promise.resolve();
@@ -143,6 +143,7 @@ async function runDaemon(home, scheduled = false) {
     try {
         const daemon = await PsporeDaemon.start({
             home,
+            ...(report === undefined ? {} : { onStartupProgress: report }),
             ...(scheduled ? {
                 scheduled: true,
                 onHomeInitialized: async (paths) => {

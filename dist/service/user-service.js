@@ -16,7 +16,7 @@ export function runUserDaemon(home, args, run) {
     const workspace = process.env[managedWorkspaceEnv];
     if (process.platform === "win32" && process.send && workspace) {
         delete process.env[managedWorkspaceEnv];
-        return runManagedOnDemandDaemon(home, workspace, () => run(home));
+        return runManagedOnDemandDaemon(home, workspace, report => run(home, false, report));
     }
     return run(home);
 }

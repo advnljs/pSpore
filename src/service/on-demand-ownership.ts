@@ -2,12 +2,16 @@ import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { join } from "node:path";
 
+import type { ReportAgentStartup } from "../daemon/daemon.js";
 import { acquireWindowsRuntimeGuard } from "../platform/windows-runtime-guard.js";
+import { DaemonAlreadyRunningError } from "../storage/daemon-lock.js";
 import { psporePaths } from "../storage/home.js";
+import { isStartupProgress, reportManagedAgentStartup } from "./on-demand-startup.js";
 
 export const managedWorkspaceEnv = "PSPORE_ON_DEMAND_WORKSPACE";
 export const startupClaim = "pspore:startup-claim";
 export const startupPermit = "pspore:startup-permit";
+export const startupContended = "pspore:startup-contended";
 const startupAdopt = "pspore:startup-adopt";
 const startupAdopted = "pspore:startup-adopted";
 
@@ -18,9 +22,14 @@ export function agentStartupGuardPath(run: string): string {
 /** Transfer an authenticated, ready Agent out of the launcher's temporary ownership. */
 export async function adoptOnDemandChild(child: ChildProcess, signal: AbortSignal): Promise<void> {
   if (!child.connected) throw new Error("The pSpore Agent exited before it could finish starting");
+  signal.throwIfAborted();
   const wait = new AbortController();
   const cancelled = AbortSignal.any([signal, wait.signal]);
-  const adopted = once(child, "message", { signal: cancelled });
+  let receive!: (message: unknown) => void;
+  const adopted = new Promise<unknown>(resolve => {
+    receive = message => { if (!isStartupProgress(message)) resolve(message); };
+    child.on("message", receive);
+  });
   const disconnected = once(child, "disconnect", { signal: cancelled }).then(() => {
     throw new Error("The pSpore Agent disconnected before completing startup");
   });
@@ -28,15 +37,20 @@ export async function adoptOnDemandChild(child: ChildProcess, signal: AbortSigna
     const sent = new Promise<never>((_, reject) => {
       child.send(startupAdopt, error => { if (error) reject(error); });
     });
-    const [message] = await Promise.race([adopted, disconnected, sent]);
+    const message = await Promise.race([adopted, disconnected, sent]);
     if (message !== startupAdopted) throw new Error("Invalid pSpore Agent startup acknowledgement");
   } finally {
+    child.off("message", receive);
     wait.abort();
   }
 }
 
 /** The launcher holds its guard until a ready Agent has accepted the transfer. */
-export async function runManagedOnDemandDaemon(home: string, workspace: string, run: () => Promise<number>): Promise<number> {
+export async function runManagedOnDemandDaemon(
+  home: string,
+  workspace: string,
+  run: (report: ReportAgentStartup) => Promise<number>,
+): Promise<number> {
   if (!process.send || !process.connected) throw new Error("The pSpore Agent launcher is no longer available");
   const abandon = () => process.exit(1);
   process.once("disconnect", abandon);
@@ -61,7 +75,20 @@ export async function runManagedOnDemandDaemon(home: string, workspace: string, 
     if (message !== startupPermit) throw new Error("Invalid pSpore Agent startup permission");
     process.once("message", adopt);
     process.chdir(workspace);
-    return await run();
+    return await reportManagedAgentStartup(message => {
+      if (process.connected) process.send?.(message, error => { if (error && process.connected) abandon(); });
+    }, line => { process.stderr.write(line); }, run);
+  } catch (error) {
+    const send = process.send;
+    if (error instanceof DaemonAlreadyRunningError && process.connected && send) {
+      try {
+        // The kernel guard can be contended before the other Agent publishes its lock file.
+        await new Promise<void>(resolve => { send.call(process, startupContended, () => resolve()); });
+      } finally {
+        throw error;
+      }
+    }
+    throw error;
   } finally {
     process.off("disconnect", abandon);
     process.off("message", adopt);

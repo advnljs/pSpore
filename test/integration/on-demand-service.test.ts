@@ -93,6 +93,23 @@ test("a failed pre-endpoint launch waits for its own child to exit", { timeout: 
   }
 });
 
+test("Windows reports its own early exit when no other Agent holds the lock", {
+  skip: process.platform !== "win32", timeout: 120_000,
+}, async () => {
+  const home = await mkdtemp(join(homedir(), ".ps-rdy-"));
+  const { paths } = await initializePsporeHome(home);
+  const spec = {
+    executable: process.execPath, args: ["-e", "process.exit(23)"], workingDirectory: paths.workspace,
+  };
+  try {
+    const manager = new OnDemandService(home, spec);
+    await assert.rejects(manager.ensureRunning(spec), /exited before becoming ready.*exit code 23/);
+    assert.equal((await manager.status()).active, false);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("Windows stop waits for another process's startup guard and recovers when it exits", {
   skip: process.platform !== "win32", timeout: 120_000,
 }, async () => {
