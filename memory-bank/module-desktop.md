@@ -202,3 +202,5 @@ preload 仅暴露：
 ## Windows 桌面冒烟验收
 
 便携包的 `src/desktop/windows-smoke.ts` 在 1920 × 1080 CSS 像素下，检查 renderer 隔离、CLI 创建的会话、已加载的设置弹层、返回焦点及输入框实际响应。在发布验收中还需查看设置和工作区两张原图。物理桌面分辨率和 Windows 缩放比例单独记录。
+
+普通桌面在 bootstrap、排队事件处理和第一帧界面完成后标记可交互。作业、资源、子 agent、MCP、工具及技能列表随后在后台刷新。连接新实例会重新取数；过期回复不覆盖当前连接的列表或用户最新的提示。Linux 与 Windows 使用同一个 renderer。

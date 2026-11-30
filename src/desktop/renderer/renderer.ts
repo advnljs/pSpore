@@ -75,6 +75,7 @@ let initialized = false;
 let versions: DesktopVersions | undefined;
 let jobs: JobDefinition[] = [];
 let resources: ResourceCatalogEntry[] = [];
+let sideDataRequest = 0;
 /** The fixed tools this build ships, as reported by the daemon. */
 let builtinTools: { name: string; label?: string; description?: string }[] = [];
 /** Every skill new sessions are offered, and the ones found but not loaded. */
@@ -370,18 +371,27 @@ const unsubscribe = window.pspore.subscribe((frame) => {
   if (frame.kind === "event") articles.onEvent(frame.event);
   if (!initialized) queuedFrames.push(frame);
   else {
-    store.applyFrame(frame);
-    if (frame.kind === "notification.open" && !frame.sessionId) {
-      setPanelState("inspector", true);
-      selectInspectorTab("activity");
-    }
+    const previousConnection = frame.kind === "connection" ? store.snapshot().connection : undefined;
+    applyDesktopFrame(frame);
     // The selection can change without anyone clicking: a restored session
     // arrives with the first snapshot, and a reconnect replaces it. The panel
     // no-ops when nothing changed.
     articles.onSessionChanged();
     scheduleRender();
+    if (frame.kind === "connection" && frame.connection.phase === "connected"
+      && (previousConnection?.phase !== "connected" || previousConnection.instanceId !== frame.connection.instanceId)) {
+      refreshSideDataInBackground();
+    }
   }
 });
+
+function applyDesktopFrame(frame: DesktopFrame): void {
+  store.applyFrame(frame);
+  if (frame.kind === "notification.open" && !frame.sessionId) {
+    setPanelState("inspector", true);
+    selectInspectorTab("activity");
+  }
+}
 
 window.addEventListener("beforeunload", unsubscribe, { once: true });
 
@@ -396,18 +406,19 @@ async function initialize(): Promise<void> {
     store.applyBootstrap(bootstrap);
     articles.onSessionChanged();
     initialized = true;
-    for (const frame of queuedFrames.splice(0)) store.applyFrame(frame);
+    for (const frame of queuedFrames.splice(0)) applyDesktopFrame(frame);
     articles.onSessionChanged();
     render();
-    await refreshSideData();
   } catch (error) {
     initialized = true;
     store.setNotice(t("桌面初始化失败：{message}", { message: toError(error).message }));
     render();
+    return;
   } finally {
     document.documentElement.dataset["ready"] = "true";
     playIntroOnce();
   }
+  refreshSideDataInBackground();
 }
 
 function playIntroOnce(): void {
@@ -1176,23 +1187,37 @@ function waitForConnection(): Promise<boolean> {
   });
 }
 
-async function refreshSideData(): Promise<void> {
+function refreshSideDataInBackground(): void {
+  void refreshSideData(false).catch((error) => console.error("Desktop list refresh failed", error));
+}
+
+async function refreshSideData(announce = true): Promise<void> {
+  const request = ++sideDataRequest;
   const snapshot = store.snapshot();
   if (snapshot.stableConnection.phase !== "connected") {
-    store.setNotice(t("守护进程离线；重连后会自动刷新列表"));
-    render();
+    if (announce) {
+      store.setNotice(t("守护进程离线；重连后会自动刷新列表"));
+      render();
+    }
     return;
   }
-  store.setNotice(t("正在刷新计划任务与受信资源…"));
-  render();
-  const results = await Promise.allSettled([
-    window.pspore.dispatch({ action: "jobs.list" }),
-    window.pspore.dispatch({ action: "resources.list" }),
-    window.pspore.dispatch({ action: "agents.list" }),
-    window.pspore.dispatch({ action: "mcp.servers" }),
-    window.pspore.dispatch({ action: "tools.list" }),
-    window.pspore.dispatch({ action: "skills.catalog" }),
-  ]);
+  const notice = announce ? t("正在刷新计划任务与受信资源…") : snapshot.notice;
+  if (announce) {
+    store.setNotice(notice);
+    render();
+  }
+  const commands: DesktopCommand[] = [
+    { action: "jobs.list" },
+    { action: "resources.list" },
+    { action: "agents.list" },
+    { action: "mcp.servers" },
+    { action: "tools.list" },
+    { action: "skills.catalog" },
+  ];
+  const results = await Promise.allSettled(commands.map(async (command) => window.pspore.dispatch(command)));
+  const current = store.snapshot();
+  if (request !== sideDataRequest || current.connection.phase !== "connected"
+    || current.connection.instanceId !== snapshot.stableConnection.instanceId) return;
   const toolResult = results[4];
   if (toolResult?.status === "fulfilled" && Array.isArray(toolResult.value)) {
     builtinTools = toolResult.value.filter(isBuiltinTool);
@@ -1210,7 +1235,9 @@ async function refreshSideData(): Promise<void> {
     resources = resourceResult.value.filter(isResourceEntry);
   }
   const failures = results.filter((result) => result.status === "rejected");
-  store.setNotice(failures.length ? t("有 {length} 项列表刷新失败", { length: failures.length }) : t("列表已刷新"));
+  if (current.notice === notice && (announce || failures.length > 0)) {
+    store.setNotice(failures.length ? t("有 {length} 项列表刷新失败", { length: failures.length }) : t("列表已刷新"));
+  }
   render();
 }
 
@@ -2494,7 +2521,7 @@ function renderIntegrations(snapshot: DesktopStoreSnapshot): void {
         kind: health.kind,
         name: health.name,
         expectedDigest: health.digest,
-      }, refreshSideData));
+      }, () => refreshSideData()));
       disable.disabled = !connected;
       actions.append(disable);
       item.append(actions);
