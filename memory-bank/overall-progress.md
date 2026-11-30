@@ -1,5 +1,12 @@
 # Overall Progress
 
+## 2026-11-30 17:20 CST — 固定候选 6f03313 的独立 Linux 与 Win10 安装验收
+
+- Linux 普通用户从固定 Git archive 重建，`npm run check` 共 371 项，361 通过、10 跳过、0 失败。所有重新生成的 dist 文件均与提交逐字相同。从干净 prefix 冷安装候选后，两种 CLI 名称均可用，160×45 TUI 通过真实 systemd 服务实测流式回复、跨客户端一次性批准写入、退出再进入后同实例恢复会话。此处模型为本地合成 SSE 服务。
+- 独立桌面验收验证了两个键盘修复。帮助末页按 Esc 后可见原回复第 65 行，能继续收取新回复。分别移除中间、末尾和唯一索引目录，焦点按预期落到下一项、上一项或“添加目录”，Esc 均关闭对话框并恢复顶栏焦点。Linux 使用生产 Electron 客户区 1920×1080、真实 xterm，Colima 中使用测试专用的 Chromium 沙箱启动参数。报告为 `.cache/win10-gui/build/qa-desktop/acceptance-6f03313.md`。
+- 最终 Windows ZIP 为 232,925,282 字节，SHA-256 `9bab654a09fb0bf1a50a3ad83f7c0881938cfe1ab596e4fc3c134cb2a54593a0`。Win10 普通用户先把固定基线 ZIP 解压到本地 NTFS，核对旧字节后更新 9 个文件，又从来宾逐文件验证安装目录的全部 19,497 个文件与最终 ZIP 匹配，结果为 exit 0。证据为 `.cache/win10-gui/evidence/6f03313-installed/installed.json`。
+- npm 候选含 615 个文件，SHA-256 `fb80d687b240cb09cc93c3347c7a184df0bd54e8d6c49ceba7fbc30e7023d34d`。公开 registry 的 `latest` 仍是 0.1.47。Win10 实际客户端互通、服务和公开发布另行验收。
+
 ## 2026-11-30 17:10 CST — 桌面和终端的键盘返回路径
 
 - 独立验收从 `b9740b0` 重建后，在 Linux 1920×1080 的生产桌面和 160×45 的真实 xterm 复现了两条键盘路径。帮助页翻到末尾后按 Esc 会把旧偏移带入会话，移除最后一个索引目录后焦点会落到设置对话框以外。两端的实例复用、双向设置同步、重连、托盘和索引提示的中英文显示通过。原始记录见本机 `.cache/win10-gui/build/qa-desktop/acceptance-b9740b09.md`。
