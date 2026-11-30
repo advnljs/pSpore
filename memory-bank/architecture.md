@@ -6,7 +6,7 @@ GUI、TUI 与 CLI 在 `createUserService` 处选择平台生命周期。Windows 
 
 详细设计和验收范围见 [Windows 10 设计](../docs/windows-10.md)。
 
-`platform/local-transport.ts` 负责连接、监听、握手取消和关闭，`ProtocolClient`、`LocalGateway` 共用原协议。Windows NTFS 所有者、权限和重解析点核验集中在随包的 .NET 小程序。嵌入 Node 在运行前检查程序摘要。GUI 和 TUI 继续使用同一配置服务、权限策略、文件工具和会话服务。Windows 按需启动；显式注册登录任务使用普通用户的交互令牌。Linux 客户端自动连接时，只有同一构建且经核实健康的既有服务才能跨 Node 与 Electron 运行器复用。
+`platform/local-transport.ts` 负责连接、监听、握手取消和关闭，`ProtocolClient`、`LocalGateway` 共用原协议。Windows NTFS 所有者、权限和重解析点核验集中在随包的 Win32 x64 小程序。嵌入 Node 在运行前检查程序摘要。助手通过同一个只请求 READ_CONTROL 的文件句柄检查 NTFS 对象类型、重解析点和 ACL；读取失败会中止调用。GUI 和 TUI 继续使用同一配置服务、权限策略、文件工具和会话服务。Windows 按需启动；显式注册登录任务使用普通用户的交互令牌。Linux 客户端自动连接时，只有同一构建且经核实健康的既有服务才能跨 Node 与 Electron 运行器复用。
 
 ## 2026-11-24 长命令不阻塞同一连接
 

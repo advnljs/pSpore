@@ -8,8 +8,7 @@ import { promisify } from "node:util";
 import helperAsset from "./private-storage/asset.json" with { type: "json" };
 
 const runFile = promisify(execFile);
-// A cold .NET process can take more than 30 seconds while the desktop and Agent start together.
-// Callers with a shorter deadline still cancel this process through their own signal.
+// This caps the helper's runtime. Callers can pass a signal with a shorter deadline.
 export const windowsStorageVerificationTimeoutMs = 90_000;
 const HELPER_ERROR_MARKER = "PSPORE_STORAGE_ERROR:";
 

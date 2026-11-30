@@ -2,7 +2,7 @@
 
 ## Windows 运行时
 
-`src/service/on-demand-service.ts` 通过现有 v1 协议检查、复用、重启和停止同一 home 的后台进程。启动命令直接来自当前安装。私有传输发现文件及 `daemon.log` 位于 `run/`。Windows NTFS ACL 由随包的 .NET Framework 4.8 helper 核验，密钥通过 Node 生成，数据仅在认证本地通道交换。Windows 原子写入同目录重命名并刷新文件。
+`src/service/on-demand-service.ts` 通过现有 v1 协议检查、复用、重启和停止同一 home 的后台进程。启动命令直接来自当前安装。私有传输发现文件及 `daemon.log` 位于 `run/`。Windows NTFS ACL 由随包的 Win32 原生程序核验，密钥通过 Node 生成，数据仅在认证本地通道交换。Windows 原子写入同目录重命名并刷新文件。
 
 显式 `service install` 或 `service enable` 为当前用户与 home 注册一个可见的 Task Scheduler 登录任务。任务使用交互令牌和最低权限启动同一内嵌 Node Agent。任务定义包含 `RestartOnFailure`，间隔一分钟，最多三次。Win10 普通用户首次探针在 180 秒内未观察到第二次执行，尚待对照实际启动来源和首次执行结果验证。普通桌面、TUI 和未注册 home 的 `service start` 保留按需启动。`service stop` 暂时禁用任务，待 Agent 停止后恢复停止前的启用状态，下一次登录或打开客户端时可以启动。用户在任务计划程序中禁用的任务保持禁用，显式 start、restart 或 enable 可重新启用。uninstall 保持禁用并删除该 home 的任务。Windows 状态显示实际任务启用状态和 `Boot without login: no`。
 
@@ -64,7 +64,7 @@ Node.js 24 filesystem/process/net API 与 Linux `/proc/<pid>/stat`。
 - home/运行目录为 `0700`，配置、workspace 模板、lock/endpoint/approval/audit/artifact 为 `0600`。
 - 初始化使用 create-only，不覆盖已有 workspace 文件；配置存在但 malformed 时 fail closed。
 - 每次 Daemon 启动使用 `initializePsporeHome` 返回的已验证配置和对应路径，保证运行配置与已准备的 workspace 一致。独立的 `loadConfig` 仍会重新验证并读取文件。
-- Windows ACL 实现在 `src/platform/private-storage/PsporePrivateStorage.cs`。npm 和 Windows ZIP 均携带同一个 AMD64 程序。构建验证源码与产物摘要，运行时使用绝对路径并再核对程序摘要。辅助程序缺失、校验失败、权限拒绝或超时使操作失败。
+- Windows ACL 实现在 `src/platform/private-storage/PsporePrivateStorage.c`。npm 和 Windows ZIP 均携带同一个 AMD64 程序。构建验证源码与产物摘要，检查 PE32+ 架构及 CLR 目录。运行时使用绝对路径并再核对程序摘要。辅助程序缺失、校验失败、权限拒绝或超时使操作失败。
 - atomic write 在同目录 write + fsync + rename + directory fsync，失败时清理临时文件。
 - stale lock 不能只依赖 PID，必须同时核对 process start identity；release 只删除本 instance lock。
 - 生产 GUI/TUI 退出不得停止服务；systemd unit 使用 `Restart=always`、`WantedBy=default.target` 与 `UMask=0077`，并尽力启用 linger。

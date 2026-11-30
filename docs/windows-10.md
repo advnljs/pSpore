@@ -13,7 +13,7 @@ The first target is Windows 10 22H2 x64, build 19045, with an ordinary desktop a
 | Desktop main | Open an existing local item or reveal it | Electron shell / Explorer and typed paths | xdg-open and FileManager1 |
 | Packager | Windows x64 portable ZIP | Official pinned Electron and console Node, Windows-native dependencies from the lockfile, launchers and checksums | Existing Linux ZIPs, SEA and overlay |
 
-The kernel, event reducer, model sessions, job scheduler, approvals, documents, memory and desktop renderer share their existing contracts. The npm package and portable ZIP ship the same reproducibly built x64 private-storage verifier. Node checks its SHA-256 and starts it by absolute path. The verifier uses the system .NET Framework to validate the current user SID, owners, DACLs, fixed NTFS volumes and reparse points. It applies the protected DACL during directory creation. A missing, blocked, invalid or timed-out verifier fails the operation. Explicit shell requests keep their interpreter's syntax, and each request runs at most once.
+The kernel, event reducer, model sessions, job scheduler, approvals, documents, memory and desktop renderer share their existing contracts. The npm package and portable ZIP ship the same reproducibly built x64 private-storage verifier. Node checks its SHA-256 and starts it by absolute path. The native verifier uses Win32 APIs to validate the current user SID, owners, DACLs, fixed NTFS volumes and reparse points. It applies the protected DACL during directory creation. A missing, blocked, invalid or timed-out verifier fails the operation. Explicit shell requests keep their interpreter's syntax, and each request runs at most once.
 
 ## Lifecycle
 
