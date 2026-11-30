@@ -23,6 +23,8 @@ The kernel, event reducer, model sessions, job scheduler, approvals, documents, 
 4. Closing either client leaves the Agent running. Explicit stop and restart use the shared shutdown protocol. Windows can start on demand or the user can register a visible Task Scheduler task with `service install` or `service enable`. This task uses the current user's interactive token at sign-in. Its enable state belongs to the selected home. `service uninstall` removes the registration. Linux boot before login depends on systemd lingering.
 5. Stop the running Agent before moving an extracted installation. With on-demand startup, the next launch uses the new installation and the same private home. With a registered login task, use `service enable` from the new location to update the stored launch command.
 
+Open desktop and terminal clients reconnect when their Agent becomes available. If they stay offline, run `pspore --home "<your existing home>" service start`. On the Windows 10 22H2 test machine, Task Scheduler observed a nonzero exit for both a manually started test action and a clock-triggered test action. Neither action ran a second time during the observation period with a one-minute retry interval configured. The packaged Agent's explicit stop, start and session recovery passed separately.
+
 ## Acceptance
 
 - Run the portable aliases and GUI from an extracted directory with spaces and Unicode, using an isolated home. Confirm the embedded runtime, both aliases, private persistence, native dependency architecture and the absence of host-specific binaries.

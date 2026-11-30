@@ -93,3 +93,7 @@ config migration、目录 schema、retention、event/run persistence、session m
 - **start limit 死锁**：unit 是 `Restart=always` + `StartLimitBurst=5`/`StartLimitIntervalSec=30`。守护进程连续崩溃 5 次后 unit 进入 `failed`，此后每次 `enable --now` 都被 "start request repeated too quickly" 拒绝，且该状态跨客户端重启保留——表现正是"重启应用也一直 lost connection"。
 - **自愈**：`SystemServiceManager` 在 `ensureRunning`（仅当 unit 非 active 时）、`start()`、`restart()` 前先查 `is-failed`，为 `failed` 时执行 `reset-failed`。这只重置 systemd 的记账，不会影响正在运行的服务。恢复动作经 `SystemServiceEnsureResult.recoveredFromFailure` 上报，CLI/GUI 打印一行说明。
 - **诊断**：`p-spore daemon` 注册 `unhandledRejection` 处理器，只写 journal 不结束进程（进程里是全部活跃会话）；`LocalGateway` 的 `onWarning` 把"客户端停止读取"与"帧无法编码"两类断开原因写进 journal。出问题时用 `p-spore service logs` 就能看到原因。
+
+## Win10 22H2 计划任务的原生恢复观察
+
+普通用户计划任务的独立故障探针配置一分钟重试、最多两次。手动 `Run` 与定时触发两种方式都记录了测试进程退出码 23。自首次观察到退出又分别观察约 186 秒、161 秒，均未出现第二次启动。第三项显式停止探针未达到首次退出的前置条件。三条临时任务均已删除。产品登录任务实际配置是最多三次重试；已经打开的 GUI/TUI 会在 Agent 恢复后自动重连。若仍离线，同一 home 的显式 `service start` 可重新启动，原会话会保留。真实产品的显式恢复、raw 探针和真实登录触发需分别取证。
