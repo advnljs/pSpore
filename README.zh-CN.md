@@ -72,7 +72,7 @@
 
 ## Windows 10 x64 试用版
 
-解压便携 ZIP，双击 `pSpore.exe`。包内带有 Electron 和控制台 Node 运行时，在解压目录执行 `.\pspore.cmd tui` 可打开终端客户端，执行 `.\pspore.cmd service stop` 可停止共用的后台进程。使用普通账户，将 pSpore 数据目录放在本机 NTFS 私有目录。Windows PowerShell 5.1 负责核验 NTFS 权限。显式 shell 命令支持 PowerShell 和 cmd 的管道模式；交互式 PTY 和可选 Aegis 原生索引器目前仅支持 Linux。
+解压便携 ZIP，双击 `pSpore.exe`。包内带有 Electron 和控制台 Node 运行时，在解压目录执行 `.\pspore.cmd tui` 可打开终端客户端，执行 `.\pspore.cmd service stop` 可停止共用的后台进程。使用普通账户，将 pSpore 数据目录放在本机 NTFS 私有目录。随包程序通过 Windows 自带的 .NET Framework 核验 NTFS 权限。显式 shell 命令支持 PowerShell 和 cmd 的管道模式。交互式 PTY 和可选 Aegis 原生索引器目前仅支持 Linux。
 
 Windows 后台进程按需启动，关闭窗口后仍继续运行，可显式停止，注销用户后结束。从源码运行 `npm ci` 和 `npm run package:windows` 生成便携包。需要验收时，在已登录的 Windows 桌面运行包内的 `windows-smoke.cmd`，终端会打印截图与报告目录。[详细设计与验收](docs/windows-10.md)
 

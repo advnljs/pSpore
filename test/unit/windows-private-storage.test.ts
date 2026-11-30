@@ -24,8 +24,8 @@ test("Windows initialization creates a private home and rejects shared configura
 
     const icacls = join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "icacls.exe");
     await runFile(icacls, [paths.config, "/grant", "*S-1-1-0:(R)"], { windowsHide: true });
-    await assert.rejects(loadConfig(home), /Cannot verify private pSpore storage/);
-    await assert.rejects(initializePsporeHome(home), /Cannot verify private pSpore storage/);
+    await assert.rejects(loadConfig(home), /DACL permits access by another Windows account/);
+    await assert.rejects(initializePsporeHome(home), /DACL permits access by another Windows account/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

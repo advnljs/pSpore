@@ -45,7 +45,7 @@ If pSpore is useful to you, a [star on GitHub](https://github.com/advnljs/pSpore
 
 ## Windows 10 x64 preview
 
-Extract the portable ZIP and open `pSpore.exe`. The package includes Electron and a console Node runtime. From its folder, `.\pspore.cmd tui` opens the terminal client and `.\pspore.cmd service stop` stops the shared background process. Use an ordinary Windows account with a private home on a local NTFS volume. Windows PowerShell 5.1 supplies NTFS permission checks; explicit pipe commands can use PowerShell or cmd. Interactive shell PTY and the optional Aegis indexer binary are Linux features in this preview.
+Extract the portable ZIP and open `pSpore.exe`. The package includes Electron and a console Node runtime. From its folder, `.\pspore.cmd tui` opens the terminal client and `.\pspore.cmd service stop` stops the shared background process. Use an ordinary Windows account with a private home on a local NTFS volume. The bundled storage helper verifies NTFS permissions using the .NET Framework included in Windows. Explicit pipe commands can use PowerShell or cmd. Interactive shell PTY and the optional Aegis indexer binary are Linux features in this preview.
 
 The Windows daemon starts when requested and stays available after closing a client, until stopped or the user signs out. To build the ZIP, run `npm ci` and `npm run package:windows`. To test the extracted package on an interactive Windows desktop, run `windows-smoke.cmd`; it prints the path to the screenshots and report. [Windows design and acceptance](docs/windows-10.md)
 

@@ -1,6 +1,8 @@
-import { cp, copyFile, mkdir, rm } from "node:fs/promises";
+import { cp, copyFile, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { readPrivateStorageAssets } from "./windows/private-storage-assets.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const assets = [
@@ -23,6 +25,14 @@ for (const [source, target] of assets) {
   const destination = resolve(root, target);
   await mkdir(dirname(destination), { recursive: true });
   await copyFile(resolve(root, source), destination);
+}
+
+const privateStorageSource = resolve(root, "src/platform/private-storage");
+const privateStorageTarget = resolve(root, "dist/platform/private-storage");
+const privateStorageAssets = await readPrivateStorageAssets(privateStorageSource);
+await mkdir(privateStorageTarget, { recursive: true });
+for (const [name, content] of privateStorageAssets) {
+  await writeFile(resolve(privateStorageTarget, name), content);
 }
 
 // Skills that ship with the release. They land inside dist/ so `files: dist/**/*`

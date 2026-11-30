@@ -1,5 +1,12 @@
 # Overall Progress
 
+## 2026-11-30 16:33 CST — Linux 双客户端与 Windows 存储验收
+
+- Linux ARM64 的普通用户在 1920×1080 Electron 和 160×45 xterm 完成 22 个检查点，包括同实例互连、会话互见、保存设置仅重启一次、断线恢复、托盘和 TUI 退出。修正了跨运行器打开客户端会替换健康 Agent 的问题。Colima 限制 Chromium 的 OS 沙箱，本组 GUI 证据使用测试启动参数，Windows 证据单列。结果在本机 `.cache/win10-gui/build/linux-comparison/fixed/comparison.json`。
+- Linux 本地 npm 候选在全新 prefix 实装。TUI 经 systemd 启动独立 Agent，使用 loopback 合成 SSE，观察到流式文字、跨端审批、仅批准后写入、历史及退出重连。中间构建 `npm run check` 为 354 通过、9 项平台跳过。另用同一个文件工具入口验证 UTF-16LE/BOM、CRLF、原始字节哈希、并发编辑冲突和搜索刷新。
+- Windows 10 普通账户实测随包权限程序的 11 次操作，核对 SHA-256、拒绝与放行及退出码。实现位于 `src/platform/private-storage/`，包内存储验证程序 11,264 字节。初次准备约 6 秒；同一路径原 Windows PowerShell 5.1 测得 38.7 秒。正式 ZIP 中两别名、初始化、模型配置已经通过。登录任务注册成功，第一轮尚未观察到故障后第二次执行。
+- 真实 Windows GUI/TUI、服务生命周期、npm registry 实装继续验证。此处记录的 npm 安装使用本地候选，公开 registry 仍为 0.1.47。
+
 ## 2026-11-30 15:48 CST — 本机 Windows 10 图形来宾与原生诊断
 
 - 在既有 ARM64 Linux 开发 VM 内运行目录自带的 QEMU，实装 Windows 10 Enterprise Evaluation x64、22H2、build 19045。单核 Nehalem、3 GiB RAM、40 GiB 稀疏系统盘。首次离线登录时桌面提示评估许可证已过期；联网重启后，Windows 桌面显示许可证有效 90 天。
