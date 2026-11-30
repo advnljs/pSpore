@@ -1,5 +1,12 @@
 # Overall Progress
 
+## 2026-11-30 15:48 CST — 本机 Windows 10 图形来宾与原生诊断
+
+- 在既有 ARM64 Linux 开发 VM 内运行目录自带的 QEMU，实装 Windows 10 Enterprise Evaluation x64、22H2、build 19045。单核 Nehalem、3 GiB RAM、40 GiB 稀疏系统盘。首次离线登录时桌面提示评估许可证已过期；联网重启后，Windows 桌面显示许可证有效 90 天。
+- 普通本地账户的桌面已核实 29 个公开与合成样例。用虚拟键盘在记事本打开样例 README、用虚拟鼠标关闭，QEMU 实际截图为 1920×1080。非 DPI-aware Windows Forms API 返回 1280×720 逻辑尺寸。
+- 用户选择了 NAT 出站，来宾请求微软 HTTPS 获取 200。Mac 上查看器实测仅监听 127.0.0.1:18760；Windows 正常关机后 QEMU 和专用桌面代理、Chrome、套接字及端口释放，qemu-img check 通过，随后从同一个系统盘重新启动。
+- 原生首跑发现旧 CLI version 超时，Windows PowerShell 5.1 对 AceFlags 位运算抛出类型转换错误。修复后同一标准用户实际完成私有目录校验（38.7 秒）。Linux npm run check 354 项，346 通过，8 项按平台跳过。完整更新包与 npm 发布状态见待办。
+
 ## 2026-11-30 11:12 CST — Windows 10 x64 本地候选版 0.1.48
 
 - 已同步 origin/main，基于含三个既有文档提交的 2bc32a4 开始独立分支。三名 GPT-6.2 Sol xhigh 子 agent 并行实现私有运行时、系统工具、便携打包，主 agent 负责生命周期、端到端联调与核验。
