@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { lstat, open, readFile, realpath } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
 
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
 import { isCustomHeaderName, PROVIDER_OPTIONS, type ProviderOption } from "./llm-settings.js";
 
@@ -79,7 +79,8 @@ export async function createPsporeModelRuntime(
   platform = process.platform,
 ): Promise<ModelRuntime> {
   const modelsPath = join(agentDir, "models.json");
-  const runtime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath, refreshOnCreate: false });
+  const { ModelRuntime: PiModelRuntime } = await import("@earendil-works/pi-coding-agent");
+  const runtime = await PiModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath, refreshOnCreate: false });
   if (platform !== "win32") return runtime;
   let providers: ModelsFile["providers"];
   try {

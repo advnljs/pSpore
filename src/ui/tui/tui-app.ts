@@ -40,7 +40,7 @@ export const MODEL_SETUP_OFFER_LINES = [
   "No model is configured yet, so prompts would fail with model_not_configured.",
   "",
   "The wizard walks through provider, model, thinking, API key and optional proxy cookie.",
-  "The key and cookie are stored in private 0600 files and are never shown in the TUI.",
+  "The TUI hides the key and cookie and stores them in your private credential directory.",
   "",
   "Answer n to skip; you can run /config wizard at any time.",
 ];
@@ -145,9 +145,11 @@ export class PsporeTuiApp {
         await client.close();
         return;
       }
+      const previousInstance = this.#store.snapshot().instanceId;
       this.#store.applyHello(hello);
       this.#retryMs = 250;
       this.#tui.requestRender(true);
+      if (previousInstance && previousInstance !== hello.instanceId) void this.#refreshConfiguredModel();
     } catch (error) {
       this.#store.disconnected(`Daemon unavailable: ${toError(error).message}`);
       this.#scheduleSettle();
@@ -807,8 +809,12 @@ export class PsporeTuiApp {
     this.#store.setNotice("Validating model settings…");
     const saved = await settingsPort.save(decodeLlmSettingsUpdate(update, "TUI LLM settings"));
     this.#store.setConfiguredModel({ provider: saved.provider, model: saved.model });
-    const applied = await this.#options.onSettingsSaved?.();
-    this.#showSettings(saved, applied?.message ?? "Settings saved; restart the daemon to apply them");
+    try {
+      const applied = await this.#options.onSettingsSaved?.();
+      this.#showSettings(saved, applied?.message ?? "Settings saved. Restart the background Agent to apply them.");
+    } catch (error) {
+      this.#showSettings(saved, `Settings saved. The background Agent could not restart. ${toError(error).message}`);
+    }
   }
 
   #showSettings(settings: LlmSettings, message = "Model settings"): void {

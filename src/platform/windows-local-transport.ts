@@ -2,11 +2,10 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { lstat, readFile, unlink } from "node:fs/promises";
 import type { Socket } from "node:net";
-import { dirname } from "node:path";
 import { connect, createServer, type TLSSocket } from "node:tls";
 
 import { atomicWriteJson } from "../storage/atomic.js";
-import { assertWindowsPrivateDirectory, assertWindowsPrivateFile } from "./windows-private-storage.js";
+import { assertWindowsPrivateFile, assertWindowsPrivateFileDestination } from "./windows-private-storage.js";
 
 const WINDOWS_LOCAL_HOST = "127.0.0.1";
 const HANDSHAKE_TIMEOUT_MS = 5_000;
@@ -29,10 +28,7 @@ export async function listenWindowsLocalTransport(
   path: string,
   onConnection: (socket: TLSSocket) => void,
 ): Promise<() => Promise<void>> {
-  if (process.platform === "win32") {
-    await assertWindowsPrivateDirectory(dirname(path));
-    await ignoreMissing(() => assertWindowsPrivateFile(path));
-  }
+  await assertWindowsPrivateFileDestination(path);
   const key = randomBytes(32);
   const rawConnections = new Set<Socket>();
   const server = createServer({

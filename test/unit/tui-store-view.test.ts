@@ -525,6 +525,8 @@ describe("first-run model setup offer", () => {
     const text = MODEL_SETUP_OFFER_LINES.join("\n");
     assert.match(text, /model_not_configured/);
     assert.match(text, /\/config wizard/);
+    assert.match(text, /private credential directory/);
+    assert.doesNotMatch(text, /0600/);
     assert.match(MODEL_SETUP_OFFER_PROMPT, /\[Y\/n\]/);
   });
 });

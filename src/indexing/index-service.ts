@@ -1,13 +1,13 @@
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import type { Readable } from "node:stream";
-import { access, constants } from "node:fs/promises";
-import { join } from "node:path";
 
 import { initialIndexingStatus, type IndexingStatus } from "../domain/indexing.js";
+import { indexerExecutableAvailable } from "./indexer-capability.js";
 
 export { initialIndexingStatus } from "../domain/indexing.js";
 export type { IndexingPassSummary, IndexingPhase, IndexingStatus } from "../domain/indexing.js";
+export { bundledIndexerPath } from "./indexer-capability.js";
 
 /**
  * Drives the bundled `aegis-search` CLI so the local full-text index stays
@@ -86,7 +86,7 @@ export class IndexService {
       });
       return;
     }
-    if (!(await this.#binaryAvailable())) {
+    if (!(await indexerExecutableAvailable(this.#options.binaryPath))) {
       this.#emit({
         ...initialIndexingStatus(),
         enabled: true,
@@ -132,15 +132,6 @@ export class IndexService {
     }
     this.#child?.kill("SIGTERM");
     await this.#pass.catch(() => undefined);
-  }
-
-  async #binaryAvailable(): Promise<boolean> {
-    try {
-      await access(this.#options.binaryPath, constants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
   }
 
   #schedule(delayMs: number): void {
@@ -295,11 +286,6 @@ export class IndexService {
     this.#status = status;
     this.#options.onStatus(structuredClone(status));
   }
-}
-
-/** Path of the indexing binary shipped inside a bundled skill directory. */
-export function bundledIndexerPath(skillPath: string): string {
-  return join(skillPath, "bin", process.platform === "win32" ? "aegis-search.exe" : "aegis-search");
 }
 
 function numeric(value: unknown, fallback: number): number {

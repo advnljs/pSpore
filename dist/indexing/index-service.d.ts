@@ -3,6 +3,7 @@ import type { Readable } from "node:stream";
 import { type IndexingStatus } from "../domain/indexing.js";
 export { initialIndexingStatus } from "../domain/indexing.js";
 export type { IndexingPassSummary, IndexingPhase, IndexingStatus } from "../domain/indexing.js";
+export { bundledIndexerPath } from "./indexer-capability.js";
 /**
  * Drives the bundled `aegis-search` CLI so the local full-text index stays
  * current while the daemon runs. The CLI writes the same index directory the
@@ -51,6 +52,4 @@ export declare class IndexService {
     runNow(): Promise<void>;
     stop(): Promise<void>;
 }
-/** Path of the indexing binary shipped inside a bundled skill directory. */
-export declare function bundledIndexerPath(skillPath: string): string;
 //# sourceMappingURL=index-service.d.ts.map

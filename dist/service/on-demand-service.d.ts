@@ -1,13 +1,14 @@
 import type { SystemServiceEnsureResult, SystemServiceLaunchSpec, SystemServiceStatus } from "./system-service.js";
-/** Per-user, on-demand service. The current installation supplies the launch spec on every invocation. */
+import type { UserServiceStart } from "./user-service.js";
+/** A per-user Agent started on demand or by an explicitly registered Windows login task. */
 export declare class OnDemandService {
     #private;
     readonly unitName = "pSpore (on demand)";
     constructor(home: string, launch: SystemServiceLaunchSpec);
-    ensureRunning(spec: SystemServiceLaunchSpec): Promise<SystemServiceEnsureResult>;
+    ensureRunning(spec: SystemServiceLaunchSpec, start?: UserServiceStart): Promise<SystemServiceEnsureResult>;
     status(): Promise<SystemServiceStatus>;
     stop(): Promise<void>;
-    restart(): Promise<void>;
+    restart(start?: "automatic" | "start"): Promise<void>;
     uninstall(): Promise<void>;
     logs(lines?: number): Promise<string>;
 }

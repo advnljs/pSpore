@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 
+import { readPrivateStorageAssets } from "./private-storage-assets.mjs";
+
 const root = resolve(import.meta.dirname, "../..");
 const output = join(root, "release-dist");
 const cache = join(root, ".cache", "windows-runtimes");
@@ -22,6 +24,7 @@ if (metadata.devDependencies.electron !== runtimes.electron.version) {
   throw new Error("Update scripts/windows/runtimes.json with the SHA-256 for the pinned Windows Electron release.");
 }
 if (process.argv[2] && process.argv[2] !== PSPORE_VERSION) throw new Error("Package version does not match the requested version.");
+await readPrivateStorageAssets(join(root, "dist", "platform", "private-storage"));
 
 const name = `pspore-desktop-${PSPORE_VERSION}-win32-x64`;
 const electronAsset = `electron-v${runtimes.electron.version}-win32-x64.zip`;
@@ -167,6 +170,8 @@ try {
   for (const alias of ["pspore.cmd", "p-spore.cmd"]) await writeFile(join(bundle, alias), launcher);
   const testDirectory = join(resource, "test");
   await mkdir(testDirectory);
+  const clientSmoke = await readFile(join(import.meta.dirname, "client-smoke.cmd"), "utf8");
+  await writeFile(join(bundle, "client-smoke.cmd"), clientSmoke.replace(/\r?\n/g, "\r\n"));
   for (const script of ["smoke", "sandbox"]) {
     const name = `windows-${script}`;
     await copyFile(join(import.meta.dirname, `${script}.mjs`), join(testDirectory, `${name}.mjs`));
@@ -191,6 +196,8 @@ try {
     "Optional acceptance test: run .\\windows-smoke.cmd in an interactive Windows session.",
     "It uses an isolated Agent home and writes pSpore window captures and a report to a printed directory under %TEMP%.",
     "Use .\\windows-smoke.cmd --cli-only to check the Agent and CLI without opening a window.",
+    "On a slow test VM, pass --timeout-scale 8 to give the acceptance steps more time.",
+    "For an interactive desktop and terminal check, run client-smoke.cmd from this folder.",
     "If Windows Sandbox is enabled, run .\\windows-sandbox.cmd to test there instead.",
     "The package is shared read-only and only a new sibling Evidence directory is writable from Sandbox.",
     "",

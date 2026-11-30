@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
@@ -17,12 +17,48 @@ const roots: string[] = [];
 afterEach(async () => Promise.all(roots.splice(0).map(async (root) => rm(root, { recursive: true, force: true }))));
 
 describe("core tools", () => {
+  test("reports unindexed external paths and retains indexed project BM25 search", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "pspore-search-path-")));
+    roots.push(root);
+    const workspaceRoot = join(root, "workspace");
+    const sessionsRoot = join(root, "sessions");
+    const projectRoot = join(root, "project");
+    const desktop = join(root, "Desktop 中文");
+    const cachePath = join(root, "index.json");
+    await Promise.all([workspaceRoot, sessionsRoot, projectRoot, desktop].map((path) => mkdir(path)));
+    const external = join(desktop, "配置 文件.txt");
+    await writeFile(external, "Unindexed demo content");
+    await writeFile(join(projectRoot, "note.md"), "# Guide\n\nKnown indexed document\n");
+    const retrieval = new SearchService({ workspaceRoot, sessionsRoot, projectRoot, cachePath });
+    const search = createCoreTools({
+      workspaceRoot,
+      shell: new ShellService({ artifactRoot: join(root, "artifacts") }),
+      defaultShellTimeoutMs: 1000,
+      maxShellOutputBytes: 8192,
+      retrieval,
+    }).find((tool) => tool.name === "search");
+    assert.ok(search);
+    for (const path of [external, desktop]) {
+      await assert.rejects(execute(search, { query: "demo", path, mode: "exact" }), /outside the indexed.*Use read.*document/);
+    }
+    await assert.rejects(execute(search, { query: "demo", path: join(desktop, "missing.txt") }), { code: "ENOENT" });
+    await assert.rejects(readFile(cachePath), { code: "ENOENT" });
+    const indexed = await execute(search, { query: "Known indexed document", path: projectRoot, mode: "bm25", scopes: ["project"] });
+    assert.match(text(indexed), /"scope": "project"/);
+    assert.match(text(indexed), /Known indexed document/);
+    const cache = await readFile(cachePath, "utf8");
+    assert.doesNotMatch(cache, /Desktop 中文|Unindexed demo content/u);
+  });
+
   test("reads, rejects stale edits, atomically edits, searches, and runs shell with an artifact", async () => {
     const root = await mkdtemp(join(tmpdir(), "pspore-tools-"));
     roots.push(root);
     const file = join(root, "notes.txt");
     await writeFile(file, "alpha\nbeta\n", { mode: 0o600 });
-    const shell = new ShellService({ artifactRoot: join(root, "artifacts"), configuredShell: "/bin/bash" });
+    const shell = new ShellService({
+      artifactRoot: join(root, "artifacts"),
+      ...(process.platform === "win32" ? {} : { configuredShell: "/bin/bash" }),
+    });
     await shell.initialize();
     const sessions = join(root, "sessions");
     const cache = join(root, "cache");
@@ -54,7 +90,7 @@ describe("core tools", () => {
     await writeFile(docx, buildZip([
       { name: "word/document.xml", content: "<w:document><w:body><w:p><w:r><w:t>会议纪要正文</w:t></w:r></w:p></w:body></w:document>" },
     ]));
-    await assert.rejects(execute(byName("read"), { path: binary }), /Not a UTF-8 text file/);
+    await assert.rejects(execute(byName("read"), { path: binary }), /Not a supported Unicode text file/);
     // What read sends the caller to instead, on the same file.
     const extracted = await execute(byName("document"), { path: docx });
     assert.match(text(extracted), /format: docx/);
@@ -71,12 +107,80 @@ describe("core tools", () => {
     assert.match(text(search), /"ref": "source:/);
     assert.match(text(search), /gamma/);
     assert.match(text(search), new RegExp(updatedHash));
-    const command = await execute(byName("shell"), { command: "printf tool-ok", cwd: root });
+    const command = await execute(byName("shell"), {
+      command: process.platform === "win32" ? "[Console]::Write('tool-ok')" : "printf tool-ok",
+      cwd: root,
+    });
     assert.match(text(command), /tool-ok/);
     const details = command.details as { artifactPath: string };
     assert.match(await readFile(details.artifactPath, "utf8"), /tool-ok/);
   });
+
+  test("reads and edits BOM-marked files without losing their encoding, CRLF or raw-byte hashes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pspore-unicode-tools-"));
+    roots.push(root);
+    const { read, edit, document } = fileTools(root);
+    const original = "first\r\n项目 中文\r\n";
+    const updated = "first\n项目 更新😀\n";
+    const cases: [string, (value: string) => Buffer][] = [
+      ["UTF-16LE.ps1", (value) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(value, "utf16le")])],
+      ["UTF-16BE.ps1", (value) => Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(value, "utf16le").swap16()])],
+      ["UTF-8-BOM.ps1", (value) => Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(value, "utf8")])],
+    ];
+    for (const [name, encode] of cases) {
+      const path = join(root, name);
+      const bytes = encode(original);
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      await writeFile(path, bytes);
+      const readResult = await execute(read, { path, offset: 2, limit: 1, expectedSha256: sha256 });
+      assert.match(text(readResult), /\n2: 项目 中文$/);
+      assert.match(text(await execute(document, { path })), /项目 中文/);
+      await assert.rejects(execute(edit, { path, expectedSha256: sha256, content: "\ud800" }), /well-formed Unicode/);
+      assert.deepEqual(await readFile(path), bytes);
+      await execute(edit, { path, expectedSha256: sha256, content: updated });
+      assert.deepEqual(await readFile(path), encode(updated.replaceAll("\n", "\r\n")));
+      await assert.rejects(execute(edit, { path, expectedSha256: sha256, content: original }), /Edit conflict/);
+    }
+  });
+
+  test("bounds file reads and rejects concurrent edits based on a stale snapshot", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pspore-bounded-file-tools-"));
+    roots.push(root);
+    const { read, edit } = fileTools(root, 10);
+    const large = join(root, "large.txt");
+    await writeFile(large, "a".repeat(11));
+    await assert.rejects(execute(read, { path: large }), /exceeds read limit of 10 bytes/);
+    await assert.rejects(execute(edit, { path: large, expectedSha256: "missing", content: "bad" }), /exceeds read limit/);
+    await assert.rejects(execute(read, { path: root }), /Not a regular file/);
+
+    const path = join(root, "updates.txt");
+    await writeFile(path, "before");
+    const sha256 = createHash("sha256").update("before").digest("hex");
+    const edits = await Promise.allSettled(["first", "second"].map((content) =>
+      execute(edit, { path, expectedSha256: sha256, content })));
+    assert.equal(edits.filter((entry) => entry.status === "fulfilled").length, 1);
+    for (const entry of edits) {
+      if (entry.status === "rejected") assert.match(String(entry.reason), /Edit conflict/);
+    }
+    assert.match(await readFile(path, "utf8"), /^(first|second)$/);
+  });
 });
+
+function fileTools(root: string, maxReadBytes?: number) {
+  const tools = createCoreTools({
+    workspaceRoot: root,
+    shell: new ShellService({ artifactRoot: join(root, "artifacts") }),
+    defaultShellTimeoutMs: 2_000,
+    maxShellOutputBytes: 16_384,
+    ...(maxReadBytes === undefined ? {} : { maxReadBytes }),
+  });
+  const byName = (name: string) => {
+    const tool = tools.find((candidate) => candidate.name === name);
+    assert.ok(tool);
+    return tool;
+  };
+  return { read: byName("read"), edit: byName("edit"), document: byName("document") };
+}
 
 async function execute(tool: ToolDefinition, params: Record<string, unknown>) {
   return tool.execute("tool-test", params, undefined, undefined, {} as never);

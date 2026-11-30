@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -13,7 +13,7 @@ import { isEntrypoint, resolveInvokedName, runCli } from "../../src/cli/main.js"
 import { LlmSettingsService } from "../../src/settings/llm-settings-service.js";
 import { parseConfig } from "../../src/config/config.js";
 import { psporePaths } from "../../src/storage/home.js";
-import { PSPORE_VERSION } from "../../src/version.js";
+import { PI_VERSION, PSPORE_VERSION } from "../../src/version.js";
 
 test("CLI config supports the same provider presets and custom OpenAI settings as the GUI", async () => {
   const home = await mkdtemp(join(tmpdir(), "pspore-cli-config-"));
@@ -158,6 +158,42 @@ test("a fresh home reports no configured model until settings are saved", async 
   } finally {
     await rm(home, { recursive: true, force: true });
   }
+});
+
+test("version aliases use the CLI entry point without loading the agent runtime or opening a home", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "pspore-cli-version-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const home = join(directory, "uninitialized home");
+  const cli = fileURLToPath(new URL("../../src/cli/main.ts", import.meta.url));
+  const hook = `data:text/javascript,${encodeURIComponent(`
+    import { registerHooks } from "node:module";
+    registerHooks({
+      load(url, context, next) {
+        if (url.includes("/node_modules/@earendil-works/") ||
+            /\\/(?:daemon\\/daemon|ui\\/tui\\/tui-app)\\.(?:js|ts)$/.test(url)) {
+          throw new Error("Version loaded a runtime module: " + url);
+        }
+        return next(url, context);
+      },
+    });
+  `)}`;
+  const invocation = ["--import", "tsx", "--import", hook, cli];
+  const expected = `pSpore ${PSPORE_VERSION} (Pi ${PI_VERSION}, Node ${process.versions.node})\n`;
+  for (const args of [
+    ["--home", home, "version"],
+    ["--version", `--home=${home}`],
+    ["-v", "--home", home, "unused positional argument"],
+  ]) {
+    const result = await execFileAsync(process.execPath, [...invocation, ...args]);
+    assert.equal(result.stdout, expected);
+    assert.equal(result.stderr, "");
+  }
+  await assert.rejects(execFileAsync(process.execPath, [...invocation, "-v", "--home"]), {
+    code: 1,
+    stdout: "",
+    stderr: "pSpore: --home requires a path\n",
+  });
+  await assert.rejects(access(home), { code: "ENOENT" });
 });
 
 // Importing the module cannot catch initialization-order faults that only surface when the

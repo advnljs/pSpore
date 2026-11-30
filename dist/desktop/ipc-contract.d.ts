@@ -237,7 +237,7 @@ export interface DesktopApi {
     bootstrap(locale?: DesktopLocale): Promise<DesktopBootstrap>;
     dispatch(command: DesktopCommand): Promise<unknown>;
     getSettings(): Promise<DesktopLlmSettings>;
-    saveSettings(settings: DesktopLlmSettingsUpdate): Promise<DesktopSettingsSaveResult>;
+    saveSettings(settings: DesktopLlmSettingsUpdate, indexing?: DesktopIndexingSettingsUpdate): Promise<DesktopSettingsSaveResult>;
     getIndexing(): Promise<DesktopIndexingSettings>;
     saveIndexing(settings: DesktopIndexingSettingsUpdate): Promise<DesktopIndexingSaveResult>;
     /** Opens a native directory chooser; resolves to undefined when cancelled. */
@@ -276,6 +276,7 @@ export type DesktopLlmSettings = LlmSettings;
 export type DesktopLlmSettingsUpdate = LlmSettingsUpdate;
 export interface DesktopSettingsSaveResult {
     settings: DesktopLlmSettings;
+    indexing?: DesktopIndexingSettings;
     applied: boolean;
     restartRequired: boolean;
     message: string;

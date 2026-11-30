@@ -24,6 +24,8 @@ export interface BundledSkillLinkResult {
     /** Version previously present in the workspace, when one could be determined. */
     previousVersion?: string;
     message?: string;
+    /** The skill is linked for inspection, but cannot be offered to an agent. */
+    unavailableReason?: string;
 }
 /** Written beside a linked skill so a later startup can tell ours from the user's. */
 export declare const BUNDLED_MARKER = ".pspore-bundled.json";
@@ -49,6 +51,7 @@ export declare function readBundledSkills(root: string): Promise<BundledSkill[]>
  * A directory the user created themselves is never overwritten.
  */
 export declare function linkBundledSkills(skills: readonly BundledSkill[], skillsRoot: string): Promise<BundledSkillLinkResult[]>;
+export declare function isBundledSkillActive(link: BundledSkillLinkResult): boolean;
 /** Numeric SemVer comparison; a prerelease sorts before its own release. */
 export declare function compareVersions(left: string, right: string): number;
 /** Restores the executable bit that a zip round-trip or asar copy can drop. */

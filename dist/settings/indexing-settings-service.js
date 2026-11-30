@@ -1,7 +1,6 @@
-import { access, constants } from "node:fs/promises";
 import { join } from "node:path";
 import { parseConfig } from "../config/config.js";
-import { bundledIndexerPath } from "../indexing/index-service.js";
+import { bundledIndexerPath, indexerExecutableAvailable } from "../indexing/indexer-capability.js";
 import { atomicWriteJson } from "../storage/atomic.js";
 import { loadConfig } from "../storage/home.js";
 import { decodeIndexingSettingsUpdate, } from "./indexing-settings.js";
@@ -29,7 +28,7 @@ export class IndexingSettingsService {
             intervalMinutes: config.indexing.intervalMinutes,
             extensions: [...config.indexing.extensions],
             configPath: this.#paths.config,
-            indexerAvailable: await exists(indexerPath),
+            indexerAvailable: await indexerExecutableAvailable(indexerPath),
             indexerPath,
         };
     }
@@ -43,15 +42,6 @@ export class IndexingSettingsService {
     /** Path of the indexer inside the bundled skill's workspace link. */
     #indexerPath() {
         return bundledIndexerPath(join(this.#paths.workspace, "skills", "aegis-search"));
-    }
-}
-async function exists(path) {
-    try {
-        await access(path, constants.X_OK);
-        return true;
-    }
-    catch {
-        return false;
     }
 }
 //# sourceMappingURL=indexing-settings-service.js.map

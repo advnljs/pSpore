@@ -1,10 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { lstat, readFile, unlink } from "node:fs/promises";
-import { dirname } from "node:path";
 import { connect, createServer } from "node:tls";
 import { atomicWriteJson } from "../storage/atomic.js";
-import { assertWindowsPrivateDirectory, assertWindowsPrivateFile } from "./windows-private-storage.js";
+import { assertWindowsPrivateFile, assertWindowsPrivateFileDestination } from "./windows-private-storage.js";
 const WINDOWS_LOCAL_HOST = "127.0.0.1";
 const HANDSHAKE_TIMEOUT_MS = 5_000;
 const PSK_IDENTITY = "pSpore local daemon v1";
@@ -16,10 +15,7 @@ const tlsOptions = {
     ciphers: "ECDHE-PSK-CHACHA20-POLY1305",
 };
 export async function listenWindowsLocalTransport(path, onConnection) {
-    if (process.platform === "win32") {
-        await assertWindowsPrivateDirectory(dirname(path));
-        await ignoreMissing(() => assertWindowsPrivateFile(path));
-    }
+    await assertWindowsPrivateFileDestination(path);
     const key = randomBytes(32);
     const rawConnections = new Set();
     const server = createServer({

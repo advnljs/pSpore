@@ -1,25 +1,20 @@
 #!/usr/bin/env node
 import { execFile, spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { access, readFile, stat } from "node:fs/promises";
+import { access, open, readFile, stat, type FileHandle } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, isAbsolute, normalize, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { PsporeDaemon } from "../daemon/daemon.js";
 import type { SessionView } from "../domain/runtime.js";
 import { parseConfig, type PsporeConfig } from "../config/config.js";
 import type { KernelState } from "../kernel/state.js";
-import { assertWindowsPrivateFile } from "../platform/windows-private-storage.js";
 import { ProtocolClient } from "../protocol/client.js";
-import { readResourceTrustSummary } from "../plugins/extension-manager.js";
 import { resolvePsporeHome } from "../config/config.js";
-import { ShellService } from "../shell/shell-service.js";
 import { portableWindowsDesktop, serviceLaunchSpec } from "../service/service-launch.js";
-import { createUserService, type UserService } from "../service/user-service.js";
-import { LlmSettingsService } from "../settings/llm-settings-service.js";
+import { createUserService, runUserDaemon, type UserService } from "../service/user-service.js";
 import { type PermissionMode } from "../config/config.js";
 import {
   defaultModelFor,
@@ -35,8 +30,8 @@ import {
   type ThinkingLevel,
 } from "../settings/llm-settings.js";
 import { atomicWriteJson } from "../storage/atomic.js";
+import { readEndpoint } from "../storage/daemon-lock.js";
 import { initializePsporeHome, loadConfig, psporePaths, type PsporePaths } from "../storage/home.js";
-import { acceptsModelSetupOffer, PsporeTuiApp } from "../ui/tui/tui-app.js";
 import { PI_VERSION, PSPORE_VERSION } from "../version.js";
 
 const execFileAsync = promisify(execFile);
@@ -79,8 +74,7 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
       return 0;
     }
     case "daemon":
-      requireNoArgs(args, "daemon");
-      return runDaemon(home);
+      return runUserDaemon(home, args, runDaemon);
     case "service":
       return runServiceCommand(home, args);
     case "status":
@@ -145,31 +139,58 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
   }
 }
 
-async function runDaemon(home: string): Promise<number> {
-  const daemon = await PsporeDaemon.start({ home });
-  process.stdout.write(`pSpore service process ${daemon.kernel.snapshot().daemon.phase} (PID ${process.pid})\nSocket: ${daemon.paths.socket}\n`);
-  let stopping = false;
-  const stop = () => {
-    if (stopping) return;
-    stopping = true;
-    void daemon.stop().catch(() => undefined);
+async function runDaemon(home: string, scheduled = false): Promise<number> {
+  const { PsporeDaemon } = await import("../daemon/daemon.js");
+  let logFile: FileHandle | undefined;
+  let pendingLog = Promise.resolve();
+  const writeLog = (line: string, stream: NodeJS.WritableStream = process.stderr) => {
+    const log = logFile;
+    if (!log) {
+      stream.write(line);
+      return;
+    }
+    pendingLog = pendingLog.then(() => log.appendFile(line)).catch((error: unknown) => {
+      process.stderr.write(`pSpore daemon log: ${toError(error).message}\n`);
+    });
   };
   // The service holds every live session. Ending the process over a stray
   // rejection loses them all and, once systemd's start limit is reached, leaves
   // clients unable to reconnect at all; a journal entry is the better trade.
   const reportRejection = (reason: unknown) => {
-    process.stderr.write(`pSpore daemon: unhandled rejection: ${describeUnknownError(reason)}\n`);
+    writeLog(`pSpore daemon: unhandled rejection: ${describeUnknownError(reason)}\n`);
   };
-  process.on("unhandledRejection", reportRejection);
-  process.once("SIGINT", stop);
-  process.once("SIGTERM", stop);
   try {
-    await daemon.whenStopped();
-    return 0;
+    const daemon = await PsporeDaemon.start({
+      home,
+      ...(scheduled ? {
+        scheduled: true,
+        onHomeInitialized: async (paths: PsporePaths) => {
+          // Home initialization validates the private run directory and any
+          // pre-existing log. A scheduled Node process has no redirected stdio.
+          logFile = await open(paths.daemonLog, "a", 0o600);
+        },
+        onWarning: (message: string) => writeLog(`pSpore daemon: ${message}\n`),
+      } : {}),
+    });
+    writeLog(`pSpore service process ${daemon.kernel.snapshot().daemon.phase} (PID ${process.pid})\nSocket: ${daemon.paths.socket}\n`, process.stdout);
+    const stop = () => { void daemon.stop().catch(() => undefined); };
+    process.on("unhandledRejection", reportRejection);
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+    try {
+      await daemon.whenStopped();
+      return 0;
+    } finally {
+      process.off("unhandledRejection", reportRejection);
+      process.off("SIGINT", stop);
+      process.off("SIGTERM", stop);
+    }
+  } catch (error) {
+    if (logFile) writeLog(`pSpore daemon: ${toError(error).message}\n`);
+    throw error;
   } finally {
-    process.off("unhandledRejection", reportRejection);
-    process.off("SIGINT", stop);
-    process.off("SIGTERM", stop);
+    await pendingLog;
+    await logFile?.close();
   }
 }
 
@@ -219,6 +240,10 @@ async function doctor(home: string): Promise<number> {
       ok: true,
       detail: `${config.mcpServers.length} configured (${config.mcpServers.filter((server) => server.enabled).length} enabled)`,
     });
+    const [{ readResourceTrustSummary }, { ShellService }] = await Promise.all([
+      import("../plugins/extension-manager.js"),
+      import("../shell/shell-service.js"),
+    ]);
     const resourceTrust = await readResourceTrustSummary(psporePaths(home, config.runtime.workspace).resourceTrust);
     checks.push({
       name: "Resource trust",
@@ -270,13 +295,17 @@ async function runTui(home: string): Promise<number> {
   if (ensured.recoveredFromFailure) {
     process.stderr.write("pSpore service: cleared a failed unit state before starting the daemon\n");
   }
+  const [{ LlmSettingsService }, { PsporeTuiApp }] = await Promise.all([
+    import("../settings/llm-settings-service.js"),
+    import("../ui/tui/tui-app.js"),
+  ]);
   const settings = new LlmSettingsService(home, paths);
   await new PsporeTuiApp({
     socketPath: paths.socket,
     settings,
     onSettingsSaved: async () => {
       await service.manager.restart();
-      return { applied: true, restartRequired: false, message: "Settings saved; the system service is restarting" };
+      return { applied: true, restartRequired: false, message: "Settings saved and applied. The background Agent has restarted." };
     },
   }).run();
   return 0;
@@ -286,17 +315,17 @@ async function runServiceCommand(home: string, args: readonly string[]): Promise
   const action = args[0] ?? "status";
   const { paths } = await initializePsporeHome(home);
   const service = await cliSystemService(home, paths.workspace);
-  if (action === "install" || action === "start") {
+  if (action === "install" || action === "enable" || action === "start") {
     requireNoArgs(args.slice(1), `service ${action}`);
-    const status = await service.manager.ensureRunning(service.spec);
+    const status = await service.manager.ensureRunning(service.spec, action === "start" ? "start" : "enable");
     process.stdout.write(serviceStatusText(status));
     if (status.lingerWarning) process.stderr.write(`Warning: ${status.lingerWarning}\n`);
     return 0;
   }
   if (action === "restart") {
     requireNoArgs(args.slice(1), "service restart");
-    if (!(await service.manager.status()).installed) await service.manager.ensureRunning(service.spec);
-    else await service.manager.restart();
+    if (!(await service.manager.status()).installed) await service.manager.ensureRunning(service.spec, "start");
+    else await service.manager.restart("start");
     process.stdout.write(serviceStatusText(await service.manager.status()));
     return 0;
   }
@@ -309,7 +338,7 @@ async function runServiceCommand(home: string, args: readonly string[]): Promise
   if (action === "uninstall") {
     requireNoArgs(args.slice(1), "service uninstall");
     await service.manager.uninstall();
-    process.stdout.write(`Removed ${service.manager.unitName}\n`);
+    process.stdout.write(`Removed the pSpore service registration for ${home}\n`);
     return 0;
   }
   if (action === "logs") {
@@ -323,7 +352,7 @@ async function runServiceCommand(home: string, args: readonly string[]): Promise
     process.stdout.write(serviceStatusText(await service.manager.status()));
     return 0;
   }
-  throw new CliError("service usage: service install|start|restart|stop|status|logs [LINES]|uninstall");
+  throw new CliError("service usage: service install|enable|start|restart|stop|status|logs [LINES]|uninstall");
 }
 
 async function cliSystemService(home: string, workspace: string): Promise<{
@@ -345,6 +374,7 @@ function serviceStatusText(status: {
   enabled: boolean;
   active: boolean;
   linger: boolean | undefined;
+  detail?: string;
 }): string {
   return [
     `Service: ${status.unitName}`,
@@ -353,6 +383,7 @@ function serviceStatusText(status: {
     `Enabled: ${status.enabled ? "yes" : "no"}`,
     `Active: ${status.active ? "yes" : "no"}`,
     `Boot without login: ${status.linger === undefined ? "unknown" : status.linger ? "yes" : "no"}`,
+    ...(status.detail === undefined ? [] : [`Details: ${status.detail}`]),
   ].join("\n") + "\n";
 }
 
@@ -391,7 +422,7 @@ async function modelNeedsSetup(home: string): Promise<boolean> {
   } catch {
     return true;
   }
-  return !(await new LlmSettingsService(home, paths).isModelConfigured());
+  return (await loadConfig(home)).model === null;
 }
 
 async function runHelp(home: string, offerSetup: boolean): Promise<number> {
@@ -411,6 +442,7 @@ async function runHelp(home: string, offerSetup: boolean): Promise<number> {
     return 0;
   }
   const answer = await readLineInput("Run the model setup wizard now? [Y/n] ");
+  const { acceptsModelSetupOffer } = await import("../ui/tui/tui-app.js");
   if (!acceptsModelSetupOffer(answer)) {
     process.stdout.write(`\nSkipped. Run \`${cli} setup\` whenever you are ready.\n\n`);
     process.stdout.write(helpText());
@@ -426,6 +458,7 @@ async function runSetupWizard(home: string): Promise<number> {
     );
   }
   const { paths } = await initializePsporeHome(home);
+  const { LlmSettingsService } = await import("../settings/llm-settings-service.js");
   const service = new LlmSettingsService(home, paths);
   const current = await service.get();
   process.stdout.write("\nModel setup — press Enter to accept each default, Ctrl+C to abort.\n\n");
@@ -500,6 +533,7 @@ async function runConfigCommand(home: string, args: readonly string[]): Promise<
     return runSetupWizard(home);
   }
   const { paths } = await initializePsporeHome(home);
+  const { LlmSettingsService } = await import("../settings/llm-settings-service.js");
   const service = new LlmSettingsService(home, paths);
   const action = args[0] ?? "show";
   if (action === "show") {
@@ -1159,21 +1193,14 @@ async function connectFromEndpoint(home: string, purpose: string): Promise<Proto
 
 async function endpointFor(home: string): Promise<{ socket: string; state: string }> {
   const paths = psporePaths(home);
-  const path = paths.endpoint;
-  let value: unknown;
   try {
-    await assertWindowsPrivateFile(path);
-    value = JSON.parse(await readFile(path, "utf8"));
+    return await readEndpoint(paths);
   } catch (error) {
     if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
     throw new CliError(
-      `No service endpoint at ${path}; start it with \`${resolveInvokedName(process.argv[1])} service start\``,
+      `No service endpoint at ${paths.endpoint}; start it with \`${resolveInvokedName(process.argv[1])} service start\``,
     );
   }
-  if (!isRecord(value) || value["version"] !== 1 || typeof value["socket"] !== "string" || typeof value["state"] !== "string") {
-    throw new CliError(`Invalid daemon endpoint file: ${path}`);
-  }
-  return { socket: process.platform === "win32" ? paths.socket : value["socket"], state: value["state"] };
 }
 
 function parseGlobalOptions(argv: readonly string[]): { home?: string; args: string[] } {
@@ -1202,8 +1229,8 @@ function requireNoArgs(args: readonly string[], command: string): void {
 function helpText(): string {
   const windows = process.platform === "win32";
   const platform = windows ? "Windows" : "Linux";
-  const install = windows ? "Start the per-user daemon on demand" : "Install, enable, and start the systemd user service";
-  return `pSpore ${PSPORE_VERSION} — ${platform} local agent core\n\nUsage: ${resolveInvokedName(process.argv[1])} [--home PATH] <command>\n\nCommands:\n  setup            Guided model setup (provider, model, thinking, API key, cookie)\n  init             Initialize private config/workspace/state directories\n  service install  ${install}\n  service status   Show service status and startup behavior\n  service logs     Show recent system service logs\n  service restart  Restart the full background service\n  service stop     Stop it; service uninstall also removes the unit\n  daemon           Run the service process in the foreground (diagnostics/systemd)\n  tui              Open the reconnecting terminal shell; service stays running after exit\n  desktop          Open the secure Electron 43 shell\n  config wizard    Same guided setup as the setup command\n  config show      Show model settings without exposing the API key or cookie\n  config set ...   Configure DeepSeek, OpenAI, or a custom OpenAI endpoint\n  config permissions MODE\n                   Set the approval policy: ask_risky | ask_all | allow_all (bypass) | deny\n  config compact on|off [RESERVE] [KEEP] [TRIGGER]\n                   Configure automatic context compaction thresholds\n  config indexing ...\n                   show | on | off | add DIR | remove DIR | interval MINUTES | ext a,b,c\n  config key       Read an API key from hidden TTY input or stdin\n  config clear-key Remove the current provider's managed API key\n  config cookie    Read an LLM proxy Cookie header from hidden TTY input or stdin\n  config clear-cookie Remove the current provider's managed Cookie header\n  config header NAME\n                   Add or replace one custom request header; the value is read securely\n  config clear-header NAME\n                   Remove one custom request header and its stored value\n  sessions         List persistent root sessions\n  session new [TITLE]\n                   Create a persistent root session\n  session delete ID\n                   Delete a root session and its stored transcript\n  prompt [--session ID] TEXT\n                   Send normally; if busy, continue queuing and wait\n  jobs             List loaded cron jobs\n  runs             List durable automation runs\n  notifications    List durable local notifications\n  agents           List child agents and their current status\n  agent spawn TEXT Spawn a bounded shared-read child agent\n  agent send ID TEXT\n                   Send a queued message to a child agent\n  agent join ID... Wait for one or more child agents\n  agent cancel ID  Cancel a child agent and its descendants\n  mcp list         List configured MCP health without connecting\n  mcp tools        List schemas activated in this service process\n  mcp discover ID  Lazily connect and activate one trusted server\n  mcp ping ID      Check one trusted MCP server connection\n  resources        List trusted skills and host plugins\n  skills           List installed, bundled, and workspace skills, and why any is not loaded\n  plugins          List trusted host plugins and activation state\n  resource inspect PATH\n                   Inspect one directory under workspace/staging without executing it\n  resource install PATH SHA256\n                   Trust and install only the exact inspected content digest\n  resource disable KIND NAME SHA256\n                   Revoke trust without deleting installed content\n  schedule put FILE\n                   Atomically create/update a cron job from JSON\n  run JOB_ID       Trigger one job now and wait for completion\n  cancel RUN_ID    Cancel a queued or active run\n  status           Show service and session status\n  doctor           Check Node, config, model, shell, search, resource trust, MCP, and service\n  version          Print pinned runtime versions\n  help             Show this help\n`;
+  const install = windows ? "Register and start the current user's sign-in task" : "Install, enable, and start the systemd user service";
+  return `pSpore ${PSPORE_VERSION} — ${platform} local agent core\n\nUsage: ${resolveInvokedName(process.argv[1])} [--home PATH] <command>\n\nCommands:\n  setup            Guided model setup (provider, model, thinking, API key, cookie)\n  init             Initialize private config/workspace/state directories\n  service install  ${install}\n  service enable   Enable the per-user service and start the Agent\n  service start    Start the shared background Agent\n  service status   Show service status and startup behavior\n  service logs     Show recent background Agent logs\n  service restart  Restart the full background service\n  service stop     Stop the shared background Agent\n  service uninstall  Remove the local service registration\n  daemon           Run the Agent in the foreground for diagnostics\n  tui              Open the reconnecting terminal shell; service stays running after exit\n  desktop          Open the secure Electron 43 shell\n  config wizard    Same guided setup as the setup command\n  config show      Show model settings without exposing the API key or cookie\n  config set ...   Configure DeepSeek, OpenAI, or a custom OpenAI endpoint\n  config permissions MODE\n                   Set the approval policy: ask_risky | ask_all | allow_all (bypass) | deny\n  config compact on|off [RESERVE] [KEEP] [TRIGGER]\n                   Configure automatic context compaction thresholds\n  config indexing ...\n                   show | on | off | add DIR | remove DIR | interval MINUTES | ext a,b,c\n  config key       Read an API key from hidden TTY input or stdin\n  config clear-key Remove the current provider's managed API key\n  config cookie    Read an LLM proxy Cookie header from hidden TTY input or stdin\n  config clear-cookie Remove the current provider's managed Cookie header\n  config header NAME\n                   Add or replace one custom request header; the value is read securely\n  config clear-header NAME\n                   Remove one custom request header and its stored value\n  sessions         List persistent root sessions\n  session new [TITLE]\n                   Create a persistent root session\n  session delete ID\n                   Delete a root session and its stored transcript\n  prompt [--session ID] TEXT\n                   Send normally; if busy, continue queuing and wait\n  jobs             List loaded cron jobs\n  runs             List durable automation runs\n  notifications    List durable local notifications\n  agents           List child agents and their current status\n  agent spawn TEXT Spawn a bounded shared-read child agent\n  agent send ID TEXT\n                   Send a queued message to a child agent\n  agent join ID... Wait for one or more child agents\n  agent cancel ID  Cancel a child agent and its descendants\n  mcp list         List configured MCP health without connecting\n  mcp tools        List schemas activated in this service process\n  mcp discover ID  Lazily connect and activate one trusted server\n  mcp ping ID      Check one trusted MCP server connection\n  resources        List trusted skills and host plugins\n  skills           List installed, bundled, and workspace skills, and why any is not loaded\n  plugins          List trusted host plugins and activation state\n  resource inspect PATH\n                   Inspect one directory under workspace/staging without executing it\n  resource install PATH SHA256\n                   Trust and install only the exact inspected content digest\n  resource disable KIND NAME SHA256\n                   Revoke trust without deleting installed content\n  schedule put FILE\n                   Atomically create/update a cron job from JSON\n  run JOB_ID       Trigger one job now and wait for completion\n  cancel RUN_ID    Cancel a queued or active run\n  status           Show service and session status\n  doctor           Check Node, config, model, shell, search, resource trust, MCP, and service\n  version          Print pinned runtime versions\n  help             Show this help\n`;
 }
 
 class CliError extends Error {

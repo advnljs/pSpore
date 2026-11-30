@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -52,7 +53,7 @@ describe("incremental exact and BM25 search", () => {
     assert.equal(session[0]?.scope, "sessions");
     const excluded = await search.search({ query: "SEARCH_SECRET_NEVER", maxResults: 5, maxReturnedTokens: 500 });
     assert.deepEqual(excluded, []);
-    assert.equal(JSON.parse(await readFile(cache, "utf8")).version, 1);
+    assert.equal(JSON.parse(await readFile(cache, "utf8")).version, 2);
 
     await new Promise((resolve) => setTimeout(resolve, 5));
     await writeFile(notes, "# Runtime\n\nCrash recovery uses an unknown state marker.\n", { mode: 0o600 });
@@ -109,4 +110,32 @@ test("searches native exact text with Unicode paths, glob filters, exclusions, c
   assert.equal(limited.capturedBytes, 5);
   assert.equal(limited.truncated, true);
   await assert.rejects(searchExactText(options, AbortSignal.abort(new Error("search canceled"))), /search canceled/);
+});
+
+test("searches PowerShell UTF-16 output with exact lines and raw-byte source hashes", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pspore-utf16-search-")));
+  roots.push(root);
+  const workspace = join(root, "workspace");
+  const sessions = join(root, "sessions");
+  const cachePath = join(root, "cache.json");
+  await mkdir(workspace);
+  await mkdir(sessions);
+  await writeFile(cachePath, '{"version":1,"files":{}}');
+  const path = join(workspace, "中文 参数.txt");
+  const source = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("PowerShell output\r\n\r\n项目 配置\r\n", "utf16le")]);
+  await writeFile(path, source);
+  await writeFile(join(workspace, "broken.txt"), Buffer.from([0xff, 0xfe, 0x61]));
+
+  const options = { query: "项目 配置", maxResults: 5, maxOutputBytes: 1_024 };
+  const exact = await searchExactText({ ...options, path: workspace });
+  assert.equal(exact.output, `${path}:3:项目 配置`);
+  const retrieval = new SearchService({ workspaceRoot: workspace, sessionsRoot: sessions, cachePath });
+  const [hit] = await retrieval.search({ query: options.query, mode: "exact", maxResults: 5, maxReturnedTokens: 500 });
+  assert.equal(hit?.path, path);
+  assert.equal(hit?.line, 1);
+  assert.match(hit?.snippet ?? "", /项目 配置/);
+  assert.equal(hit?.contentSha256, createHash("sha256").update(source).digest("hex"));
+  const persisted = JSON.parse(await readFile(cachePath, "utf8")) as { version: number; files: Record<string, unknown> };
+  assert.equal(persisted.version, 2);
+  assert.deepEqual(Object.keys(persisted.files), [path]);
 });

@@ -126,11 +126,52 @@ test("reports an unexplained sequence jump instead of closing silently", async (
   await bridge.stop();
 });
 
+test("a failed settings restart preserves the error and leaves automatic reconnection running", async () => {
+  const original = new FakeProtocolClient();
+  let client = original;
+  const bridge = new DaemonBridge({ socketPath: "/unused/daemon.sock", stagingRoot: "/tmp/staging",
+    versions: { pspore: "test", pi: "0.84.1", electron: "43.3.0", node: "24" },
+    clientFactory: () => client, reconnectDelay: () => 1 });
+  bridge.start();
+  try {
+    await waitFor(() => bridge.bootstrap().connection.instanceId === "daemon-1");
+    const failure = new Error("The service could not restart");
+    await assert.rejects(bridge.restartAndReconnect(async () => { throw failure; }), (error) => error === failure);
+    assert.equal(bridge.bootstrap().connection.instanceId, "daemon-1");
+
+    // A subsequent recovery works without the GUI reopening or a caller explicitly starting the bridge.
+    client = new FakeProtocolClient("daemon-2");
+    await original.close();
+    await waitFor(() => bridge.bootstrap().connection.instanceId === "daemon-2");
+  } finally { await bridge.stop(); }
+});
+
+test("settings apply only after the desktop has connected to the replacement daemon", async () => {
+  const original = new FakeProtocolClient();
+  let client = original;
+  const bridge = new DaemonBridge({ socketPath: "/unused/daemon.sock", stagingRoot: "/tmp/staging",
+    versions: { pspore: "test", pi: "0.84.1", electron: "43.3.0", node: "24" },
+    clientFactory: () => client, reconnectDelay: () => 1 });
+  bridge.start();
+  try {
+    await waitFor(() => bridge.bootstrap().connection.instanceId === "daemon-1");
+    await bridge.restartAndReconnect(async () => {
+      setImmediate(() => {
+        client = new FakeProtocolClient("daemon-2");
+        void original.close();
+      });
+    });
+    assert.equal(bridge.bootstrap().connection.instanceId, "daemon-2");
+  } finally { await bridge.stop(); }
+});
+
 class FakeProtocolClient {
   readonly commands: Array<{ type: string; payload: unknown; options: Record<string, unknown> }> = [];
   readonly #events = new Set<(event: EventEnvelope) => void>();
   readonly #connections = new Set<(connected: boolean, error?: Error) => void>();
   #connected = false;
+
+  constructor(readonly instanceId = "daemon-1") {}
 
   async connect(): Promise<ServerHelloFrame> {
     this.#connected = true;
@@ -140,7 +181,7 @@ class FakeProtocolClient {
       kind: "hello_ack",
       id: "hello-1",
       protocolVersion: 1,
-      instanceId: "daemon-1",
+      instanceId: this.instanceId,
       streamId: "stream-1",
       latestSeq: 0,
       replayFromSeq: 1,

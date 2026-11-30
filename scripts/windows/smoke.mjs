@@ -6,18 +6,23 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, release, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { promisify } from "node:util";
+import { parseArgs, promisify } from "node:util";
 
 assert.equal(process.platform, "win32", "Run the smoke on Windows.");
 assert.equal(process.arch, "x64", "The packaged runtime must be x64.");
 assert.match(process.version, /^v24\./);
 const exec = promisify(execFile);
-const args = process.argv.slice(2);
-const bundle = resolve(args[0] && !args[0].startsWith("--") ? args.shift() : join(import.meta.dirname, "../.."));
-const cliOnly = args.includes("--cli-only");
-if (cliOnly) args.splice(args.indexOf("--cli-only"), 1);
-assert.ok(args.length === 0 || (args.length === 2 && args[0] === "--output"), "Expected [package directory] [--cli-only] [--output directory].");
-const output = resolve(args[1] ?? tmpdir());
+const { values, positionals } = parseArgs({ allowPositionals: true, options: {
+  "cli-only": { type: "boolean", default: false },
+  output: { type: "string" },
+  "timeout-scale": { type: "string", default: process.env.PSPORE_WINDOWS_SMOKE_TIMEOUT_SCALE ?? "1" },
+} });
+assert.ok(positionals.length <= 1, "Expected at most one package directory.");
+assert.match(values["timeout-scale"], /^(?:[1-9]|10)$/, "--timeout-scale must be an integer from 1 to 10.");
+const timeoutScale = Number(values["timeout-scale"]);
+const bundle = resolve(positionals[0] ?? join(import.meta.dirname, "../.."));
+const cliOnly = values["cli-only"];
+const output = resolve(values.output ?? tmpdir());
 await mkdir(output, { recursive: true });
 const results = await mkdtemp(join(output, "pspore-windows-smoke-"));
 const home = join(homedir(), `.pspore-windows-smoke-${randomUUID()}`);
@@ -29,15 +34,41 @@ for (const key of Object.keys(environment)) {
 }
 environment.Path = [system32, system, join(system32, "WindowsPowerShell", "v1.0")].join(";");
 console.log(`Windows evidence directory: ${results}`);
+console.log(`Windows smoke timeout scale: ${timeoutScale}x`);
 
-async function cli(args, alias = "pspore.cmd") {
-  const command = `""%PSPORE_SMOKE_LAUNCHER%" --home "%PSPORE_SMOKE_HOME%" ${args}"`;
-  const result = await exec(join(system32, "cmd.exe"), ["/d", "/s", "/c", command], {
-    cwd: bundle,
-    env: { ...environment, PSPORE_SMOKE_LAUNCHER: join(bundle, alias), PSPORE_SMOKE_HOME: home },
-    windowsHide: true, windowsVerbatimArguments: true, timeout: 45_000,
+const steps = [];
+async function step(label, work) {
+  const result = { label };
+  steps.push(result);
+  const name = `[#${steps.length}] ${label}`;
+  const started = performance.now();
+  console.log(`[${new Date().toISOString()}] START ${name}`);
+  try {
+    const value = await work();
+    result.elapsedMs = Math.round(performance.now() - started);
+    console.log(`[${new Date().toISOString()}] DONE ${name} (${result.elapsedMs} ms)`);
+    return value;
+  } catch (error) {
+    console.error(`[${new Date().toISOString()}] FAILED ${name} (${Math.round(performance.now() - started)} ms)`);
+    throw error;
+  }
+}
+
+async function cli(args, { alias = "pspore.cmd", expectedError } = {}) {
+  const timeout = 45_000 * timeoutScale;
+  return step(`${alias} ${args}${expectedError ? " (expect stopped)" : ""}, timeout ${timeout} ms`, async () => {
+    const command = `""%PSPORE_SMOKE_LAUNCHER%" --home "%PSPORE_SMOKE_HOME%" ${args}"`;
+    const invoke = () => exec(join(system32, "cmd.exe"), ["/d", "/s", "/c", command], {
+      cwd: bundle,
+      env: { ...environment, PSPORE_SMOKE_LAUNCHER: join(bundle, alias), PSPORE_SMOKE_HOME: home },
+      windowsHide: true, windowsVerbatimArguments: true, timeout,
+    });
+    if (expectedError) {
+      await assert.rejects(invoke(), (error) => error.code === 1 && expectedError.test(error.stderr));
+      return "";
+    }
+    return (await invoke()).stdout.trim();
   });
-  return result.stdout.trim();
 }
 
 function runningInstance(status) {
@@ -59,17 +90,18 @@ function launchDesktop() {
   const log = openSync(join(results, "windows-desktop.log"), "w");
   try {
     return spawn(join(bundle, "pSpore.exe"), [
-      "--home", home, "--smoke-dir", results, "--force-device-scale-factor=1", "--enable-logging=stderr",
+      "--home", home, "--smoke-dir", results, "--smoke-timeout-scale", String(timeoutScale),
+      "--force-device-scale-factor=1", "--enable-logging=stderr",
     ], { cwd: bundle, env: environment, stdio: ["ignore", log, log] });
   } finally {
     closeSync(log);
   }
 }
 
-async function waitForDesktopReady(desktopExit) {
-  const deadline = Date.now() + 60_000;
+async function waitForDesktopReady(desktopExit, timeout) {
+  const deadline = performance.now() + timeout;
   const path = join(results, "windows-ready.json");
-  while (Date.now() < deadline) {
+  while (performance.now() < deadline) {
     try {
       return JSON.parse(await readFile(path, "utf8"));
     } catch (error) {
@@ -78,49 +110,59 @@ async function waitForDesktopReady(desktopExit) {
     const earlyExit = await Promise.race([desktopExit, delay(150, undefined, { ref: false })]);
     if (earlyExit) throw new Error(`Packaged desktop exited before connecting: ${JSON.stringify(earlyExit)}`);
   }
-  throw new Error("Timed out waiting for the packaged desktop to connect to the Agent.");
+  throw new Error(`Timed out after ${timeout} ms waiting for the packaged desktop to connect to the Agent. See windows-desktop.log.`);
 }
 
 let stopped = false;
 let desktop;
+let desktopExit;
+let smokeFailed = false;
+let report;
 try {
   const sig = await cli("version");
   assert.match(sig, /^pSpore \d+\.\d+\.\d+/);
-  assert.equal(await cli("version", "p-spore.cmd"), sig);
+  assert.equal(await cli("version", { alias: "p-spore.cmd" }), sig);
   // Establish the private ACL before Electron creates its isolated profile below this home.
   await cli("init");
   // Session creation needs a model configuration. The smoke never submits a prompt.
   await cli("config set custom-openai portable-acceptance http://127.0.0.1:1/v1 chat off");
   let instance;
-  let desktopExit;
   if (!cliOnly) {
     desktop = launchDesktop();
     desktopExit = new Promise((resolveExit) => {
       desktop.once("error", (error) => resolveExit({ error: error.message }));
       desktop.once("exit", (code, signal) => resolveExit({ code, signal }));
     });
-    ({ instance } = await waitForDesktopReady(desktopExit));
+    const timeout = 60_000 * timeoutScale;
+    ({ instance } = await step(`Wait for the desktop to connect (timeout ${timeout} ms)`, () => waitForDesktopReady(desktopExit, timeout)));
+    // The renderer is waiting for this session. Let one CLI command consume its budget before issuing other checks.
+    assert.match(await cli('session new "Portable package smoke"'), /Portable package smoke$/);
     assert.equal(runningInstance(await cli("status")), instance);
   }
   await startTwice();
   instance ??= runningInstance(await cli("status"));
   assert.equal(runningInstance(await cli("status")), instance);
 
-  assert.match(await cli('session new "Portable package smoke"'), /Portable package smoke$/);
+  if (cliOnly) assert.match(await cli('session new "Portable package smoke"'), /Portable package smoke$/);
   assert.ok(JSON.parse(await cli("sessions")).some((session) => session.title === "Portable package smoke"));
   let desktopReport;
   if (desktopExit) {
-    const exited = await Promise.race([desktopExit, delay(55_000, undefined, { ref: false })]);
-    assert.equal(exited?.code, 0, `Desktop did not complete the GUI checks: ${JSON.stringify(exited)}`);
-    desktopReport = JSON.parse(await readFile(join(results, "windows-desktop.json"), "utf8"));
-    assert.equal(desktopReport.instance, instance);
-    for (const image of Object.values(desktopReport.images)) assert.deepEqual(image, { width: 1920, height: 1080 });
+    const timeout = 55_000 * timeoutScale;
+    desktopReport = await step(`Verify desktop report and captures (timeout ${timeout} ms)`, async () => {
+      const exited = await Promise.race([desktopExit, delay(timeout, undefined, { ref: false })]);
+      if (!exited) throw new Error(`Timed out after ${timeout} ms waiting for the desktop checks. See windows-desktop.log.`);
+      assert.equal(exited.code, 0, `Desktop did not complete the GUI checks: ${JSON.stringify(exited)}`);
+      const report = JSON.parse(await readFile(join(results, "windows-desktop.json"), "utf8"));
+      assert.equal(report.instance, instance);
+      for (const image of Object.values(report.images)) assert.deepEqual(image, { width: 1920, height: 1080 });
+      return report;
+    });
   }
   assert.equal(runningInstance(await cli("status")), instance);
 
   await cli("service stop");
   assert.match(await cli("service status"), /^Active: no\r?$/m);
-  await assert.rejects(cli("status"));
+  await cli("status", { expectedError: /No service endpoint at / });
   await startTwice();
   const restartedInstance = runningInstance(await cli("status"));
   assert.notEqual(restartedInstance, instance);
@@ -128,18 +170,46 @@ try {
   await cli("service stop");
   assert.match(await cli("service status"), /^Active: no\r?$/m);
   stopped = true;
-  await writeFile(join(results, "windows-package.json"), `${JSON.stringify({
-    version: sig.split("\n")[0], windowsBuild: release(), embeddedNode: process.version,
+  report = {
+    version: sig.split("\n")[0], windowsBuild: release(), embeddedNode: process.version, timeoutScale,
+    instance, restartedInstance,
     mode: cliOnly ? "cli-only" : "desktop-and-cli", sameAgent: true, concurrentStart: true, sessionPersisted: true,
     gracefulStop: true, ...(desktopReport ? { daemonSurvivesDesktopExit: true, desktop: desktopReport } : {}),
-  }, null, 2)}\n`);
-  console.log(cliOnly ? "Packaged CLI aliases and Agent passed." : "Packaged desktop, aliases and shared Agent passed.");
+  };
+} catch (error) {
+  smokeFailed = true;
+  throw error;
 } finally {
-  if (desktop && desktop.exitCode === null && desktop.signalCode === null) desktop.kill();
+  const cleanupFailures = [];
+  async function cleanup(label, work) {
+    try {
+      await work();
+      return true;
+    } catch (error) {
+      cleanupFailures.push(error);
+      console.error(`Cleanup failed for ${label}:`, error);
+      return false;
+    }
+  }
+
+  if (desktop && desktop.exitCode === null && desktop.signalCode === null) {
+    await cleanup("the isolated desktop", () => step("Close the isolated desktop", async () => {
+      desktop.kill();
+      const exited = await Promise.race([desktopExit, delay(5_000 * timeoutScale, undefined, { ref: false })]);
+      if (!exited) throw new Error("Timed out waiting for the isolated desktop to exit");
+    }));
+  }
   if (!stopped) {
     const log = await cli("service logs").catch((error) => error.stderr || error.message);
-    await writeFile(join(results, "windows-agent.log"), log);
-    stopped = await cli("service stop").then(() => true, () => false);
+    await cleanup("the Agent log", () => writeFile(join(results, "windows-agent.log"), log));
+    stopped = await cleanup("the isolated Agent", () => cli("service stop"));
   }
-  if (stopped) await rm(home, { recursive: true, force: true, maxRetries: 4 });
+  if (stopped) {
+    await cleanup("the isolated home", () =>
+      step("Remove the isolated home", () => rm(home, { recursive: true, force: true, maxRetries: 4 })));
+  }
+  if (cleanupFailures.length > 0 && !smokeFailed) throw new AggregateError(cleanupFailures, "Windows smoke cleanup failed");
 }
+
+await writeFile(join(results, "windows-package.json"), `${JSON.stringify({ ...report, steps }, null, 2)}\n`);
+console.log(cliOnly ? "Packaged CLI aliases and Agent passed." : "Packaged desktop, aliases and shared Agent passed.");

@@ -9,6 +9,8 @@
 - `docs/windows-10.md` 记录平台边界和验收条件。`src/service/user-service.ts` 选择生命周期实现，`src/platform/` 包含 NTFS 与认证本地传输。
 - `npm run package:windows` 构建包含 Node、Electron、GUI 和 CLI 的 `release-dist/*-win32-x64.zip`。解压后通过 `pSpore.exe`、`pspore.cmd`、`p-spore.cmd` 启动。
 - `scripts/windows/` 和 `.github/workflows/package-windows.yml` 提供打包与 Windows 验收。解压后运行 `windows-smoke.cmd` 收集应用窗口截图及报告。
+- `client-smoke.cmd` 从解压目录拉起真实 GUI 和 TUI 做交互对照。`src/platform/local-transport.ts` 为两端承载 v1 协议，`src/service/user-service.ts` 选择 Agent 启动和启停方式。`scripts/windows/rebuild-private-storage.py` 用于从随包源码复核权限程序。
+- 独立验收在本机 `.cache/win10-gui/build/qa-contracts/`、`.cache/win10-gui/build/qa-desktop/` 和 `.cache/win10-gui/evidence/` 下按版本保存用例、日志和截图。正式安装验收的输入是从 Git 快照构建的 tarball。
 
 ## 2026-11-24 真实桌面 GUI 验证（本机 VM）
 

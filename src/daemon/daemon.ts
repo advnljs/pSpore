@@ -15,7 +15,6 @@ import { RunLedger } from "../automation/run-ledger.js";
 import { Scheduler } from "../automation/scheduler.js";
 import type { RunTriggerSpec } from "../automation/types.js";
 import type { PsporeConfig } from "../config/config.js";
-import { loadConfig } from "../storage/home.js";
 import type { AgentRuntimePort, ToolGate } from "../domain/runtime.js";
 import { LocalGateway } from "../gateway/local-gateway.js";
 import { KernelLoop } from "../kernel/loop.js";
@@ -56,6 +55,9 @@ export interface StartDaemonOptions {
   runtimeFactory?: (context: DaemonRuntimeFactoryContext) => Promise<AgentRuntimePort>;
   clock?: () => Date;
   idFactory?: () => string;
+  scheduled?: true;
+  onHomeInitialized?: (paths: PsporePaths) => Promise<void>;
+  onWarning?: (message: string) => void;
 }
 
 type KernelEventInput = KernelEvent extends infer Event
@@ -80,6 +82,7 @@ export class PsporeDaemon {
   readonly #lock: DaemonLock;
   readonly #clock: () => Date;
   readonly #idFactory: () => string;
+  readonly #scheduled: true | undefined;
   readonly #stopped: Promise<void>;
   readonly #resolveStopped: () => void;
   readonly #rejectStopped: (error: Error) => void;
@@ -101,6 +104,7 @@ export class PsporeDaemon {
     lock: DaemonLock;
     clock: () => Date;
     idFactory: () => string;
+    scheduled?: true;
   }) {
     this.home = options.home;
     this.paths = options.paths;
@@ -117,6 +121,7 @@ export class PsporeDaemon {
     this.#lock = options.lock;
     this.#clock = options.clock;
     this.#idFactory = options.idFactory;
+    this.#scheduled = options.scheduled;
     let resolveStopped!: () => void;
     let rejectStopped!: (error: Error) => void;
     this.#stopped = new Promise<void>((resolve, reject) => {
@@ -130,9 +135,12 @@ export class PsporeDaemon {
   static async start(options: StartDaemonOptions): Promise<PsporeDaemon> {
     const clock = options.clock ?? (() => new Date());
     const idFactory = options.idFactory ?? randomUUID;
-    const initialized = await initializePsporeHome(options.home);
-    const config = await loadConfig(options.home);
-    const paths = initialized.paths;
+    // Use the same validated configuration that selected the workspace for
+    // this startup. A second read can mix runtime settings from a newer file
+    // with directories initialized using the previous workspace.
+    const { config, paths } = await initializePsporeHome(options.home);
+    await options.onHomeInitialized?.(paths);
+    const logWarning = options.onWarning ?? warn;
     const lock = await acquireDaemonLock(paths.lock, clock());
     let gateway: LocalGateway | undefined;
     let application: AgentApplication | undefined;
@@ -160,7 +168,7 @@ export class PsporeDaemon {
       // to reconnect even after a restart.
       const emit = (input: KernelEventInput): void => {
         void kernel.dispatch(event(input)).catch((error: unknown) => {
-          warn(`kernel dispatch for ${input.type} failed: ${describeError(error)}`);
+          logWarning(`kernel dispatch for ${input.type} failed: ${describeError(error)}`);
         });
       };
       const notifications = new NotificationService({
@@ -369,7 +377,7 @@ export class PsporeDaemon {
         snapshot: () => kernel.snapshot(),
         handleCommand: async (command) => application?.handleCommand(command),
         idFactory,
-        onWarning: warn,
+        onWarning: logWarning,
       });
       await gateway.start();
       daemon = new PsporeDaemon({
@@ -388,6 +396,7 @@ export class PsporeDaemon {
         lock,
         clock,
         idFactory,
+        ...(options.scheduled === undefined ? {} : { scheduled: options.scheduled }),
       });
       void indexing.start().catch(() => undefined);
       const resourceFailure = extensions.listHealth().find((health) => health.status === "blocked" || health.status === "degraded");
@@ -409,6 +418,7 @@ export class PsporeDaemon {
         pid: process.pid,
         state: phase,
         startedAt,
+        ...(options.scheduled === undefined ? {} : { scheduled: options.scheduled }),
       });
       if (config.scheduler.enabled) void scheduler.start().catch((error: unknown) => void markDegraded(kernel, event, error));
       if (config.boot.enabled) {
@@ -464,6 +474,7 @@ export class PsporeDaemon {
         pid: process.pid,
         state: "draining",
         startedAt: this.kernel.snapshot().daemon.startedAt ?? this.#clock().toISOString(),
+        ...(this.#scheduled === undefined ? {} : { scheduled: this.#scheduled }),
       }),
     );
     await step(async () => this.#scheduler.stop());

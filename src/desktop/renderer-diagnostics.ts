@@ -46,3 +46,17 @@ export async function waitFor(predicate: () => boolean | Promise<boolean>, timeo
   }
   throw new Error(`Timed out after ${timeoutMs}ms`);
 }
+
+export async function runDesktopSmokeStep<T>(enabled: boolean, label: string, run: () => Promise<T>): Promise<T> {
+  if (!enabled) return run();
+  const started = performance.now();
+  process.stdout.write(`[${new Date().toISOString()}] START ${label}\n`);
+  try {
+    const result = await run();
+    process.stdout.write(`[${new Date().toISOString()}] DONE ${label} (${Math.round(performance.now() - started)} ms)\n`);
+    return result;
+  } catch (error) {
+    process.stderr.write(`[${new Date().toISOString()}] FAILED ${label} (${Math.round(performance.now() - started)} ms)\n`);
+    throw error;
+  }
+}

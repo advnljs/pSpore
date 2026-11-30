@@ -26,6 +26,8 @@ export interface PsporePaths {
   socket: string;
   endpoint: string;
   lock: string;
+  daemonLog: string;
+  logonTask: string;
 }
 
 const WORKSPACE_TEMPLATES: Readonly<Record<string, string>> = {
@@ -62,10 +64,16 @@ export function psporePaths(home: string, workspace?: string): PsporePaths {
     socket: join(run, process.platform === "win32" ? "daemon.transport.json" : "daemon.sock"),
     endpoint: join(run, "endpoint.json"),
     lock: join(run, "daemon.lock"),
+    daemonLog: join(run, "daemon.log"),
+    logonTask: join(run, "logon-task"),
   };
 }
 
-export async function initializePsporeHome(home: string): Promise<{ paths: PsporePaths; created: string[] }> {
+export async function initializePsporeHome(home: string): Promise<{
+  paths: PsporePaths;
+  config: PsporeConfig;
+  created: string[];
+}> {
   const initialPaths = psporePaths(home);
   const created: string[] = [];
   if (process.platform === "win32") {
@@ -121,7 +129,7 @@ export async function initializePsporeHome(home: string): Promise<{ paths: Pspor
       if (!isAlreadyExists(error)) throw error;
     }
   }
-  return { paths, created };
+  return { paths, config, created };
 }
 
 /**

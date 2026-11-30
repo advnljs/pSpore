@@ -38,6 +38,7 @@ import {
   decodeDesktopIndexingSettingsUpdate,
   decodeDesktopLlmSettingsUpdate,
   type DesktopFrame,
+  type DesktopIndexingSettings,
   type DesktopSettingsSaveResult,
 } from "./ipc-contract.js";
 import { MIN_ARTICLE_WIDTH, MIN_CONVERSATION_WIDTH } from "./renderer/article-split.js";
@@ -46,7 +47,7 @@ import { createDesktopSmokeState } from "./smoke-fixture.js";
 
 import type { DesktopArguments, DesktopStartup } from "./main.js";
 import { hardenWindow } from "./window-security.js";
-import { captureRendererDiagnostics, waitFor, waitForRenderer } from "./renderer-diagnostics.js";
+import { captureRendererDiagnostics, runDesktopSmokeStep, waitFor, waitForRenderer } from "./renderer-diagnostics.js";
 import { interfaceLocale, mt, rememberLocale, setInterfaceLocale } from "./main-i18n.js";
 
 interface SmokeReport {
@@ -302,8 +303,9 @@ const smokeRevealedPaths: string[] = [];
 export async function startDesktop(options: DesktopArguments, startupWindow: DesktopStartup): Promise<void> {
   arguments_ = options;
   startup = startupWindow;
+  const windowsSmoke = process.platform === "win32" && Boolean(options.smokeDirectory);
   const home = resolvePsporeHome(arguments_.home);
-  const { paths } = await initializePsporeHome(home);
+  const { paths } = await runDesktopSmokeStep(windowsSmoke, "Initialize desktop home", () => initializePsporeHome(home));
   articleRoot = join(paths.workspace, "articles");
   const moduleDirectory = fileURLToPath(new URL(".", import.meta.url));
   const preloadPath = join(moduleDirectory, "preload.cjs");
@@ -328,7 +330,8 @@ export async function startDesktop(options: DesktopArguments, startupWindow: Des
       ...(app.isPackaged ? { resourcesPath: process.resourcesPath } : {}),
     });
     systemService = createUserService(home, launch);
-    const ensured = await systemService.ensureRunning(launch);
+    const service = systemService;
+    const ensured = await runDesktopSmokeStep(windowsSmoke, "Start or reuse the Agent", () => service.ensureRunning(launch));
     if (ensured.lingerWarning) process.stderr.write(`pSpore service warning: ${ensured.lingerWarning}\n`);
     if (ensured.recoveredFromFailure) {
       process.stderr.write("pSpore service: cleared a failed unit state before starting the daemon\n");
@@ -364,8 +367,11 @@ export async function startDesktop(options: DesktopArguments, startupWindow: Des
     if (!shuttingDown && !arguments_.smokeDirectory) notifications?.hideOnClose(event);
   });
   unsubscribeBridge = bridge.subscribe((frame) => { sendFrame(window, frame); notifications?.receive(frame); });
-  await window.loadFile(rendererPath);
-  await waitForRenderer(window, "document.documentElement.dataset.ready === 'true'", 15_000);
+  const target = window;
+  const rendererTimeout = 15_000 * (options.smokeTimeoutScale ?? 1);
+  await runDesktopSmokeStep(windowsSmoke, "Load workspace window", () => target.loadFile(rendererPath));
+  await runDesktopSmokeStep(windowsSmoke, `Wait for workspace renderer (timeout ${rendererTimeout} ms)`, () =>
+    waitForRenderer(target, "document.documentElement.dataset.ready === 'true'", rendererTimeout));
   if (shuttingDown) return;
 
   if (arguments_.smokeDirectory) {
@@ -374,7 +380,7 @@ export async function startDesktop(options: DesktopArguments, startupWindow: Des
     startup.close();
     if (process.platform === "win32") {
       const { runWindowsSmoke } = await import("./windows-smoke.js");
-      await runWindowsSmoke(window, bridge, arguments_.smokeDirectory);
+      await runWindowsSmoke(window, bridge, arguments_.smokeDirectory, options.smokeTimeoutScale ?? 1);
       requestShutdown(exitCode);
       return;
     }
@@ -471,27 +477,10 @@ function installIpc(
   ipcMain.handle(DESKTOP_INDEXING_SAVE_CHANNEL, async (event, candidate: unknown) => {
     assertTrustedSender(event, target.webContents);
     const update = decodeDesktopIndexingSettingsUpdate(candidate);
-    const settings = await indexingSettings.save(update);
-    // "Saved" is not "indexing": a switched-on indexer with no directory, or one
-    // whose release shipped no binary, does nothing. Saying so here keeps this
-    // message from contradicting the status panel.
-    const caveat = !settings.enabled
-      ? ""
-      : settings.directories.length === 0
-        ? mt(" 尚未选择索引目录，索引不会运行。")
-        : settings.indexerAvailable
-          ? ""
-          : mt(" 本次发行版未包含索引程序，索引不会运行。");
-    // The daemon reads config.indexing once at startup, so a saved change only
-    // takes effect after it restarts; the client is told which happened.
-    if (systemService) {
-      await daemonBridge.stop();
-      await systemService.restart();
-      daemonBridge.start();
-      await waitFor(() => daemonBridge.bootstrap().connection.phase === "connected", 10_000);
-      return { settings, applied: true, message: mt("索引设置已保存并应用，后台服务已重启。{caveat}", { caveat }) };
-    }
-    return { settings, applied: false, message: mt("索引设置已保存；重启服务后生效。{caveat}", { caveat }) };
+    return withSettingsSave(async () => {
+      const settings = await indexingSettings.save(update);
+      return { settings, ...await applySavedSettings(daemonBridge, indexingNotice(settings)) };
+    });
   });
   ipcMain.handle(DESKTOP_ARTICLE_EXPORT_CHANNEL, async (event, candidate: unknown) => {
     assertTrustedSender(event, target.webContents);
@@ -548,55 +537,80 @@ function installIpc(
     });
     return result.canceled ? undefined : result.filePaths[0];
   });
-  ipcMain.handle(DESKTOP_SETTINGS_SAVE_CHANNEL, async (event, candidate: unknown) => {
+  ipcMain.handle(DESKTOP_SETTINGS_SAVE_CHANNEL, async (event, candidate: unknown, indexingCandidate: unknown) => {
     assertTrustedSender(event, target.webContents);
-    if (savingSettings) throw new Error("Desktop settings are already being saved");
     const update = decodeDesktopLlmSettingsUpdate(candidate);
-    savingSettings = true;
-    try {
+    const indexingUpdate = indexingCandidate === undefined ? undefined : decodeDesktopIndexingSettingsUpdate(indexingCandidate);
+    return withSettingsSave(async () => {
       const settings = await desktopSettings.save(update);
-      if (systemService) {
-        await daemonBridge.stop();
-        await systemService.restart();
-        daemonBridge.start();
-        await waitFor(() => daemonBridge.bootstrap().connection.phase === "connected", 10_000);
-        return {
-          settings,
-          applied: true,
-          restartRequired: false,
-          message: mt("设置已保存并应用，后台系统服务已安全重启。{notice}", { notice: bypassNotice(settings) }),
-        } satisfies DesktopSettingsSaveResult;
+      let indexing: DesktopIndexingSettings | undefined;
+      let notice = bypassNotice(settings);
+      if (indexingUpdate) {
+        // Both services write config.json. Save them in order, then apply both
+        // sections in one restart, including when only the first write succeeds.
+        try {
+          indexing = await indexingSettings.save(indexingUpdate);
+          notice += indexingNotice(indexing);
+        } catch (error) {
+          notice += mt(" 索引设置未保存。{message}", { message: toError(error).message });
+        }
       }
-      const ownership = daemonSupervisor?.ownership;
-      if (ownership !== "owned") {
-        return {
-          settings,
-          applied: false,
-          restartRequired: true,
-          message: mt("设置已安全保存；当前测试使用外部 Daemon，重启后生效。{notice}", { notice: bypassNotice(settings) }),
-        } satisfies DesktopSettingsSaveResult;
-      }
-      await daemonBridge.stop();
-      await daemonSupervisor?.stop();
-      await daemonSupervisor?.start();
-      daemonBridge.start();
-      await waitFor(() => daemonBridge.bootstrap().connection.phase === "connected", 10_000);
+      const application = await applySavedSettings(daemonBridge, notice);
       return {
         settings,
-        applied: true,
-        restartRequired: false,
-        message: mt("设置已保存并应用，测试 Daemon 已安全重启。{notice}", { notice: bypassNotice(settings) }),
+        ...(indexing ? { indexing } : {}),
+        ...application,
+        restartRequired: !application.applied,
       } satisfies DesktopSettingsSaveResult;
-    } finally {
-      savingSettings = false;
-    }
+    });
   });
+}
+
+async function withSettingsSave<T>(save: () => Promise<T>): Promise<T> {
+  if (savingSettings) throw new Error("Desktop settings are already being saved");
+  savingSettings = true;
+  try {
+    return await save();
+  } finally {
+    savingSettings = false;
+  }
+}
+
+async function applySavedSettings(daemonBridge: DaemonBridge, notice: string): Promise<{ applied: boolean; message: string }> {
+  const service = systemService;
+  const supervisor = daemonSupervisor;
+  if (!service && supervisor?.ownership !== "owned") {
+    return { applied: false, message: mt("设置已保存，将在后台助手重启后生效。{notice}", { notice }) };
+  }
+  try {
+    await daemonBridge.restartAndReconnect(async () => {
+      if (service) await service.restart();
+      else if (supervisor) {
+        await supervisor.stop();
+        await supervisor.start();
+      }
+    });
+    return { applied: true, message: mt("设置已应用，后台助手已重启。{notice}", { notice }) };
+  } catch (error) {
+    return {
+      applied: false,
+      message: mt("设置已保存，后台助手尚未确认应用。请重试保存或重启后台助手。{notice} {message}", {
+        notice, message: toError(error).message,
+      }),
+    };
+  }
+}
+
+function indexingNotice(settings: DesktopIndexingSettings): string {
+  if (!settings.enabled) return "";
+  if (settings.directories.length === 0) return mt(" 尚未选择索引目录，索引不会运行。");
+  return settings.indexerAvailable ? "" : mt(" 本次发行版未包含索引程序，索引不会运行。");
 }
 
 /** Bypassing approvals is a standing risk, so every save restates it. */
 function bypassNotice(settings: { permissionMode: string }): string {
   return settings.permissionMode === BYPASS_PERMISSION_MODE
-    ? mt(" 授权确认已绕过：工具会以当前用户权限直接执行。")
+    ? mt(" 启用绕过模式后，工具会以当前用户权限直接执行。")
     : "";
 }
 

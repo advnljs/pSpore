@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, readFile, realpath } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { isCustomHeaderName, PROVIDER_OPTIONS } from "./llm-settings.js";
 const MAX_MODELS_FILE_BYTES = 1_048_576;
 const MAX_CREDENTIAL_BYTES = 16_384 * 4;
@@ -32,7 +31,7 @@ export function isManagedCredentialReference(value, path, platform = process.pla
 function legacyCredentialCommand(path) {
     return `!cat -- '${path.replaceAll("'", `'"'"'`)}'`;
 }
-export async function readModelsFile(path) {
+export async function readModelsFile(path, allowPiSyntax = false) {
     let source;
     try {
         source = await readFile(path, "utf8");
@@ -44,11 +43,21 @@ export async function readModelsFile(path) {
     }
     if (Buffer.byteLength(source, "utf8") > MAX_MODELS_FILE_BYTES)
         throw new Error("models.json is too large to edit safely from pSpore settings");
-    const parsed = JSON.parse(source);
+    // Match the Pi SDK's reader for manually maintained catalogs with line
+    // comments or trailing commas, without changing the settings save format.
+    const json = allowPiSyntax
+        ? source
+            .replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*/g, (token) => token.startsWith("/") ? "" : token)
+            .replace(/"(?:\\.|[^"\\])*"|,(\s*[}\]])/g, (token, closing) => closing ?? token)
+        : source;
+    const parsed = JSON.parse(json);
     const root = modelConfigRecord(parsed);
     const providers = modelConfigRecord(root?.["providers"]);
-    if (!root || !providers)
+    if (!root || !providers) {
+        if (allowPiSyntax)
+            return { providers: {} };
         throw new Error("models.json must contain a providers object");
+    }
     return { ...root, providers };
 }
 export function modelConfigRecord(value) {
@@ -56,12 +65,13 @@ export function modelConfigRecord(value) {
 }
 export async function createPsporeModelRuntime(agentDir, credentialsDir, platform = process.platform) {
     const modelsPath = join(agentDir, "models.json");
-    const runtime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath, refreshOnCreate: false });
+    const { ModelRuntime: PiModelRuntime } = await import("@earendil-works/pi-coding-agent");
+    const runtime = await PiModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath, refreshOnCreate: false });
     if (platform !== "win32")
         return runtime;
     let providers;
     try {
-        ({ providers } = await readModelsFile(modelsPath));
+        ({ providers } = await readModelsFile(modelsPath, true));
     }
     catch (error) {
         // Pi already records invalid JSON as a catalog diagnostic.

@@ -1,8 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
-import { chmod, lstat, unlink } from "node:fs/promises";
-import { createServer } from "node:net";
-import { listenWindowsLocalTransport } from "../platform/windows-local-transport.js";
+import { listenLocalTransport } from "../platform/local-transport.js";
 import { CommandError } from "../protocol/errors.js";
 import { boundPublishedValue, measurePublishedValue } from "../protocol/limits.js";
 import { DEFAULT_MAX_SERVER_MESSAGE_BYTES, encodeServerFrame, SERVER_FRAME_CHUNKS_CAPABILITY, } from "../protocol/server-frame-codec.js";
@@ -79,8 +76,7 @@ export class LocalGateway {
             throw new Error("Local gateway is already started");
         this.#starting = true;
         try {
-            const listen = process.platform === "win32" ? listenWindowsLocalTransport : listenUnixSocket;
-            this.#closeServer = await listen(this.#socketPath, (socket) => this.#accept(socket));
+            this.#closeServer = await listenLocalTransport(this.#socketPath, (socket) => this.#accept(socket));
         }
         finally {
             this.#starting = false;
@@ -328,50 +324,10 @@ export class LocalGateway {
         connection.socket.end(encodeFrame(response));
     }
 }
-async function listenUnixSocket(path, onConnection) {
-    await removeOwnedSocket(path);
-    const server = createServer(onConnection);
-    try {
-        server.listen(path);
-        await once(server, "listening");
-        await chmod(path, 0o600);
-    }
-    catch (error) {
-        server.close();
-        throw error;
-    }
-    return async () => {
-        await closeUnixSocket(server);
-        await unlink(path).catch((error) => {
-            if (!isNodeError(error) || error.code !== "ENOENT")
-                throw error;
-        });
-    };
-}
-async function closeUnixSocket(server) {
-    await new Promise((resolve, reject) => {
-        server.close((error) => error ? reject(error) : resolve());
-    });
-}
-async function removeOwnedSocket(path) {
-    try {
-        const metadata = await lstat(path);
-        if (!metadata.isSocket())
-            throw new Error(`Refusing to replace non-socket runtime path: ${path}`);
-        await unlink(path);
-    }
-    catch (error) {
-        if (!isNodeError(error) || error.code !== "ENOENT")
-            throw error;
-    }
-}
 function normalizeProtocolError(error) {
     return error instanceof ProtocolError ? error : new ProtocolError("protocol_error", toError(error).message);
 }
 function toError(error) {
     return error instanceof Error ? error : new Error(String(error));
-}
-function isNodeError(error) {
-    return error instanceof Error && "code" in error;
 }
 //# sourceMappingURL=local-gateway.js.map

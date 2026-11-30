@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { isUtf8 } from "node:buffer";
 import { constants } from "node:fs";
 import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
+import { decodeUnicodeText } from "../documents/plain-text.js";
 import { atomicWriteJson } from "../storage/atomic.js";
 import { rankBm25 } from "./bm25.js";
 import { estimateTokens, tokenize } from "./tokenizer.js";
@@ -72,8 +72,10 @@ interface IndexedFile {
   chunks: IndexedChunk[];
 }
 
+const SEARCH_CACHE_VERSION = 2;
+
 interface SearchCache {
-  version: 1;
+  version: typeof SEARCH_CACHE_VERSION;
   files: Record<string, IndexedFile>;
 }
 
@@ -144,13 +146,29 @@ export class SearchService {
     this.#options = options;
   }
 
+  async #includesPath(path: string): Promise<boolean> {
+    const { workspaceRoot, sessionsRoot, projectRoot } = this.#options;
+    for (const configured of [workspaceRoot, sessionsRoot, projectRoot]) {
+      if (!configured) continue;
+      const root = await canonicalSearchPath(configured);
+      if (root && isWithin(root, path)) return true;
+    }
+    return false;
+  }
+
   async search(query: SearchQuery, signal?: AbortSignal): Promise<SearchHit[]> {
     validateQuery(query);
     throwIfAborted(signal);
-    await this.ensureIndexed(signal);
-    const cache = this.#cache ?? { version: 1, files: {} };
-    const scopes = new Set(query.scopes ?? ["memory", "sessions", "workspace", "project"]);
     const prefix = query.pathPrefix ? await canonicalPrefix(query.pathPrefix, this.#options.workspaceRoot) : undefined;
+    if (prefix && !(await this.#includesPath(prefix))) {
+      throw new Error(
+        "Search path is outside the indexed workspace, sessions and optional project. " +
+          "Use read for an individual text file or document for a supported document file. Pass the file's path.",
+      );
+    }
+    await this.ensureIndexed(signal);
+    const cache = this.#cache ?? { version: SEARCH_CACHE_VERSION, files: {} };
+    const scopes = new Set(query.scopes ?? ["memory", "sessions", "workspace", "project"]);
     const chunks = Object.values(cache.files)
       .flatMap((file) => file.chunks)
       .filter(
@@ -232,7 +250,7 @@ export class SearchService {
     let changed = Object.keys(previous.files).length !== candidates.length;
     for (const candidate of candidates) {
       const file = await readBoundedTextFile(candidate.path, this.#options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES, signal);
-      if (!file || !isSearchableText(file.content)) continue;
+      if (!file) continue;
       const { content, metadata } = file;
       const contentSha256 = createHash("sha256").update(content).digest("hex");
       const cached = previous.files[candidate.path];
@@ -246,9 +264,10 @@ export class SearchService {
         files[candidate.path] = cached;
         continue;
       }
+      const decoded = decodeUnicodeText(content);
+      if (!decoded) continue;
       changed = true;
-      const text = content.toString("utf8");
-      const chunks = chunkDocument(candidate, text, contentSha256, metadata.mtimeMs, {
+      const chunks = chunkDocument(candidate, decoded.text, contentSha256, metadata.mtimeMs, {
         targetTokens: this.#options.chunkTargetTokens ?? 600,
         overlapTokens: this.#options.chunkOverlapTokens ?? 80,
       });
@@ -261,7 +280,7 @@ export class SearchService {
         chunks,
       };
     }
-    const next: SearchCache = { version: 1, files };
+    const next: SearchCache = { version: SEARCH_CACHE_VERSION, files };
     this.#cache = next;
     if (changed || Object.keys(files).length !== Object.keys(previous.files).length || !(await cacheExists(this.#options.cachePath))) {
       await atomicWriteJson(this.#options.cachePath, next, 0o600);
@@ -293,8 +312,9 @@ export async function searchExactText(options: ExactTextSearchOptions, signal?: 
     const file = await readBoundedTextFile(path, limit, signal);
     if (!file) continue;
     searchedBytes += file.content.length;
-    if (!isSearchableText(file.content)) continue;
-    for (const [index, line] of file.content.toString("utf8").split(/\r?\n/).entries()) {
+    const decoded = decodeUnicodeText(file.content);
+    if (!decoded) continue;
+    for (const [index, line] of decoded.text.split(/\r?\n/).entries()) {
       throwIfAborted(signal);
       if (!line.includes(options.query)) continue;
       if (found.length >= options.maxResults || capturedBytes >= options.maxOutputBytes) {
@@ -394,14 +414,10 @@ async function readBoundedTextFile(path: string, limit: number, signal: AbortSig
       if (bytesRead === 0) break;
       offset += bytesRead;
     }
-    return { content: buffer.subarray(0, Math.min(offset, metadata.size)), metadata };
+    return offset === metadata.size ? { content: buffer.subarray(0, offset), metadata } : undefined;
   } finally {
     await handle.close();
   }
-}
-
-function isSearchableText(content: Buffer): boolean {
-  return !content.includes(0) && isUtf8(content);
 }
 
 function canonicalSearchPath(path: string): Promise<string | undefined> {
@@ -478,7 +494,7 @@ interface DocumentUnit {
 }
 
 function textUnits(text: string, markdown: boolean): DocumentUnit[] {
-  const lines = text.split("\n");
+  const lines = text.split(/\r?\n/);
   const units: DocumentUnit[] = [];
   let heading: string | undefined;
   let paragraph: string[] = [];
@@ -561,10 +577,10 @@ function makeSnippet(text: string, query: string, maxCharacters: number): string
 async function loadCache(path: string): Promise<SearchCache> {
   try {
     const value: unknown = JSON.parse(await readFile(path, "utf8"));
-    if (!isSearchCache(value)) return { version: 1, files: {} };
+    if (!isSearchCache(value)) return { version: SEARCH_CACHE_VERSION, files: {} };
     return value as unknown as SearchCache;
   } catch {
-    return { version: 1, files: {} };
+    return { version: SEARCH_CACHE_VERSION, files: {} };
   }
 }
 
@@ -635,7 +651,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isSearchCache(value: unknown): value is SearchCache {
-  if (!isRecord(value) || value["version"] !== 1 || !isRecord(value["files"])) return false;
+  if (!isRecord(value) || value["version"] !== SEARCH_CACHE_VERSION || !isRecord(value["files"])) return false;
   return Object.entries(value["files"]).every(([path, file]) => {
     if (!isRecord(file) || file["path"] !== path || !Array.isArray(file["chunks"])) return false;
     return (

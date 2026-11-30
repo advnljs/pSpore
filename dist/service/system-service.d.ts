@@ -1,3 +1,4 @@
+import type { UserServiceStart } from "./user-service.js";
 export interface SystemServiceLaunchSpec {
     executable: string;
     args: readonly string[];
@@ -42,7 +43,7 @@ export declare class SystemServiceManager {
     readonly unitName: string;
     readonly unitPath: string;
     constructor(options: SystemServiceManagerOptions);
-    ensureRunning(spec: SystemServiceLaunchSpec): Promise<SystemServiceEnsureResult>;
+    ensureRunning(spec: SystemServiceLaunchSpec, start?: UserServiceStart): Promise<SystemServiceEnsureResult>;
     install(spec: SystemServiceLaunchSpec): Promise<boolean>;
     restart(): Promise<void>;
     start(): Promise<void>;
@@ -51,7 +52,7 @@ export declare class SystemServiceManager {
     status(): Promise<SystemServiceStatus>;
     logs(lines?: number): Promise<string>;
 }
-export declare function renderSystemdUserUnit(home: string, spec: SystemServiceLaunchSpec): string;
+export declare function renderSystemdUserUnit(home: string, spec: SystemServiceLaunchSpec, build?: string): string;
 export declare function serviceUnitName(home: string, defaultHome?: string): string;
 export declare function systemdQuote(value: string): string;
 //# sourceMappingURL=system-service.d.ts.map

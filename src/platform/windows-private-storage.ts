@@ -17,8 +17,8 @@ export async function prepareWindowsPrivateHome(home: string): Promise<void> {
   await verifyWindowsStorage("prepare", home);
 }
 
-export async function assertWindowsPrivateDirectory(path: string): Promise<void> {
-  await verifyWindowsStorage("directory", path);
+export async function assertWindowsPrivateDirectory(path: string, signal?: AbortSignal): Promise<void> {
+  await verifyWindowsStorage("directory", path, signal);
 }
 
 export async function assertWindowsPrivateFile(path: string, signal?: AbortSignal): Promise<void> {

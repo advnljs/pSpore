@@ -5,6 +5,8 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
 
+import { LocalGateway } from "../../src/gateway/local-gateway.js";
+import { initialKernelState } from "../../src/kernel/state.js";
 import { serviceLaunchSpec } from "../../src/service/service-launch.js";
 import {
   renderSystemdUserUnit,
@@ -13,6 +15,7 @@ import {
   systemdQuote,
   type SystemServiceCommandResult,
 } from "../../src/service/system-service.js";
+import { writeEndpoint } from "../../src/storage/daemon-lock.js";
 
 test("renders a restartable private user service without invoking a shell", () => {
   const unit = renderSystemdUserUnit("/home/user/.pspore", {
@@ -94,6 +97,90 @@ test("installs, enables, restarts and removes an isolated systemd user unit", as
     await manager.uninstall();
     assert.equal((await manager.status()).installed, false);
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("automatic Linux callers reuse a healthy service only for the same application build and launch settings", {
+  skip: process.platform === "win32",
+}, async () => {
+  const root = await mkdtemp("/tmp/pspore-unit-");
+  const home = join(root, "home");
+  const workspace = join(home, "workspace");
+  const runtime = join(home, "run");
+  const socket = join(runtime, "daemon.sock");
+  const endpoint = join(runtime, "endpoint.json");
+  const instanceId = "live-agent";
+  const gateway = new LocalGateway({ socketPath: socket, instanceId,
+    snapshot: () => ({ ...initialKernelState(), daemon: { phase: "ready", instanceId } }),
+    handleCommand: async () => null });
+  let active = false;
+  const calls: string[] = [];
+  const runner = async (executable: string, args: readonly string[]): Promise<SystemServiceCommandResult> => {
+    calls.push([executable, ...args].join(" "));
+    if (executable === "loginctl") return result(0, "yes\n");
+    if (args[1] === "show") return result(0, `MainPID=${process.pid}\nNeedDaemonReload=no\nFragmentPath=${manager.unitPath}\nDropInPaths=\n`);
+    if (args[1] === "is-active") return result(active ? 0 : 3, active ? "active\n" : "inactive\n");
+    if (args[1] === "enable") active = true;
+    if (args[1] === "is-enabled") return result(0, "enabled\n");
+    return result(0);
+  };
+  const manager = new SystemServiceManager({ home, userConfigDirectory: join(root, "config"), runner });
+  const desktop = join(root, "desktop/dist/cli/main.js");
+  const npm = join(root, "npm/dist/cli/main.js");
+  const desktopSpec = { executable: "/opt/portable/pspore-desktop", args: [desktop, "--home", home, "daemon"],
+    workingDirectory: workspace, environment: { ELECTRON_RUN_AS_NODE: "1" } };
+  const cliSpec = { executable: "/opt/node/bin/node", args: [npm, "--home", home, "daemon"], workingDirectory: workspace };
+  const restarts = () => calls.filter((call) => call === `systemctl --user restart ${manager.unitName}`).length;
+  try {
+    for (const install of ["desktop", "npm"]) {
+      for (const [path, text] of Object.entries({
+        "cli/main.js": "// service entry\n", "daemon/daemon.js": "// same compiled daemon\n", "version.js": "// 0.1.48\n",
+      })) {
+        const destination = join(root, install, "dist", path);
+        await mkdir(resolve(destination, ".."), { recursive: true });
+        await writeFile(destination, text);
+      }
+    }
+    await mkdir(workspace, { recursive: true });
+    await mkdir(runtime, { mode: 0o700 });
+    await writeEndpoint(endpoint, { instanceId, socket, pid: process.pid, state: "ready", startedAt: "2026-11-30T00:00:00Z" });
+    await gateway.start();
+
+    assert.equal((await manager.ensureRunning(desktopSpec)).unitChanged, true);
+    const original = await readFile(manager.unitPath, "utf8");
+    assert.match(original, /^# pSpore JavaScript build [a-f0-9]{64}$/m);
+    assert.equal((await manager.ensureRunning(cliSpec)).unitChanged, false);
+    assert.equal(await readFile(manager.unitPath, "utf8"), original);
+    assert.equal(restarts(), 0);
+
+    // Explicit installation can switch the healthy service to the requested runtime.
+    assert.equal((await manager.ensureRunning(cliSpec, "enable")).unitChanged, true);
+    assert.equal(restarts(), 1);
+    assert.equal((await manager.ensureRunning(desktopSpec)).unitChanged, false);
+
+    const changedEnvironment = { ...desktopSpec, environment: { ...desktopSpec.environment, EXTRA_SETTING: "on" } };
+    assert.equal((await manager.ensureRunning(changedEnvironment)).unitChanged, true);
+    assert.equal(restarts(), 2);
+    assert.equal((await manager.ensureRunning(desktopSpec)).unitChanged, true);
+    assert.equal(restarts(), 3);
+
+    // The hello response from a live socket still cannot stand in for another unit's PID or instance.
+    await writeEndpoint(endpoint, { instanceId: "stale-endpoint", socket, pid: process.pid,
+      state: "ready", startedAt: "2026-11-30T00:00:00Z" });
+    assert.equal((await manager.ensureRunning(cliSpec)).unitChanged, true);
+    assert.equal(restarts(), 4);
+    await writeEndpoint(endpoint, { instanceId, socket, pid: process.pid + 1,
+      state: "ready", startedAt: "2026-11-30T00:00:00Z" });
+    assert.equal((await manager.ensureRunning(desktopSpec)).unitChanged, true);
+    assert.equal(restarts(), 5);
+
+    await writeEndpoint(endpoint, { instanceId, socket, pid: process.pid, state: "ready", startedAt: "2026-11-30T00:00:00Z" });
+    await writeFile(join(root, "npm/dist/daemon/daemon.js"), "// rebuilt at the same version\n");
+    assert.equal((await manager.ensureRunning(cliSpec)).unitChanged, true);
+    assert.equal(restarts(), 6);
+  } finally {
+    await gateway.stop();
     await rm(root, { recursive: true, force: true });
   }
 });

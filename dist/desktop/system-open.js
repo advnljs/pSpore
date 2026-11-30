@@ -76,7 +76,7 @@ export async function openLocalItem(targetPath) {
         const { shell } = await import("electron");
         const error = await shell.openPath(targetPath);
         if (error)
-            throw new Error(error);
+            throw new Error(mt("系统无法打开这个路径，可右键打开所在目录。{message}", { message: error }));
         return;
     }
     await launchCommand("xdg-open", [targetPath]);

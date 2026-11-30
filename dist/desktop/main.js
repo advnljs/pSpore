@@ -4,12 +4,13 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { app, BrowserWindow, dialog } from "electron";
-import { captureRendererDiagnostics, waitFor, waitForRenderer } from "./renderer-diagnostics.js";
+import { captureRendererDiagnostics, runDesktopSmokeStep, waitFor, waitForRenderer } from "./renderer-diagnostics.js";
 import { DESKTOP_ICON } from "./security.js";
 import { connectNativeStartup } from "./native-startup.js";
 import { initialInterfaceLocale, interfaceLocale, mt, readRememberedLocale } from "./main-i18n.js";
 import { hardenWindow, installSessionSecurity } from "./window-security.js";
 const arguments_ = parseArguments(process.argv.slice(1));
+const windowsSmoke = process.platform === "win32" && Boolean(arguments_.smokeDirectory);
 if (arguments_.smokeDirectory)
     app.disableHardwareAcceleration();
 app.setName("pSpore");
@@ -35,7 +36,7 @@ process.once("SIGINT", () => shutdown(0));
 process.once("SIGTERM", () => shutdown(0));
 if (arguments_.smokeDirectory || app.requestSingleInstanceLock()) {
     app.on("second-instance", focusDesktop);
-    app.whenReady().then(async () => {
+    runDesktopSmokeStep(windowsSmoke, "Wait for Electron to start", () => app.whenReady()).then(async () => {
         installSessionSecurity();
         initialInterfaceLocale(app.getLocale(), await readRememberedLocale(app.getPath("userData")));
         nativeStartup = await connectNativeStartup(focusDesktop);
@@ -45,7 +46,7 @@ if (arguments_.smokeDirectory || app.requestSingleInstanceLock()) {
             return;
         // No workspace IO, settings, service management or model SDK may run until
         // the startup card has painted and its native window is actually visible.
-        const application = await import("./application.js");
+        const application = await runDesktopSmokeStep(windowsSmoke, "Load desktop application", () => import("./application.js"));
         if (shuttingDown)
             return;
         stopApplication = application.requestShutdown;
@@ -96,11 +97,12 @@ async function showStartupWindow() {
         if (!shuttingDown && !target.isDestroyed())
             target.show();
     });
-    await target.loadFile(startupPath, { query: { lang: interfaceLocale() } });
-    await waitFor(() => shuttingDown || target.isVisible(), 10_000);
+    const timeout = 10_000 * (arguments_.smokeTimeoutScale ?? 1);
+    await runDesktopSmokeStep(windowsSmoke, "Load startup window", () => target.loadFile(startupPath, { query: { lang: interfaceLocale() } }));
+    await runDesktopSmokeStep(windowsSmoke, `Show startup window (timeout ${timeout} ms)`, () => waitFor(() => shuttingDown || target.isVisible(), timeout));
     if (shuttingDown)
         return;
-    await waitForRenderer(target, "document.documentElement.dataset.ready === 'true'", 10_000);
+    await runDesktopSmokeStep(windowsSmoke, `Wait for startup renderer (timeout ${timeout} ms)`, () => waitForRenderer(target, "document.documentElement.dataset.ready === 'true'", timeout));
     if (shuttingDown)
         return;
     if (arguments_.smokeDirectory) {
@@ -116,7 +118,8 @@ async function showStartupWindow() {
             visible: target.isVisible(), mainCreated: BrowserWindow.getAllWindows().some((candidate) => candidate !== target),
             probe,
         }, null, 2));
-        await writeFile(join(arguments_.smokeDirectory, "desktop-startup.png"), (await target.webContents.capturePage()).toPNG());
+        const startupImagePath = join(arguments_.smokeDirectory, "desktop-startup.png");
+        await runDesktopSmokeStep(windowsSmoke, "Capture startup window", async () => writeFile(startupImagePath, (await target.webContents.capturePage()).toPNG()));
     }
 }
 async function setStartupMessage(message) {
@@ -133,6 +136,7 @@ function closeStartupWindow() {
 function parseArguments(argv) {
     let home;
     let smokeDirectory;
+    let smokeScaleArgument;
     let smokeFixture = false;
     for (let index = 0; index < argv.length; index++) {
         const argument = argv[index];
@@ -154,15 +158,26 @@ function parseArguments(argv) {
         else if (argument?.startsWith("--smoke-dir=")) {
             smokeDirectory = argument.slice("--smoke-dir=".length);
         }
+        else if (argument === "--smoke-timeout-scale") {
+            smokeScaleArgument = argv[++index] ?? "";
+        }
         else if (argument === "--smoke-fixture") {
             smokeFixture = true;
         }
     }
+    const smokeTimeoutScale = process.platform === "win32" && smokeDirectory && smokeScaleArgument !== undefined
+        ? parseSmokeTimeoutScale(smokeScaleArgument) : undefined;
     return {
         ...(home ? { home } : {}),
         ...(smokeDirectory ? { smokeDirectory } : {}),
+        ...(smokeTimeoutScale === undefined ? {} : { smokeTimeoutScale }),
         smokeFixture,
     };
+}
+function parseSmokeTimeoutScale(value) {
+    if (!/^(?:[1-9]|10)$/.test(value))
+        throw new Error("--smoke-timeout-scale must be an integer from 1 to 10");
+    return Number(value);
 }
 function failStartup(error) {
     if (shuttingDown)
@@ -170,7 +185,11 @@ function failStartup(error) {
     process.stderr.write(`pSpore desktop: ${toError(error).message}\n`);
     if (!arguments_.smokeDirectory && app.isReady()) {
         // A service/configuration failure must not leave an endless loading card.
-        dialog.showErrorBox(mt("pSpore 启动失败"), mt("无法打开工作空间。\n\n{message}\n\n可从应用快捷方式菜单打开启动日志。", { message: toError(error).message }));
+        const message = toError(error).message;
+        const hint = process.platform === "win32" && app.isPackaged
+            ? mt("无法打开工作空间。\n\n{message}\n\n可在应用目录打开终端，再运行 {command} 查看后台助手日志。", { message, command: ".\\pspore.cmd service logs" })
+            : mt("无法打开工作空间。\n\n{message}\n\n可从应用快捷方式菜单打开启动日志。", { message });
+        dialog.showErrorBox(mt("pSpore 启动失败"), hint);
     }
     shutdown(1);
 }

@@ -25,6 +25,8 @@ export declare class DaemonBridge {
     start(): void;
     stop(): Promise<void>;
     bootstrap(): DesktopBootstrap;
+    /** Keep the reconnect loop active even if restarting the daemon fails. */
+    restartAndReconnect(restart: () => Promise<void>): Promise<void>;
     subscribe(listener: (frame: DesktopFrame) => void): () => void;
     dispatch(value: unknown): Promise<unknown>;
 }

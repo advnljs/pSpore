@@ -4,6 +4,7 @@ import { ProtocolClient } from "../protocol/client.js";
 import { applyProtocolEvent, initialProtocolUiState } from "../ui/shared/protocol-state.js";
 import { DAEMON_NOT_CONNECTED_MESSAGE, decodeDesktopCommand, toProtocolInvocation, } from "./ipc-contract.js";
 import { validateEventEnvelope, validateKernelState, validateProtocolResult, validateServerHello } from "./validation.js";
+import { waitFor } from "./renderer-diagnostics.js";
 // Bootstrap keeps the same bounded transcript tail as the daemon's SessionView.
 const BOOTSTRAP_TAIL_MESSAGES = 200;
 export class DaemonBridge {
@@ -64,6 +65,12 @@ export class DaemonBridge {
             cursors: { ...this.#cursors },
             versions: structuredClone(this.#versions),
         };
+    }
+    /** Keep the reconnect loop active even if restarting the daemon fails. */
+    async restartAndReconnect(restart) {
+        const previous = this.#connection.instanceId ?? this.#snapshot?.daemon.instanceId;
+        await restart();
+        await waitFor(() => this.#connection.phase === "connected" && this.#connection.instanceId !== previous, 10_000);
     }
     subscribe(listener) {
         this.#listeners.add(listener);

@@ -11,12 +11,21 @@ export interface DecodedText {
     /** Encoding the bytes were read as, so a reader can see what was assumed. */
     encoding: string;
 }
+type UnicodeEncoding = "utf-8" | "utf-16le" | "utf-16be";
+export interface UnicodeTextFormat {
+    encoding: UnicodeEncoding;
+    bom: boolean;
+}
+/** Only unambiguous encodings supported by Node for both reading and writing. */
+export declare function decodeUnicodeText(buffer: Buffer): (UnicodeTextFormat & {
+    text: string;
+}) | undefined;
+export declare function encodeUnicodeText(text: string, format?: UnicodeTextFormat): Buffer;
 export declare function decodeText(buffer: Buffer): DecodedText;
 /**
- * True when the bytes hold no NUL, which is the standard test for text.
- *
- * It is also the test that matters downstream: a NUL is the one character
- * clients refuse, and `read` rejects files carrying one for the same reason.
+ * The document reader tolerates legacy encodings without a NUL. A Unicode BOM
+ * also permits encodings like UTF-16 with zero-value bytes in ordinary text.
  */
 export declare function looksLikeText(buffer: Buffer): boolean;
+export {};
 //# sourceMappingURL=plain-text.d.ts.map

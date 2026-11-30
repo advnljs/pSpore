@@ -11,8 +11,8 @@ const HELPER_ERROR_MARKER = "PSPORE_STORAGE_ERROR:";
 export async function prepareWindowsPrivateHome(home) {
     await verifyWindowsStorage("prepare", home);
 }
-export async function assertWindowsPrivateDirectory(path) {
-    await verifyWindowsStorage("directory", path);
+export async function assertWindowsPrivateDirectory(path, signal) {
+    await verifyWindowsStorage("directory", path, signal);
 }
 export async function assertWindowsPrivateFile(path, signal) {
     await verifyWindowsStorage("file", path, signal);

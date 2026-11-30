@@ -27,6 +27,7 @@ import type {
   TrustedResourceRecord,
 } from "./types.js";
 import {
+  isBundledSkillActive,
   linkBundledSkills,
   readBundledSkills,
   type BundledSkill,
@@ -120,7 +121,7 @@ export class ExtensionManager {
       this.#bundled = await readBundledSkills(root);
       this.#bundledLinks = await linkBundledSkills(this.#bundled, this.#skillsRoot);
       for (const link of this.#bundledLinks) {
-        if (!isLinked(link)) {
+        if (link.action === "failed" || link.action === "kept-user-copy") {
           this.#onError?.(new Error(`Bundled skill ${link.name}: ${link.message ?? link.action}`));
         }
       }
@@ -262,7 +263,7 @@ export class ExtensionManager {
     // Bundled skills are surfaced from their workspace link, so Pi sees exactly
     // the directory the user can inspect.
     for (const link of this.#bundledLinks) {
-      if (isLinked(link)) paths.push(link.targetPath);
+      if (isBundledSkillActive(link)) paths.push(link.targetPath);
     }
     return paths.sort();
   }
@@ -301,15 +302,15 @@ export class ExtensionManager {
       entries.push({
         name: link.name,
         source: "bundled",
-        status: isLinked(link) ? "active" : "skipped",
+        status: isBundledSkillActive(link) ? "active" : "skipped",
         path: join(link.targetPath, "SKILL.md"),
         ...(description === undefined ? {} : { description }),
-        ...(isLinked(link)
+        ...(isBundledSkillActive(link)
           ? {}
           : {
               message: link.action === "kept-user-copy"
                 ? `${link.targetPath} is your own directory, so it is read as a workspace skill instead`
-                : link.message ?? "could not be linked into the workspace",
+                : link.unavailableReason ?? link.message ?? "could not be linked into the workspace",
             }),
       });
     }
@@ -331,7 +332,7 @@ export class ExtensionManager {
       // other outcome leaves pSpore's link (or its failed attempt) in that slot.
       if (link.action === "kept-user-copy") continue;
       managed.add(link.name);
-      if (isLinked(link) && !reserved.has(link.name)) reserved.set(link.name, "bundled");
+      if (isBundledSkillActive(link) && !reserved.has(link.name)) reserved.set(link.name, "bundled");
     }
     try {
       return await scanWorkspaceSkills(this.#skillsRoot, { managedNames: managed, reservedNames: reserved });
@@ -687,11 +688,6 @@ function validatePluginHealth(value: HostPluginHealth, name: string): void {
 
 function compareRecords(left: TrustedResourceRecord, right: TrustedResourceRecord): number {
   return left.kind.localeCompare(right.kind) || left.name.localeCompare(right.name);
-}
-
-/** Whether a bundled skill ended up in the workspace as pSpore's own link or copy. */
-function isLinked(link: BundledSkillLinkResult): boolean {
-  return link.action !== "failed" && link.action !== "kept-user-copy";
 }
 
 function sameStrings(left: readonly string[], right: readonly string[]): boolean {

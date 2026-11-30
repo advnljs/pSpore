@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
-import { createConnection, type Socket } from "node:net";
+import type { Socket } from "node:net";
 
-import { connectWindowsLocalTransport } from "../platform/windows-local-transport.js";
+import { connectLocalTransport, localConnectTimeoutMs } from "../platform/local-transport.js";
 import {
   DEFAULT_MAX_FRAME_BYTES,
   encodeFrame,
@@ -74,7 +73,7 @@ export class ProtocolClient {
     if (this.#opening || this.#socket) throw new Error("Protocol client is already connected");
     const opening = new AbortController();
     this.#opening = opening;
-    const timeout = this.#options.connectTimeoutMs ?? (process.platform === "win32" ? 5_000 : undefined);
+    const timeout = this.#options.connectTimeoutMs ?? localConnectTimeoutMs;
     const timer = timeout === undefined ? undefined : setTimeout(
       () => opening.abort(Object.assign(new Error("Protocol connection timed out"), { code: "ETIMEDOUT" })),
       timeout,
@@ -88,10 +87,7 @@ export class ProtocolClient {
   }
 
   async #connect(signal: AbortSignal): Promise<ServerHelloFrame> {
-    const windows = process.platform === "win32";
-    const socket = windows
-      ? await connectWindowsLocalTransport(this.#options.socketPath, signal)
-      : createConnection(this.#options.socketPath);
+    const socket = await connectLocalTransport(this.#options.socketPath, signal);
     if (signal.aborted) {
       socket.destroy();
       signal.throwIfAborted();
@@ -105,17 +101,13 @@ export class ProtocolClient {
       if (this.#socket === socket) this.#receive(chunk);
     });
     socket.on("error", (error) => this.#disconnect(socket, error));
-    socket.on("close", () => this.#disconnect(socket, new Error("Protocol connection closed")));
+    socket.on("close", () => {
+      const error = new Error("Protocol connection closed");
+      this.#disconnect(socket, this.#hello ? error : Object.assign(error, { code: "ECONNRESET" }));
+    });
     const abort = () => socket.destroy();
     signal.addEventListener("abort", abort, { once: true });
-    // events.once does not reject when close precedes connect with no error.
-    const closed = new AbortController();
-    const abortOnClose = () => closed.abort(new Error("Protocol connection closed"));
-    socket.once("close", abortOnClose);
     try {
-      await once(socket, windows ? "secureConnect" : "connect", {
-        signal: AbortSignal.any([signal, closed.signal]),
-      });
       signal.throwIfAborted();
       return await this.#sendHello(socket);
     } catch (error) {
@@ -124,7 +116,6 @@ export class ProtocolClient {
       throw error;
     } finally {
       signal.removeEventListener("abort", abort);
-      socket.off("close", abortOnClose);
     }
   }
 

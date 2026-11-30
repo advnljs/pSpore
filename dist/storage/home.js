@@ -36,6 +36,8 @@ export function psporePaths(home, workspace) {
         socket: join(run, process.platform === "win32" ? "daemon.transport.json" : "daemon.sock"),
         endpoint: join(run, "endpoint.json"),
         lock: join(run, "daemon.lock"),
+        daemonLog: join(run, "daemon.log"),
+        logonTask: join(run, "logon-task"),
     };
 }
 export async function initializePsporeHome(home) {
@@ -97,7 +99,7 @@ export async function initializePsporeHome(home) {
                 throw error;
         }
     }
-    return { paths, created };
+    return { paths, config, created };
 }
 /**
  * Overlay upgrades only replace the application payload, so the existing

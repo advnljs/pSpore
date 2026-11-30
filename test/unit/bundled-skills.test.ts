@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { lstat, mkdir, mkdtemp, readFile, readlink, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readlink, rmdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -12,6 +12,8 @@ import {
   readBundledSkills,
   resolveBundledSkillsRoot,
 } from "../../src/plugins/bundled-skills.js";
+import { ExtensionManager } from "../../src/plugins/extension-manager.js";
+import { bundledIndexerPath } from "../../src/indexing/indexer-capability.js";
 
 async function writeSkill(root: string, name: string, version: string, extra = ""): Promise<string> {
   const directory = join(root, name);
@@ -140,6 +142,52 @@ test("a skill directory the user wrote is never overwritten", async () => {
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("only a bundled Aegis skill with an available helper is offered to a session", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pspore-bundled-capability-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const release = join(root, "release");
+  const skills = join(root, "workspace", "skills");
+  const source = await writeSkill(release, "aegis-search", "1.0.0");
+  await writeSkill(release, "doc-extract", "1.0.0");
+  await writeSkill(skills, "local-notes", "1.0.0");
+  const errors: Error[] = [];
+  const manager = (skillsRoot: string) => ExtensionManager.create({
+    bundledSkillsRoot: release,
+    skillsRoot,
+    stagingRoot: join(root, "staging"),
+    pluginsRoot: join(root, "plugins"),
+    trustPath: join(root, "trust.json"),
+    activations: [],
+    onError: (error) => { errors.push(error); },
+  });
+
+  const optional = await manager(skills);
+  assert.deepEqual(await optional.skillPaths(), [join(skills, "doc-extract")]);
+  assert.deepEqual((await optional.sessionSkills()).map((skill) => skill.name), ["local-notes"]);
+  const skipped = (await optional.skillCatalog()).find((entry) => entry.name === "aegis-search");
+  assert.equal(skipped?.source, "bundled");
+  assert.equal(skipped?.status, "skipped");
+  assert.match(skipped?.message ?? "", /Required local indexer is unavailable/);
+  assert.deepEqual(errors, [], "a missing optional helper is not a startup error");
+
+  const executable = bundledIndexerPath(source);
+  await mkdir(executable, { recursive: true });
+  assert.deepEqual(await (await manager(skills)).skillPaths(), [join(skills, "doc-extract")]);
+  await rmdir(executable);
+  await writeFile(executable, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const installed = await manager(skills);
+  assert.deepEqual(await installed.skillPaths(), [join(skills, "aegis-search"), join(skills, "doc-extract")]);
+  assert.equal((await installed.skillCatalog()).find((entry) => entry.name === "aegis-search")?.status, "active");
+
+  const userSkills = join(root, "own", "skills");
+  const own = await writeSkill(userSkills, "aegis-search", "1.0.0", "My own skill");
+  const withUserCopy = await manager(userSkills);
+  assert.deepEqual((await withUserCopy.sessionSkills()).map((skill) => skill.name), ["aegis-search"]);
+  const catalog = await withUserCopy.skillCatalog();
+  assert.equal(catalog.find((entry) => entry.name === "aegis-search" && entry.source === "workspace")?.status, "active");
+  assert.match(await readFile(join(own, "SKILL.md"), "utf8"), /My own skill$/);
 });
 
 test("a broken link is reported without aborting the remaining skills", async () => {

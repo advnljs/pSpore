@@ -1,6 +1,7 @@
 import { chmod, lstat, mkdir, readdir, readFile, readlink, realpath, rm, symlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { bundledIndexerPath, indexerExecutableAvailable } from "../indexing/indexer-capability.js";
 /** Written beside a linked skill so a later startup can tell ours from the user's. */
 export const BUNDLED_MARKER = ".pspore-bundled.json";
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
@@ -100,9 +101,19 @@ export async function linkBundledSkills(skills, skillsRoot) {
     await mkdir(skillsRoot, { recursive: true, mode: 0o700 });
     const results = [];
     for (const skill of skills) {
-        results.push(await linkBundledSkill(skill, skillsRoot));
+        const linked = await linkBundledSkill(skill, skillsRoot);
+        if (skill.name === "aegis-search" && isBundledSkillActive(linked)) {
+            const binaryPath = bundledIndexerPath(linked.targetPath);
+            if (!(await indexerExecutableAvailable(binaryPath))) {
+                linked.unavailableReason = `Required local indexer is unavailable: ${binaryPath}`;
+            }
+        }
+        results.push(linked);
     }
     return results;
+}
+export function isBundledSkillActive(link) {
+    return link.action !== "failed" && link.action !== "kept-user-copy" && link.unavailableReason === undefined;
 }
 async function linkBundledSkill(skill, skillsRoot) {
     const targetPath = join(skillsRoot, skill.name);

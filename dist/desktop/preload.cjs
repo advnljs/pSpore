@@ -24,8 +24,8 @@ const api = Object.freeze({
   getSettings() {
     return ipcRenderer.invoke(SETTINGS_GET_CHANNEL);
   },
-  saveSettings(settings) {
-    return ipcRenderer.invoke(SETTINGS_SAVE_CHANNEL, settings);
+  saveSettings(settings, indexing) {
+    return ipcRenderer.invoke(SETTINGS_SAVE_CHANNEL, settings, indexing);
   },
   getIndexing() {
     return ipcRenderer.invoke(INDEXING_GET_CHANNEL);

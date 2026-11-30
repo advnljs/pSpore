@@ -20,10 +20,13 @@ export interface PsporePaths {
     socket: string;
     endpoint: string;
     lock: string;
+    daemonLog: string;
+    logonTask: string;
 }
 export declare function psporePaths(home: string, workspace?: string): PsporePaths;
 export declare function initializePsporeHome(home: string): Promise<{
     paths: PsporePaths;
+    config: PsporeConfig;
     created: string[];
 }>;
 export declare function loadConfig(home: string): Promise<PsporeConfig>;

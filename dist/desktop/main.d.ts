@@ -1,6 +1,7 @@
 export interface DesktopArguments {
     home?: string;
     smokeDirectory?: string;
+    smokeTimeoutScale?: number;
     smokeFixture: boolean;
 }
 /** The loaded application takes over teardown while the entry owns the splash. */

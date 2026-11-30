@@ -2,6 +2,8 @@ import { chmod, lstat, mkdir, readdir, readFile, readlink, realpath, rm, symlink
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { bundledIndexerPath, indexerExecutableAvailable } from "../indexing/indexer-capability.js";
+
 /**
  * Skills that ship inside the pSpore release rather than being installed by the
  * user from `workspace/staging`. They are part of the application payload, so
@@ -36,6 +38,8 @@ export interface BundledSkillLinkResult {
   /** Version previously present in the workspace, when one could be determined. */
   previousVersion?: string;
   message?: string;
+  /** The skill is linked for inspection, but cannot be offered to an agent. */
+  unavailableReason?: string;
 }
 
 /** Written beside a linked skill so a later startup can tell ours from the user's. */
@@ -137,9 +141,20 @@ export async function linkBundledSkills(
   await mkdir(skillsRoot, { recursive: true, mode: 0o700 });
   const results: BundledSkillLinkResult[] = [];
   for (const skill of skills) {
-    results.push(await linkBundledSkill(skill, skillsRoot));
+    const linked = await linkBundledSkill(skill, skillsRoot);
+    if (skill.name === "aegis-search" && isBundledSkillActive(linked)) {
+      const binaryPath = bundledIndexerPath(linked.targetPath);
+      if (!(await indexerExecutableAvailable(binaryPath))) {
+        linked.unavailableReason = `Required local indexer is unavailable: ${binaryPath}`;
+      }
+    }
+    results.push(linked);
   }
   return results;
+}
+
+export function isBundledSkillActive(link: BundledSkillLinkResult): boolean {
+  return link.action !== "failed" && link.action !== "kept-user-copy" && link.unavailableReason === undefined;
 }
 
 async function linkBundledSkill(skill: BundledSkill, skillsRoot: string): Promise<BundledSkillLinkResult> {

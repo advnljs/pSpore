@@ -30,6 +30,25 @@ describe("config and home initialization", () => {
     assert.equal((await loadConfig(home)).version, 1);
   });
 
+  test("initialization returns a fresh configuration for the workspace it prepared", async () => {
+    const home = await mkdtemp(join(tmpdir(), "pspore-home-config-"));
+    roots.push(home);
+    const first = await initializePsporeHome(home);
+    const workspace = join(home, "custom workspace");
+    await writeFile(first.paths.config, JSON.stringify({
+      ...first.config,
+      runtime: { ...first.config.runtime, workspace, maxConcurrentAgents: 9 },
+    }));
+
+    assert.equal((await loadConfig(home)).runtime.workspace, workspace);
+    const second = await initializePsporeHome(home);
+    assert.equal(first.paths.workspace, first.config.runtime.workspace);
+    assert.equal(second.paths.workspace, workspace);
+    assert.equal(second.config.runtime.maxConcurrentAgents, 9);
+    assert.deepEqual(second.config, await loadConfig(home));
+    assert.equal((await stat(join(workspace, "jobs"))).isDirectory(), true);
+  });
+
   test("rejects unknown keys and invalid security modes", async () => {
     const home = "/tmp/example-home";
     const base = defaultConfig(home);

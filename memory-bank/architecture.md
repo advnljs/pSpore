@@ -6,6 +6,8 @@ GUI、TUI 与 CLI 在 `createUserService` 处选择平台生命周期。Windows 
 
 详细设计和验收范围见 [Windows 10 设计](../docs/windows-10.md)。
 
+`platform/local-transport.ts` 负责连接、监听、握手取消和关闭，`ProtocolClient`、`LocalGateway` 共用原协议。Windows NTFS 所有者、权限和重解析点核验集中在随包的 .NET 小程序。嵌入 Node 在运行前检查程序摘要。GUI 和 TUI 继续使用同一配置服务、权限策略、文件工具和会话服务。Windows 按需启动；显式注册登录任务使用普通用户的交互令牌。Linux 客户端自动连接时，只有同一构建且经核实健康的既有服务才能跨 Node 与 Electron 运行器复用。
+
 ## 2026-11-24 长命令不阻塞同一连接
 
 - `LocalGateway` 对每个连接默认严格按帧顺序处理命令。`DETACHED_COMMANDS`（目前只有 `session.compact`）改为后台执行、完成后再回响应，后续帧照常处理；同一会话的先后顺序仍由 `AgentApplication#serializeSession` 保证。

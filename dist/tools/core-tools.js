@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { readFile, realpath, stat } from "node:fs/promises";
-import { isAbsolute, resolve } from "node:path";
+import { constants } from "node:fs";
+import { open, realpath, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { DEFAULT_MAX_DOCUMENT_BYTES, extractDocument, UnsupportedDocumentError, } from "../documents/extract.js";
+import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js";
 import { searchExactText } from "../memory/search-service.js";
 import { ShellService } from "../shell/shell-service.js";
 import { atomicWriteFile } from "../storage/atomic.js";
@@ -56,31 +58,23 @@ export function createCoreTools(options) {
     const maxReadBytes = options.maxReadBytes ?? 1_048_576;
     const maxDocumentBytes = options.maxDocumentBytes ?? DEFAULT_MAX_DOCUMENT_BYTES;
     const maxSearchOutputBytes = options.maxSearchOutputBytes ?? 256 * 1024;
+    const pendingEdits = new Map();
     const read = defineTool({
         name: "read",
         label: "Read",
-        description: "Read a UTF-8 text file with stable line numbers. Returns a SHA-256 hash for safe edits.",
-        promptSnippet: "Read UTF-8 files and obtain hashes for safe edits",
+        description: "Read UTF-8 or BOM-marked UTF-16 with stable line numbers and a SHA-256 hash for safe edits.",
+        promptSnippet: "Read Unicode text and obtain hashes for safe edits",
         promptGuidelines: ["Read a file before editing it and pass its SHA-256 hash to edit."],
         parameters: readParameters,
         executionMode: "parallel",
         execute: async (_toolCallId, params, signal) => {
             throwIfAborted(signal);
             const path = absolutePath(params.path, options.workspaceRoot);
-            const content = await readFile(path);
-            if (content.byteLength > maxReadBytes) {
-                throw new Error(`File exceeds read limit of ${maxReadBytes} bytes: ${path}`);
-            }
-            throwIfAborted(signal);
-            const text = content.toString("utf8");
-            // A NUL means these bytes were never the UTF-8 text this tool documents.
-            // Decoding a container format — a .docx is a ZIP — yields pages of mojibake
-            // that tell the model nothing and cost it context, so hand the caller to
-            // the tool that can actually read it.
-            if (text.includes("\u0000")) {
-                throw new Error(`Not a UTF-8 text file: ${path}. Use the document tool, which reads Word, Excel, PowerPoint and PDF.`);
-            }
-            const lines = text.split("\n");
+            const { content } = await readFileSnapshot(path, maxReadBytes, signal);
+            const decoded = decodeUnicodeText(content);
+            if (!decoded)
+                throw unreadableText(path);
+            const lines = decoded.text.split(/\r?\n/);
             const offset = params.offset ?? 1;
             const limit = params.limit ?? 400;
             const selected = lines.slice(offset - 1, offset - 1 + limit);
@@ -169,7 +163,7 @@ export function createCoreTools(options) {
     const edit = defineTool({
         name: "edit",
         label: "Edit",
-        description: 'Atomically replace a UTF-8 file after checking expectedSha256. Use expectedSha256="missing" only to create a new file.',
+        description: 'Atomically replace a Unicode text file while preserving its encoding and checking expectedSha256. Use expectedSha256="missing" only to create a new file.',
         promptSnippet: "Atomically replace files with an expected hash",
         promptGuidelines: ["Never guess expectedSha256; obtain it from read. Use missing only for new files."],
         parameters: editParameters,
@@ -177,18 +171,36 @@ export function createCoreTools(options) {
         execute: async (_toolCallId, params, signal) => {
             throwIfAborted(signal);
             const path = absolutePath(params.path, options.workspaceRoot);
-            const current = await currentFile(path);
-            if (params.expectedSha256 !== current.sha256) {
-                throw new Error(`Edit conflict for ${path}: expected ${params.expectedSha256}, current ${current.sha256}. Read the file again.`);
+            const target = join(await realpath(dirname(path)), basename(path));
+            const lockKey = process.platform === "win32" ? target.toLowerCase() : target;
+            const edit = (pendingEdits.get(lockKey) ?? Promise.resolve()).then(async () => {
+                throwIfAborted(signal);
+                const current = await currentFile(target, maxReadBytes, signal);
+                if (params.expectedSha256 !== current.sha256) {
+                    throw new Error(`Edit conflict for ${path}: expected ${params.expectedSha256}, current ${current.sha256}. Read the file again.`);
+                }
+                const decoded = current.content === undefined ? undefined : decodeUnicodeText(current.content);
+                if (current.content !== undefined && decoded === undefined)
+                    throw unreadableText(path);
+                const replacement = decoded && usesCrLf(decoded.text) ? params.content.replace(/\r?\n/g, "\r\n") : params.content;
+                const content = encodeUnicodeText(replacement, decoded);
+                throwIfAborted(signal);
+                await atomicWriteFile(target, content, current.mode);
+                const sha256 = hash(content);
+                return {
+                    content: [{ type: "text", text: `Updated ${path} (${content.byteLength} bytes, sha256 ${sha256})` }],
+                    details: { path, previousSha256: current.sha256, sha256, bytes: content.byteLength },
+                };
+            });
+            const pending = edit.then(() => undefined, () => undefined);
+            pendingEdits.set(lockKey, pending);
+            try {
+                return await edit;
             }
-            const content = Buffer.from(params.content, "utf8");
-            throwIfAborted(signal);
-            await atomicWriteFile(path, content, current.mode);
-            const sha256 = hash(content);
-            return {
-                content: [{ type: "text", text: `Updated ${path} (${content.byteLength} bytes, sha256 ${sha256})` }],
-                details: { path, previousSha256: current.sha256, sha256, bytes: content.byteLength },
-            };
+            finally {
+                if (pendingEdits.get(lockKey) === pending)
+                    pendingEdits.delete(lockKey);
+            }
         },
     });
     const search = defineTool({
@@ -196,6 +208,9 @@ export function createCoreTools(options) {
         label: "Search",
         description: "Search text and return the file, line, and matching content.",
         promptSnippet: "Search exact text in workspace files",
+        ...(options.retrieval ? {
+            promptGuidelines: ["Search is limited to indexed roots. For an individual file outside them, use read or document with its path."],
+        } : {}),
         parameters: searchParameters,
         executionMode: "parallel",
         execute: async (_toolCallId, params, signal) => {
@@ -292,23 +307,29 @@ export function createCoreTools(options) {
 }
 async function runRipgrep(options, signal) {
     throwIfAborted(signal);
-    const args = ["--fixed-strings", "--line-number", "--no-heading", "--color", "never", "--max-count", String(options.maxResults)];
+    const args = ["--fixed-strings", "--with-filename", "--line-number", "--no-heading", "--color", "never"];
     if (options.glob)
         args.push("--glob", options.glob);
     args.push("--", options.query, options.path);
     const child = spawn("rg", args, { stdio: ["ignore", "pipe", "pipe"] });
     const chunks = [];
     let capturedBytes = 0;
+    let completeLines = 0;
     let truncated = false;
     const capture = (chunk) => {
-        const buffer = Buffer.from(chunk);
-        const remaining = options.maxOutputBytes - capturedBytes;
-        if (remaining <= 0) {
-            truncated = true;
-            child.kill("SIGTERM");
+        if (truncated)
             return;
+        const buffer = Buffer.from(chunk);
+        let end = Math.min(buffer.length, options.maxOutputBytes - capturedBytes);
+        if (completeLines === options.maxResults)
+            end = 0;
+        for (let index = 0; index < end; index++) {
+            if (buffer[index] === 10 && ++completeLines === options.maxResults) {
+                end = index + 1;
+                break;
+            }
         }
-        const accepted = buffer.subarray(0, remaining);
+        const accepted = buffer.subarray(0, end);
         chunks.push(accepted);
         capturedBytes += accepted.byteLength;
         if (accepted.byteLength < buffer.byteLength) {
@@ -317,7 +338,7 @@ async function runRipgrep(options, signal) {
         }
     };
     child.stdout.on("data", capture);
-    child.stderr.on("data", capture);
+    child.stderr.resume();
     const abort = () => child.kill("SIGTERM");
     signal?.addEventListener("abort", abort, { once: true });
     try {
@@ -346,18 +367,59 @@ async function runRipgrep(options, signal) {
         signal?.removeEventListener("abort", abort);
     }
 }
-async function currentFile(path) {
+async function currentFile(path, maxBytes, signal) {
     try {
-        const content = await readFile(path);
-        return { sha256: hash(content), mode: (await stat(path)).mode & 0o777 };
+        const { content, metadata } = await readFileSnapshot(path, maxBytes, signal);
+        return { sha256: hash(content), mode: metadata.mode & 0o777, content };
     }
     catch (error) {
         if (isNodeError(error) && error.code === "ENOENT") {
-            await realpath(resolve(path, ".."));
             return { sha256: "missing", mode: 0o600 };
         }
         throw error;
     }
+}
+async function readFileSnapshot(path, maxBytes, signal) {
+    throwIfAborted(signal);
+    const original = await stat(path);
+    if (!original.isFile())
+        throw new Error(`Not a regular file: ${path}`);
+    if (original.size > maxBytes)
+        throw new Error(`File exceeds read limit of ${maxBytes} bytes: ${path}`);
+    const flags = process.platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NONBLOCK;
+    const file = await open(path, flags);
+    try {
+        const metadata = await file.stat();
+        const changed = () => new Error(`File changed while being read: ${path}`);
+        if (!metadata.isFile() || !sameFileSnapshot(original, metadata))
+            throw changed();
+        const buffer = Buffer.allocUnsafe(metadata.size + 1);
+        let offset = 0;
+        while (offset < buffer.length) {
+            throwIfAborted(signal);
+            const { bytesRead } = await file.read(buffer, offset, buffer.length - offset, offset);
+            if (bytesRead === 0)
+                break;
+            offset += bytesRead;
+        }
+        if (offset !== metadata.size || !sameFileSnapshot(metadata, await file.stat()))
+            throw changed();
+        throwIfAborted(signal);
+        return { content: buffer.subarray(0, offset), metadata };
+    }
+    finally {
+        await file.close();
+    }
+}
+function sameFileSnapshot(left, right) {
+    return left.dev === right.dev && left.ino === right.ino && left.size === right.size &&
+        left.mtimeMs === right.mtimeMs && left.ctimeMs === right.ctimeMs;
+}
+function usesCrLf(text) {
+    return text.includes("\r\n") && !/(?<!\r)\n|\r(?!\n)/.test(text);
+}
+function unreadableText(path) {
+    return new Error(`Not a supported Unicode text file: ${path}. Use the document tool to read other encodings or Word, Excel, PowerPoint and PDF.`);
 }
 function absolutePath(path, cwd) {
     return resolve(isAbsolute(path) ? path : resolve(cwd, path));

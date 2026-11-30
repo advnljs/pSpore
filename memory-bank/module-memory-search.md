@@ -39,6 +39,7 @@ storage atomic writer、token estimator、path policy、artifact reader。
 - `memory_append` 写带 session/run 来源的当日日志并过滤 credential/base64；`memory_curate` 使用 expected SHA-256、来源引用、去重 marker 与原子替换。
 - `memory_curate` 的 model-facing schema 必须明示 sources 仅接受 `session:ID` / `run:ID` / `file:path`，并要求调用前立即读取 `MEMORY.md` 取得 exact SHA-256；真实 DeepSeek 验证表明该 schema 能消除重试循环。
 - 搜索 cache 为 `cache/search/index.json`，按 canonical path/size/mtime/hash 增量解析；secret/vendor/cache/symlink/binary 默认排除。
+- 生产 `search(path=...)` 仅查询 workspace、session 和可选 project 索引根。显式路径越界时返回范围说明和 `read` / `document` 单文件入口，读取仍走现有 `fs.read` 策略。
 - 搜索 hit 返回 path、line、heading、score、mtime、snippet、content hash 与 source ref；`read.expectedSha256` 可验证检索后源内容未变化。
 
 ## 常见修改点

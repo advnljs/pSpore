@@ -1,10 +1,11 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { access, mkdir, readFile, unlink } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, unlink } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
-import { dirname, join, normalize, resolve } from "node:path";
+import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import { promisify } from "node:util";
 import { atomicWriteFile } from "../storage/atomic.js";
+import { ProtocolClient } from "../protocol/client.js";
 const execFileAsync = promisify(execFile);
 /**
  * Installs and controls the per-user systemd service used by production clients.
@@ -28,11 +29,16 @@ export class SystemServiceManager {
             ?? resolve(process.env["XDG_CONFIG_HOME"] || join(homedir(), ".config"));
         this.unitPath = join(configDirectory, "systemd", "user", this.unitName);
     }
-    async ensureRunning(spec) {
-        const unitChanged = await this.install(spec);
+    async ensureRunning(spec, start = "automatic") {
+        const build = await daemonBuildId(spec);
+        const content = renderSystemdUserUnit(this.#home, spec, build);
+        const current = await readInstalledUnit(this.unitPath);
+        const wasActive = await this.#isSystemctlState("is-active");
+        const reuse = start === "automatic" && wasActive && build !== undefined && current !== undefined &&
+            current !== content && withoutRuntimePath(current) === withoutRuntimePath(content) && await this.#healthyActiveDaemon();
+        const unitChanged = !reuse && await this.#writeUnit(content, current);
         if (unitChanged)
             await this.#systemctl("daemon-reload");
-        const wasActive = await this.#isSystemctlState("is-active");
         const recoveredFromFailure = wasActive ? false : await this.#resetFailedUnit();
         if (!wasActive)
             await this.#beforeStart?.();
@@ -63,20 +69,42 @@ export class SystemServiceManager {
         };
     }
     async install(spec) {
-        const content = renderSystemdUserUnit(this.#home, spec);
-        let current;
-        try {
-            current = await readFile(this.unitPath, "utf8");
-        }
-        catch (error) {
-            if (!isNodeError(error) || error.code !== "ENOENT")
-                throw error;
-        }
+        const content = renderSystemdUserUnit(this.#home, spec, await daemonBuildId(spec));
+        return this.#writeUnit(content, await readInstalledUnit(this.unitPath));
+    }
+    async #writeUnit(content, current) {
         if (current === content)
             return false;
         await mkdir(dirname(this.unitPath), { recursive: true, mode: 0o700 });
         await atomicWriteFile(this.unitPath, content, 0o644);
         return true;
+    }
+    async #healthyActiveDaemon() {
+        const result = await this.#runner("systemctl", ["--user", "show", "--property=MainPID", "--property=NeedDaemonReload",
+            "--property=FragmentPath", "--property=DropInPaths", this.unitName]);
+        const pid = Number(/^MainPID=([1-9][0-9]*)$/m.exec(result.stdout)?.[1]);
+        const properties = result.stdout.trimEnd().split("\n");
+        if (result.code !== 0 || !Number.isSafeInteger(pid) || !properties.includes("NeedDaemonReload=no") ||
+            !properties.includes(`FragmentPath=${this.unitPath}`) || !properties.includes("DropInPaths="))
+            return false;
+        const run = join(this.#home, "run");
+        const socketPath = join(run, "daemon.sock");
+        const client = new ProtocolClient({ socketPath, clientId: `systemd-reuse-${randomUUID()}`, connectTimeoutMs: 2_500 });
+        try {
+            const record = JSON.parse(await readFile(join(run, "endpoint.json"), "utf8"));
+            if (!isRecord(record) || record["version"] !== 1 || record["pid"] !== pid || record["socket"] !== socketPath ||
+                (record["state"] !== "ready" && record["state"] !== "degraded") || typeof record["instanceId"] !== "string")
+                return false;
+            const hello = await client.connect();
+            const phase = hello.snapshot.daemon.phase;
+            return hello.instanceId === record["instanceId"] && (phase === "ready" || phase === "degraded");
+        }
+        catch {
+            return false;
+        }
+        finally {
+            await client.close();
+        }
     }
     async restart() {
         await this.#resetFailedUnit();
@@ -164,7 +192,7 @@ export class SystemServiceManager {
         return value === "yes" ? true : value === "no" ? false : undefined;
     }
 }
-export function renderSystemdUserUnit(home, spec) {
+export function renderSystemdUserUnit(home, spec, build) {
     const executable = resolveExecutable(spec.executable);
     const workingDirectory = resolve(spec.workingDirectory);
     const command = [executable, ...spec.args].map(systemdQuote).join(" ");
@@ -176,6 +204,7 @@ export function renderSystemdUserUnit(home, spec) {
         return `Environment=${systemdQuote(`${key}=${value}`)}`;
     });
     return [
+        ...(build === undefined ? [] : [`# pSpore JavaScript build ${build}`]),
         "[Unit]",
         "Description=pSpore local agent service",
         "Documentation=https://github.com/advnljs/pSpore",
@@ -198,6 +227,55 @@ export function renderSystemdUserUnit(home, spec) {
         "WantedBy=default.target",
         "",
     ].join("\n");
+}
+/** An npm and desktop installation can share a unit if their built modules match. */
+async function daemonBuildId(spec) {
+    const [entry, homeFlag, home, command] = spec.args;
+    if (spec.args.length !== 4 || !entry || !isAbsolute(entry) || !entry.endsWith("/dist/cli/main.js") ||
+        homeFlag !== "--home" || !home || command !== "daemon")
+        return undefined;
+    const runAsNode = spec.environment?.["ELECTRON_RUN_AS_NODE"];
+    if (runAsNode !== undefined && runAsNode !== "1")
+        return undefined;
+    const dist = dirname(dirname(entry));
+    try {
+        const modules = (await readdir(dist, { recursive: true }))
+            .filter((path) => !path.startsWith("bundled-skills/") && /\.(?:js|cjs)$/.test(path)).sort();
+        // version.js is part of the identity. npm and the desktop ZIP ship the
+        // same JS; source maps, documents and platform-native helpers can differ.
+        if (!modules.includes("version.js") || !modules.includes("daemon/daemon.js"))
+            return undefined;
+        const digest = createHash("sha256");
+        for (const path of modules) {
+            const bytes = await readFile(join(dist, path));
+            digest.update(JSON.stringify([path, bytes.length])).update(bytes);
+        }
+        return digest.digest("hex");
+    }
+    catch {
+        // An older package, SEA executable, or unreadable build is installed as
+        // before, with no cross-runtime reuse based on an assumed identity.
+        return undefined;
+    }
+}
+function withoutRuntimePath(unit) {
+    // Generated units quote executable and JS entry independently. Keep all
+    // subsequent ExecStart arguments and the rest of the unit byte-for-byte.
+    return unit.replace(/^ExecStart="(?:[^"\\]|\\.)+" "(?:[^"\\]|\\.)+" /m, "ExecStart=<runtime> <entry> ")
+        .replace(/^Environment="ELECTRON_RUN_AS_NODE=1"\n/m, "");
+}
+async function readInstalledUnit(path) {
+    try {
+        return await readFile(path, "utf8");
+    }
+    catch (error) {
+        if (!isNodeError(error) || error.code !== "ENOENT")
+            throw error;
+        return undefined;
+    }
+}
+function isRecord(value) {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 export function serviceUnitName(home, defaultHome = join(homedir(), ".pspore")) {
     const normalizedHome = normalize(resolve(home));

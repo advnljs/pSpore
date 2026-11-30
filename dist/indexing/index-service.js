@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
-import { access, constants } from "node:fs/promises";
-import { join } from "node:path";
 import { initialIndexingStatus } from "../domain/indexing.js";
+import { indexerExecutableAvailable } from "./indexer-capability.js";
 export { initialIndexingStatus } from "../domain/indexing.js";
+export { bundledIndexerPath } from "./indexer-capability.js";
 export class IndexService {
     #options;
     #clock;
@@ -45,7 +45,7 @@ export class IndexService {
             });
             return;
         }
-        if (!(await this.#binaryAvailable())) {
+        if (!(await indexerExecutableAvailable(this.#options.binaryPath))) {
             this.#emit({
                 ...initialIndexingStatus(),
                 enabled: true,
@@ -88,15 +88,6 @@ export class IndexService {
         }
         this.#child?.kill("SIGTERM");
         await this.#pass.catch(() => undefined);
-    }
-    async #binaryAvailable() {
-        try {
-            await access(this.#options.binaryPath, constants.X_OK);
-            return true;
-        }
-        catch {
-            return false;
-        }
     }
     #schedule(delayMs) {
         if (this.#stopped || this.#timer)
@@ -251,10 +242,6 @@ export class IndexService {
         this.#status = status;
         this.#options.onStatus(structuredClone(status));
     }
-}
-/** Path of the indexing binary shipped inside a bundled skill directory. */
-export function bundledIndexerPath(skillPath) {
-    return join(skillPath, "bin", process.platform === "win32" ? "aegis-search.exe" : "aegis-search");
 }
 function numeric(value, fallback) {
     return typeof value === "number" && Number.isFinite(value) ? value : fallback;

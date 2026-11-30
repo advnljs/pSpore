@@ -15,6 +15,9 @@ export interface StartDaemonOptions {
     runtimeFactory?: (context: DaemonRuntimeFactoryContext) => Promise<AgentRuntimePort>;
     clock?: () => Date;
     idFactory?: () => string;
+    scheduled?: true;
+    onHomeInitialized?: (paths: PsporePaths) => Promise<void>;
+    onWarning?: (message: string) => void;
 }
 export declare class PsporeDaemon {
     #private;

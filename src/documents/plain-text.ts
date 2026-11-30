@@ -1,3 +1,5 @@
+import { isUtf8 } from "node:buffer";
+
 /**
  * Decoding for files that are already text.
  *
@@ -13,12 +15,50 @@ export interface DecodedText {
   encoding: string;
 }
 
+type UnicodeEncoding = "utf-8" | "utf-16le" | "utf-16be";
+
+export interface UnicodeTextFormat {
+  encoding: UnicodeEncoding;
+  bom: boolean;
+}
+
+const BOM_BYTES: Record<UnicodeEncoding, Buffer> = {
+  "utf-8": Buffer.from([0xef, 0xbb, 0xbf]),
+  "utf-16le": Buffer.from([0xff, 0xfe]),
+  "utf-16be": Buffer.from([0xfe, 0xff]),
+};
+const UNICODE_ENCODINGS = Object.keys(BOM_BYTES) as UnicodeEncoding[];
+
 /** Legacy encoding tried when the bytes are not valid UTF-8. */
 const CHINESE_FALLBACK = "gb18030";
 
+/** Only unambiguous encodings supported by Node for both reading and writing. */
+export function decodeUnicodeText(buffer: Buffer): (UnicodeTextFormat & { text: string }) | undefined {
+  const bom = byteOrderMark(buffer);
+  const encoding = bom ?? "utf-8";
+  const payload = bom ? buffer.subarray(BOM_BYTES[bom].length) : buffer;
+  const text = encoding === "utf-8"
+    ? isUtf8(payload) ? payload.toString("utf8") : undefined
+    : decodeStrict(payload, encoding);
+  return text === undefined || text.includes("\u0000") ? undefined : { text, encoding, bom: bom !== undefined };
+}
+
+export function encodeUnicodeText(text: string, format: UnicodeTextFormat = { encoding: "utf-8", bom: false }): Buffer {
+  // Buffer's encoders can silently replace lone surrogates with U+FFFD.
+  if (text.includes("\u0000") || /[\uD800-\uDFFF]/u.test(text)) {
+    throw new Error("Edit content must be well-formed Unicode text without NUL characters");
+  }
+  const buffer = Buffer.from(text, format.encoding === "utf-8" ? "utf8" : "utf16le");
+  if (format.encoding === "utf-16be") buffer.swap16();
+  return format.bom ? Buffer.concat([BOM_BYTES[format.encoding], buffer]) : buffer;
+}
+
 export function decodeText(buffer: Buffer): DecodedText {
-  const withBom = decodeByteOrderMark(buffer);
-  if (withBom) return withBom;
+  const bom = byteOrderMark(buffer);
+  if (bom) {
+    const payload = buffer.subarray(BOM_BYTES[bom].length);
+    return { text: new TextDecoder(bom, { ignoreBOM: true }).decode(payload), encoding: bom };
+  }
   // UTF-8 is self-verifying: a byte sequence that decodes without producing a
   // replacement character is UTF-8 in practice, so it is tried before guessing.
   const utf8 = decodeStrict(buffer, "utf-8");
@@ -30,34 +70,23 @@ export function decodeText(buffer: Buffer): DecodedText {
   return { text: buffer.toString("utf8"), encoding: "utf-8 (有无法解码的字节)" };
 }
 
-function decodeByteOrderMark(buffer: Buffer): DecodedText | undefined {
-  if (buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
-    return { text: buffer.subarray(3).toString("utf8"), encoding: "utf-8" };
-  }
-  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
-    return { text: new TextDecoder("utf-16le").decode(buffer.subarray(2)), encoding: "utf-16le" };
-  }
-  if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
-    return { text: new TextDecoder("utf-16be").decode(buffer.subarray(2)), encoding: "utf-16be" };
-  }
-  return undefined;
+function byteOrderMark(buffer: Buffer): UnicodeEncoding | undefined {
+  return UNICODE_ENCODINGS.find((encoding) => buffer.subarray(0, BOM_BYTES[encoding].length).equals(BOM_BYTES[encoding]));
 }
 
 /** Decodes only when every byte was representable; otherwise reports failure. */
 function decodeStrict(buffer: Buffer, encoding: string): string | undefined {
   try {
-    return new TextDecoder(encoding, { fatal: true }).decode(buffer);
+    return new TextDecoder(encoding, { fatal: true, ignoreBOM: true }).decode(buffer);
   } catch {
     return undefined;
   }
 }
 
 /**
- * True when the bytes hold no NUL, which is the standard test for text.
- *
- * It is also the test that matters downstream: a NUL is the one character
- * clients refuse, and `read` rejects files carrying one for the same reason.
+ * The document reader tolerates legacy encodings without a NUL. A Unicode BOM
+ * also permits encodings like UTF-16 with zero-value bytes in ordinary text.
  */
 export function looksLikeText(buffer: Buffer): boolean {
-  return !buffer.includes(0);
+  return byteOrderMark(buffer) ? decodeUnicodeText(buffer) !== undefined : !buffer.includes(0);
 }

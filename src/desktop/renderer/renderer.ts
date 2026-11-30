@@ -987,17 +987,15 @@ async function saveSettings(): Promise<void> {
   elements.settingsClose.disabled = true;
   elements.settingsStatus.textContent = t("正在验证并保存设置…");
   try {
-    const result = await window.pspore.saveSettings(update);
-    populateSettings(result.settings);
-    // Indexing is a separate config section; saving it here keeps one button.
-    const indexing = await window.pspore.saveIndexing({
+    const result = await window.pspore.saveSettings(update, {
       enabled: elements.settingsIndexingEnabled.checked,
       directories: [...indexingDirectories],
       intervalMinutes: elements.settingsIndexingInterval.valueAsNumber,
       extensions: elements.settingsIndexingExt.value.split(",").map((value) => value.trim()).filter(Boolean),
     });
-    populateIndexingSettings(indexing.settings);
-    elements.settingsStatus.textContent = `${result.message} ${indexing.message}`;
+    populateSettings(result.settings);
+    if (result.indexing) populateIndexingSettings(result.indexing);
+    elements.settingsStatus.textContent = result.message;
   } catch (error) {
     elements.settingsStatus.textContent = t("保存失败：{message}", { message: toError(error).message });
   } finally {
@@ -1005,6 +1003,9 @@ async function saveSettings(): Promise<void> {
     elements.settingsSave.disabled = false;
     elements.settingsCancel.disabled = false;
     elements.settingsClose.disabled = false;
+    // Disabling the button during a mouse submit moves focus out of the
+    // dialog. Return it so Escape and the dialog's Tab handling work again.
+    if (settingsOpen && !elements.settingsDialog.contains(document.activeElement)) elements.settingsSave.focus();
   }
 }
 

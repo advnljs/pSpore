@@ -12,6 +12,7 @@ import {
   listenWindowsLocalTransport,
 } from "../../src/platform/windows-local-transport.js";
 import { prepareWindowsPrivateHome } from "../../src/platform/windows-private-storage.js";
+import { listenLocalTransport } from "../../src/platform/local-transport.js";
 import { ProtocolClient } from "../../src/protocol/client.js";
 import { atomicWriteJson } from "../../src/storage/atomic.js";
 
@@ -89,3 +90,19 @@ async function transportDirectory(prefix: string): Promise<string> {
   await prepareWindowsPrivateHome(directory);
   return directory;
 }
+
+test("a peer closing before hello is a recoverable connection reset", async (t) => {
+  const home = await transportDirectory("pspore-early-close-");
+  const socketPath = join(home, windows ? "daemon.transport.json" : "daemon.sock");
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const stop = await listenLocalTransport(socketPath, (socket) => {
+    socket.once("data", () => socket.end());
+  });
+  const client = new ProtocolClient({ socketPath, clientId: "early-close" });
+  try {
+    await assert.rejects(client.connect(), { code: "ECONNRESET" });
+  } finally {
+    await client.close();
+    await stop();
+  }
+});
