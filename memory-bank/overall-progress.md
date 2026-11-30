@@ -1,5 +1,11 @@
 # Overall Progress
 
+## 2026-11-30 22:45 CST — 登录任务实测与默认快捷方式冷启动阻断
+
+- 同一测试 home 使用产品显式注册登录任务后，执行实际 Stop.command / Start.command。Windows Task Scheduler 在重新登录后创建了新 Node，未调用任何客户端启动命令。Agent 从旧 UUID 切换到新 UUID，原会话能通过协议读回，卸载并清理测试 home 成功。更新后一次系统 CPU 采样为 100%，从计划任务创建进程到 Agent 取得锁后的 startedAt 间隔约 509 秒。控制台版 Node 在交互登录桌面上有可见空白窗口。
+- 随后默认用户从没有 Agent、没有 endpoint 的状态双击本地 NTFS 快捷方式，无 npm 下载或全量散列并发。首窗在点击后 13.940–16.395 秒，首次可辨启动卡在 19.155–46.417 秒。5 分 16.7 秒时仍显示启动卡，6 分 12.6 秒内采到 “Daemon failed to become ready”。当时只有空日志，未遗留 Agent 子进程、锁或 endpoint。此前一个测试 home 的冷启和正式桌面烟测均通过，同一版本并非在所有冷启条件都成功。
+- 暂缓发布这个候选。在独立 Linux 测试适配器加速生命周期时钟，以真实进程及 IPC 复现健康慢启动被固定期限中断、已退出子进程等完整并发宽限等路径。本机证据在 `.cache/win10-gui/build/qa-contracts/startup-progress-30c6d79/` 和 `.cache/win10-gui/evidence/windows-linux-final.md`。
+
 ## 2026-11-30 22:20 CST — Win10 最终候选实装与启动时间对照
 
 - Win10 22H2 普通用户用 Node 24.22.3、npm 11.19.1 和全新 cache/prefix 安装候选 `b9888d9`，逐字核对 639 个包文件，运行 `pspore.cmd`、`p-spore.cmd`，重启后读取相同会话，验证和清理均返回成功。耗时 553.781 秒的是从公共 registry 获取并安装依赖的阶段。认证前这条路径安装的顶层包来自本地 tarball。
