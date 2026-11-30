@@ -1,5 +1,13 @@
 # Overall Progress
 
+## 2026-11-30 19:02 CST — 最终候选的 Windows 安装与独立跨包核验
+
+- Windows 10 22H2 普通账户在原有 NTFS 安装应用 15 个新增/修改文件，将一个退役 C# 源文件移出安装树保留。独立验证器从来宾重读全部 19,501 个文件和 2,156 个目录，用时 1,271.673 秒，结果与固定 `4720d04` 的 ZIP 逐项匹配，退出 0。ZIP SHA-256 为 `3c983e8d6c502fb07fa6a9324f57537630f97825070a37d234c807f869b7202d`。原始报告在本机 `.cache/win10-gui/evidence/4720d04-installed/tree-verification.log`。
+- Linux 对同一 Git 提交的全量检查为 374 项中 364 通过、10 个平台跳过、0 失败。全新前缀的两个命令、隔离后台、160×45 TUI、实际协议和审批通过。新旧 31 组对照一致。独立 npm 包 623 项、822,825 字节，SHA-256 为 `3f262e357d93aa93d806b30c2b786ed327ea88e47a1204c7ea2b04151778f2f5`。发布预演读回包的预期校验值。真实 registry 仍为 0.1.47。
+- macOS ARM64 与 Linux ARM64 上各自使用固定 Zig 发行版两次编译，四份 Windows 权限 PE 与 Git、npm 和便携包逐字节一致。来宾内两种权限助手均通过原 11 项矩阵与另外 7 种正常动作；新增窄权限夹具因 PowerShell 只读变量冲突而未完成，修订版等待来宾补测。
+- Linux 已用最终构建的文档工具逐一读取桌面清单的 9 种示例和两个补充的 OOXML 文件，正文、格式、段落、第二次偏移读取及损坏输入全部通过。Windows 原生文档、常规桌面、终端、CLI、服务和 npm 实装分别保留独立验收状态。分项索引在本机 `.cache/win10-gui/evidence/windows-linux-acceptance.md`。
+- 初次安装介质中 19,483 个产品文件与构建暂存目录完全相同，已移除约 632 MiB 重复解包文件，保留光盘和单独的公共/合成样本。
+
 ## 2026-11-30 18:34 CST — 文件系统接口收敛与 Windows 双核对照
 
 - 文件工具和索引服务共用平台文件名、glob 和打开标志接口。独立搜索把平台选择放在检索入口，shell 适配器给出对应解释器的用法；Agent 上层继续共用同一组工具。独立 Linux 测试及新旧行为重放通过，包含实际 ripgrep、标准错误、截断、取消、Unicode 路径、POSIX 符号链接和 Windows 分支选择。详见本机 `.cache/win10-gui/build/qa-contracts/host-interface-75483eb/`。
