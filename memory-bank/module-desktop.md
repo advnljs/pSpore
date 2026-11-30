@@ -4,6 +4,11 @@
 
 `pSpore.exe` 与控制台 Node 共享 `resources/app/dist`。桌面主进程用 Electron shell 打开/定位通过校验的本地目标。Windows 成品自测通过 GUI 的鼠标事件、键盘输入与窗口捕获验证和 CLI 的连接，并输出指定视口的截图。
 
+## 2026-11-30 共享 Electron 启动卡静态化
+
+- `src/desktop/splash/styles.css` 将已有减少动态效果外观设为默认，移除等待期间三条圆点呼吸和一条轨道动画。启动阶段继续经 `DesktopStartup.setMessage` 更新状态文字，卡片保留 `role="status"` 的礼貌播报、不定进度语义及按钮和 Esc 取消。工作区动效由独立 renderer 管理，Linux 原生 GTK 使用独立 `native/startup.c`。
+- Win10 x64 软件模拟器用同一 `f4ebfce` 和 home 先后对照默认动效与系统减少动态效果。Node 子进程创建后约 18–20 秒的累计采样，默认组 GPU 进程约 22.53 CPU 秒、Agent 1.88，静态组各 Electron 子进程约 0.61–2.81、Agent 18.33。静态组缓存较热，数据支持移除启动卡循环，整体启动耗时仍需同口径复测。
+
 ## Win10 与 Linux 的桌面设置路径
 
 - 桌面「保存」先顺序写入模型和索引设置，再重启一次后台 Agent。桥接继续自动重连，只有接入新实例后才报告已应用。保存部分失败或 Agent 重启失败时保留原始错误与实际的落盘结果。

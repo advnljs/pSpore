@@ -11,14 +11,9 @@ h1 { margin: 0 0 10px; color: #385658; font-size: 34px; font-weight: 650; line-h
 .loading { margin-top: 35px; }
 .status-line { display: flex; align-items: center; justify-content: space-between; font-size: 12px; letter-spacing: .6px; color: #6e8681; }
 .dots { display: flex; gap: 4px; }
-.dots i { width: 4px; height: 4px; border-radius: 50%; background: #88aaa0; animation: breathe 1.5s ease-in-out infinite; }
-.dots i:nth-child(2) { animation-delay: .18s; }
-.dots i:nth-child(3) { animation-delay: .36s; }
+.dots i { width: 4px; height: 4px; border-radius: 50%; background: #88aaa0; }
 .track { height: 3px; margin-top: 14px; overflow: hidden; border-radius: 3px; background: #dae6df; }
-.track span { display: block; width: 38%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #bdd4bf, #83aaa4, #b3cbdc); animation: travel 2s ease-in-out infinite; }
+.track span { display: block; width: 100%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #bdd4bf, #83aaa4, #b3cbdc); opacity: .7; }
 footer { display: flex; align-items: center; margin-top: 30px; color: #8a9c96; font-size: 10px; letter-spacing: .7px; }
 .local-dot { width: 5px; height: 5px; border-radius: 50%; background: #9bb7a4; margin-right: 7px; }
 .edition { margin-left: auto; font-size: 8px; letter-spacing: 1.1px; }
-@keyframes travel { from { transform: translateX(-110%); } to { transform: translateX(365%); } }
-@keyframes breathe { 0%, 100% { opacity: .3; } 50% { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .track span, .dots i { animation: none; } .track span { width: 100%; opacity: .7; } }

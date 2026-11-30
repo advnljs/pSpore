@@ -1,5 +1,11 @@
 # Overall Progress
 
+## 2026-11-30 23:20 CST — 共享 Electron 启动页静态化
+
+- 同一 Win10 x64 软件模拟器、`f4ebfce` 与 home 先后对照默认动效与系统减少动态效果。Node 子进程创建后约 18–20 秒，默认组累计 GPU 进程 22.53 CPU 秒、Agent 1.88；静态组各 Electron 子进程 0.61–2.81、Agent 18.33。静态轮缓存较热，数据反映该等待阶段的 CPU 分配，无法单独量化 CSS 对总体启动耗时的影响。原始记录为本机 `.cache/win10-gui/evidence/f4ebfce-installed/{cold,static}-native-watch.txt`。
+- 将 `src/desktop/splash/styles.css` 默认设为静态，移除四条无限等待动画，启动阶段文字和已有键盘取消仍由生产入口管理。仅生成 `dist/desktop/splash/styles.css` 的对应变化，两份 CSS 字节一致。Linux 原生 GTK 和桌面工作区使用各自原有实现。
+- `npm run build`、`npm run typecheck`、8 项桌面国际化测试和 `git diff --check` 通过。隔离 Linux Electron 启动入口测得默认持续动画从 4 条到 0，并验证两个阶段状态、礼貌播报和 Esc 关闭。用本次源码重建后，项目 `npm run test:electron` 的真实首帧、1920 × 1080 主视口及工作区、重连和 IPC 检查全部通过。隔离烟测进程已退出，新默认产物尚待 Win10 固定包复验。
+
 ## 2026-11-30 23:16 CST — 默认 Win10 桌面冷启与启动阶段采样
 
 - 冻结产品 f4ebfce，ZIP SHA-256 b1992194c596d8e1d903a34bc23f4be2bdf571681c4209ab2ffaafbe9716ea83。普通用户真实无盘重启，默认 home 没有运行的 Agent，没有预热客户端。双击原有零参数 NTFS 快捷方式，18.807–21.277 秒内出现首窗，26.260–28.787 秒内可读启动卡，601.609–612.559 秒之间工作区 ONLINE。两个 CLI 别名通过认证读取同一实例，真实输入框输入并清空成功。
