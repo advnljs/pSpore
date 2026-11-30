@@ -1,5 +1,11 @@
 # Overall Progress
 
+## 2026-11-30 19:25 CST — Windows 双端双向设置与终端实际验收
+
+- 在已逐文件校验的 4720d04 上，双核普通用户冷启动后约 3 分 02 秒取得第一张在线画面，原有两条会话可用。GUI 单次保存 Thinking 从 Off 到 Low，TUI 自动重连并读到 Low。再由同一 TUI 保存 Off，GUI 成功读回。来宾的 CLI 与 endpoint 确认两次实例替换，关闭两端后仍可读取第二个实例和两条会话，显式停止后报告 inactive。
+- Windows GUI 保存约 3 分 14 秒取得成功提示，其中有一帧原生窗口显示未响应。Linux Electron 隔离实验表明冷载 SDK 会占用主循环，一次性校验子进程可改善心跳间隔，热保存总时长会增加。此实验尚未合入，Win10 未响应的具体构成继续测量。
+- 同一真实 ConHost 的系统可见窗口、缓冲区、Node 和 Pi 均为 160 × 45，活动代码页为 437。按 Page Down 到帮助末段，再按 Page Up 得到与首屏相同的正文像素，Esc 回到会话。Windows 物理桌面为 1920 × 1080、缩放 150%，Linux GUI 参照为 1920 × 1080 CSS 像素。49 处原始证据的索引在本机 `.cache/win10-gui/build/qa-desktop/windows-4720d04-acceptance.md`。
+
 ## 2026-11-30 19:02 CST — 最终候选的 Windows 安装与独立跨包核验
 
 - Windows 10 22H2 普通账户在原有 NTFS 安装应用 15 个新增/修改文件，将一个退役 C# 源文件移出安装树保留。独立验证器从来宾重读全部 19,501 个文件和 2,156 个目录，用时 1,271.673 秒，结果与固定 `4720d04` 的 ZIP 逐项匹配，退出 0。ZIP SHA-256 为 `3c983e8d6c502fb07fa6a9324f57537630f97825070a37d234c807f869b7202d`。原始报告在本机 `.cache/win10-gui/evidence/4720d04-installed/tree-verification.log`。
