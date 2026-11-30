@@ -56,6 +56,8 @@ jobs:
             test/unit/desktop-composer-file-references.test.ts `
             test/unit/windows-private-storage.test.ts `
             test/unit/daemon-lock.test.ts `
+            test/unit/on-demand-startup.test.ts `
+            test/integration/on-demand-service.test.ts `
             test/integration/windows-local-transport.test.ts `
             test/integration/windows-model-credentials.test.ts `
             test/integration/local-gateway.test.ts `
