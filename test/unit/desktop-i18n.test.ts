@@ -60,6 +60,10 @@ test("every Chinese string in the window markup has an English translation", () 
 });
 
 test("English text is English and keeps every placeholder", () => {
+  const css = source("renderer/styles.css");
+  for (const declaration of css.matchAll(/\bcontent:\s*(["'])(.*?)\1/g)) {
+    assert.ok(!HAN.test(declaration[2] ?? ""), "Localizable interface copy belongs in the markup or renderer dictionary");
+  }
   for (const dictionary of [EN_MESSAGES, MAIN_EN_MESSAGES]) {
     for (const [key, value] of Object.entries(dictionary)) {
       assert.ok(value.trim(), `empty translation for ${key}`);

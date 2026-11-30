@@ -1,5 +1,11 @@
 # Overall Progress
 
+## 2026-11-30 17:01 CST — 独立验收后的三项修正
+
+- 固定提交 `c1bdf28` 的 Linux 原生 `npm run check` 为 360 项通过、0 失败、10 项平台或可选组件跳过；从 Git 重建的 dist 完全一致。独立普通用户全新 npm prefix、实际 160×45 TUI 与 1920×1080 Electron 的证据分别在 `.cache/win10-gui/build/qa-contracts/c1bdf28/` 和 `.cache/win10-gui/build/qa-desktop/`。测试模型使用本地 HTTP SSE。公开 npm 尚未发版。
+- 真实 Win10 的正常 NTFS 解压成功，两 CLI 别名、初始化、模型配置成功，独立 Agent 发布了 ready 端点。此轮桌面在首次握手前的 NTFS 检查超过 30 秒而退出。权限检查的上限改为 90 秒，调用方的取消和更短超时继续生效；原始 ACL 和哈希验证均须通过。实际来宾复测仍在进行。
+- Linux 桌面验收发现英文设置中的空目录提示由 CSS 直接写中文，已移入双语界面。真实 xterm 的输入记录证实 Page Up/Down 被 Pi 的备用屏幕滚动监听提前消费，现将这两个键交还聚焦的 pSpore 组件。共享界面的针对性单元测试通过，固定成品的复测另行记录。
+
 ## 2026-11-30 16:48 CST — 原生失败复现与跨平台检查点
 
 - Win10 从只读测试光盘直接运行 0.1.48 中间包时，启动窗口、私有 home 和配置成功，Agent 300 秒后仍未就绪。停止命令返回后，其隔离 workspace 仍被本轮启动的 Node 进程占用。用精确的 home、可执行文件和进程号确认并结束该测试进程，原始记录在 `.cache/win10-gui/evidence/portable-8f768d618-optical/`。

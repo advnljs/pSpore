@@ -8,7 +8,9 @@ import { promisify } from "node:util";
 import helperAsset from "./private-storage/asset.json" with { type: "json" };
 
 const runFile = promisify(execFile);
-const HELPER_TIMEOUT_MS = 30_000;
+// A cold .NET process can take more than 30 seconds while the desktop and Agent start together.
+// Callers with a shorter deadline still cancel this process through their own signal.
+export const windowsStorageVerificationTimeoutMs = 90_000;
 const HELPER_ERROR_MARKER = "PSPORE_STORAGE_ERROR:";
 
 type StorageVerification = "prepare" | "directory" | "file" | "file-destination";
@@ -37,7 +39,7 @@ async function verifyWindowsStorage(action: StorageVerification, path: string, s
     await runFile(executable, [], {
       cwd: dirname(executable),
       windowsHide: true,
-      timeout: HELPER_TIMEOUT_MS,
+      timeout: windowsStorageVerificationTimeoutMs,
       signal,
       env: {
         ...process.env,
@@ -78,7 +80,7 @@ function helperFailure(error: unknown): string {
   if (!(error instanceof Error)) return "Windows storage helper failed";
   const code: unknown = Reflect.get(error, "code");
   if (code === null && Reflect.get(error, "killed") === true && Reflect.get(error, "signal") === "SIGTERM") {
-    return `Windows storage helper timed out after ${HELPER_TIMEOUT_MS / 1_000} seconds`;
+    return `Windows storage helper timed out after ${windowsStorageVerificationTimeoutMs / 1_000} seconds`;
   }
   const stderr: unknown = Reflect.get(error, "stderr");
   if (typeof stderr === "string") {

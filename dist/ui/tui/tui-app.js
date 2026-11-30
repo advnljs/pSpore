@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { ProcessTerminal, TuiAltScreen } from "@earendil-works/pi-tui";
+import { getKeybindings, ProcessTerminal, TuiAltScreen } from "@earendil-works/pi-tui";
 import { ProtocolClient } from "../../protocol/client.js";
 import { BYPASS_PERMISSION_MODE, decodeLlmSettingsUpdate, defaultModelFor, MODEL_APIS, PERMISSION_MODES, permissionModeSummary, PROVIDER_OPTIONS, THINKING_LEVELS, } from "../../settings/llm-settings.js";
 import { TuiStore } from "./store.js";
@@ -25,6 +25,29 @@ export function acceptsModelSetupOffer(answer) {
 }
 /** How many older messages one scrollback request asks for. */
 const HISTORY_PAGE_SIZE = 200;
+function letFocusedComponentPage() {
+    const keybindings = getKeybindings();
+    const previous = keybindings.getUserBindings();
+    // The viewport listener consumes these keys before Pi TUI can route them to the focused component.
+    const overrides = {
+        "tui.altScreen.pageUp": keybindings.getKeys("tui.altScreen.pageUp").filter((key) => key !== "pageUp"),
+        "tui.altScreen.pageDown": keybindings.getKeys("tui.altScreen.pageDown").filter((key) => key !== "pageDown"),
+    };
+    keybindings.setUserBindings({ ...previous, ...overrides });
+    return () => {
+        const current = keybindings.getUserBindings();
+        for (const [action, keys] of Object.entries(overrides)) {
+            // A replacement made while the TUI was running belongs to its caller.
+            if (current[action] !== keys)
+                continue;
+            if (Object.hasOwn(previous, action))
+                current[action] = previous[action];
+            else
+                delete current[action];
+        }
+        keybindings.setUserBindings(current);
+    };
+}
 export class PsporeTuiApp {
     #options;
     #store = new TuiStore();
@@ -57,16 +80,18 @@ export class PsporeTuiApp {
         this.#view = view;
         this.#tui.setLayoutRoot(view);
         this.#tui.setFocus(view);
-        this.#tui.start();
-        void this.#connect();
-        void this.#refreshConfiguredModel();
-        void this.#offerModelSetup();
+        const restorePageBindings = letFocusedComponentPage();
         try {
+            this.#tui.start();
+            void this.#connect();
+            void this.#refreshConfiguredModel();
+            void this.#offerModelSetup();
             await new Promise((resolve) => {
                 this.#resolveExit = resolve;
             });
         }
         finally {
+            restorePageBindings();
             this.#stopping = true;
             if (this.#retryTimer)
                 clearTimeout(this.#retryTimer);

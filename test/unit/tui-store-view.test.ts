@@ -2,10 +2,18 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { describe, test } from "node:test";
 
-import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import {
+  getKeybindings,
+  ProcessTerminal,
+  stripTerminalSequences,
+  TuiAltScreen,
+  visibleWidth,
+  type KeybindingsConfig,
+} from "@earendil-works/pi-tui";
 
 import type { SessionView } from "../../src/domain/runtime.js";
 import { initialKernelState } from "../../src/kernel/state.js";
+import { ProtocolClient } from "../../src/protocol/client.js";
 import type { ServerHelloFrame } from "../../src/protocol/schema.js";
 import { conversationIntent } from "../../src/ui/shared/presentation.js";
 import { TUI_HELP_LINES } from "../../src/ui/tui/commands.js";
@@ -14,6 +22,7 @@ import {
   acceptsModelSetupOffer,
   MODEL_SETUP_OFFER_LINES,
   MODEL_SETUP_OFFER_PROMPT,
+  PsporeTuiApp,
 } from "../../src/ui/tui/tui-app.js";
 import { maskSecretInput, modifyOtherKeysPrintable, PsporeTuiView, renderTuiSnapshot } from "../../src/ui/tui/view.js";
 
@@ -253,6 +262,100 @@ describe("TUI protocol store", () => {
       mode: "steer",
     });
   });
+});
+
+test("routes terminal page keys to help, conversation and the focused overlay", async (t) => {
+  const keybindings = getKeybindings();
+  const originalBindings = keybindings.getUserBindings();
+  const userBindings: KeybindingsConfig = { ...originalBindings, "tui.altScreen.pageDown": ["pageDown", "ctrl+pageDown"] };
+  keybindings.setUserBindings(userBindings);
+  t.after(() => keybindings.setUserBindings(originalBindings));
+
+  const initial = hello();
+  const main = initial.snapshot.sessions["main"];
+  assert.ok(main);
+  main.messages = Array.from({ length: 80 }, (_, index) => ({ role: "assistant", text: `TUI history marker ${index}` }));
+  main.messageCount = main.messages.length;
+  initial.snapshot.agents = {};
+  initial.snapshot.approvals = {};
+  t.mock.method(ProtocolClient.prototype, "connect", async () => initial);
+
+  let terminalInput: ((data: string) => void) | undefined;
+  let screen: TuiAltScreen | undefined;
+  t.mock.method(ProcessTerminal.prototype, "start", (onInput: (data: string) => void) => { terminalInput = onInput; });
+  t.mock.method(ProcessTerminal.prototype, "stop", () => {});
+  t.mock.method(ProcessTerminal.prototype, "write", () => {});
+  t.mock.method(ProcessTerminal.prototype, "hideCursor", () => {});
+  t.mock.method(ProcessTerminal.prototype, "showCursor", () => {});
+  t.mock.method(ProcessTerminal.prototype, "drainInput", async () => {});
+  t.mock.getter(ProcessTerminal.prototype, "columns", () => 160);
+  t.mock.getter(ProcessTerminal.prototype, "rows", () => 45);
+  const start = TuiAltScreen.prototype.start;
+  t.mock.method(TuiAltScreen.prototype, "start", function (this: TuiAltScreen) {
+    screen = this;
+    start.call(this);
+  });
+  const scrollViewport = t.mock.method(TuiAltScreen.prototype, "scrollBy");
+  const scrollToTop = t.mock.method(TuiAltScreen.prototype, "scrollToTop");
+  const scrollToBottom = t.mock.method(TuiAltScreen.prototype, "scrollToBottom");
+
+  const running = new PsporeTuiApp({ socketPath: "unused" }).run();
+  assert.ok(terminalInput);
+  assert.ok(screen);
+  const sendKey = terminalInput;
+  const activeScreen = screen;
+  const sendCommand = (command: string) => {
+    for (const character of `${command}\r`) sendKey(character);
+  };
+  const frame = () => stripTerminalSequences(activeScreen.render(160).join("\n"));
+  const pageUp = "\x1b[5~";
+  const pageDown = "\x1b[6~";
+  try {
+    await Promise.resolve();
+    sendCommand("/help");
+    assert.doesNotMatch(frame(), /APPROVAL & NAVIGATION/);
+    sendKey("\x1b[6;1:3~"); // Kitty PageDown release
+    assert.doesNotMatch(frame(), /APPROVAL & NAVIGATION/);
+    sendKey(pageDown);
+    assert.match(frame(), /APPROVAL & NAVIGATION/);
+    sendKey(pageUp);
+    assert.doesNotMatch(frame(), /APPROVAL & NAVIGATION/);
+
+    const overlayInput: string[] = [];
+    const overlay = activeScreen.showOverlay({
+      render: () => ["Overlay"],
+      invalidate: () => {},
+      handleInput: (data) => overlayInput.push(data),
+    });
+    try {
+      sendKey(pageDown);
+      sendKey("\x1b[<65;40;10M");
+      sendKey("\x1b[H");
+      sendKey("\x1b[F");
+      sendKey("\x1b[6;5~");
+      sendKey("x");
+      assert.deepEqual(overlayInput, [pageDown, "x"]);
+      assert.doesNotMatch(frame(), /APPROVAL & NAVIGATION/);
+      assert.equal(scrollToTop.mock.callCount(), 1);
+      assert.equal(scrollToBottom.mock.callCount(), 1);
+      assert.equal(scrollViewport.mock.callCount(), 1, "the configured Ctrl+PageDown still scrolls the viewport");
+    } finally {
+      overlay.hide();
+    }
+
+    sendKey("\x1b");
+    assert.match(frame(), /TUI history marker 79/);
+    sendKey(pageUp);
+    assert.doesNotMatch(frame(), /TUI history marker 79/);
+    sendKey(pageDown);
+    assert.match(frame(), /TUI history marker 79/);
+
+    keybindings.setUserBindings({ ...keybindings.getUserBindings(), "tui.select.confirm": "space" });
+  } finally {
+    sendCommand("/quit");
+    await running;
+  }
+  assert.deepEqual(keybindings.getUserBindings(), { ...userBindings, "tui.select.confirm": "space" });
 });
 
 describe("TUI 160x45 snapshot", () => {

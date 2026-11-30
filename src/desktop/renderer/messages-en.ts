@@ -374,6 +374,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   "检查间隔（分钟）": "Check interval (minutes)",
   "文件类型": "File types",
   "索引目录": "Indexed folders",
+  "尚未选择目录，启用后不会索引任何内容": "Choose a folder to index.",
   "添加目录…": "Add folder…",
   "凭据": "Credentials",
   "Key 保存于当前用户的私有目录。config.json 只记录文件路径。": "The key is stored in the current user's private directory. config.json records only the file path.",

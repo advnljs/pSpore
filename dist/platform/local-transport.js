@@ -2,8 +2,9 @@ import { once } from "node:events";
 import { chmod, lstat, unlink } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { connectWindowsLocalTransport, listenWindowsLocalTransport } from "./windows-local-transport.js";
+import { windowsStorageVerificationTimeoutMs } from "./windows-private-storage.js";
 // The Windows handshake includes validating the discovery file's NTFS permissions and negotiating TLS.
-export const localConnectTimeoutMs = process.platform === "win32" ? 100_000 : undefined;
+export const localConnectTimeoutMs = process.platform === "win32" ? windowsStorageVerificationTimeoutMs + 10_000 : undefined;
 export const listenLocalTransport = process.platform === "win32" ? listenWindowsLocalTransport : listenUnixSocket;
 export async function connectLocalTransport(path, signal) {
     signal.throwIfAborted();
