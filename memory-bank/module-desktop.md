@@ -198,3 +198,7 @@ preload 仅暴露：
 - 桌面/任务栏稳定 launcher 先进入 GTK3 原生 loading，再启动 Electron；详见 `module-native-startup.md`。Electron 轻量 `main.ts` 支持原生 IPC 接管与 HTML splash 回退。
 - loading 的显示顺序为：原生首帧 → Electron → 业务/后台 → 主窗口可见 → 隐藏 loading。原生 ELF 随 overlay 的 `resources/` 更新，固定入口身份不变。
 - x64 原生启动器以旧工具链构建，最高 GLIBC 符号需求为 2.10；打包统一拒绝高于 2.17 的 helper。稳定 launcher 捕获进入 C main 之前的动态加载错误并回退 Electron，正常退出和取消不触发重新启动。
+
+## Windows 桌面冒烟验收
+
+便携包的 `src/desktop/windows-smoke.ts` 在 1920 × 1080 CSS 像素下，检查 renderer 隔离、CLI 创建的会话、已加载的设置弹层、返回焦点及输入框实际响应。在发布验收中还需查看设置和工作区两张原图。物理桌面分辨率和 Windows 缩放比例单独记录。
