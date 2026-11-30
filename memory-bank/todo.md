@@ -2,7 +2,7 @@
 
 - P2 / Resolved（2026-11-30）：生产 `search(path=...)` 在 workspace、session 和可选 project 索引根之外明确说明检索范围，提示以具体文件路径调用 `read` 或 `document`。批准前仍走原 `fs.read` 策略。Linux 和 Windows 共用范围检查，已索引目录的 exact/BM25 行为保留。
 
-- P1 / 验证中（2026-11-30）：普通用户 Win10 已核对 4720d04 的 19,501 个安装文件。双核 GUI 正常冷启动并看到两会话，ConHost 实际 PgDn、PgUp、Esc 与右边界通过。GUI 和 TUI 各保存一次 Thinking 后，对端均恢复并读到新值。两次均更换 Agent 实例，关闭两端后后台仍保留原会话，显式停止通过。首次 GUI 保存期间 Windows 短暂显示窗口未响应。Win10 隔离实验证实首次模型校验出现 10.95 秒主循环空窗，复用子进程的方案正在验收。文件、shell、审批、传输、锁及合成凭据契约已在两轮实际 Win10 执行取得 41/41 和文件探针通过。单核复测、严格 NTFS 边缘用例、登录任务及最终 npm 实装仍在进行。
+- P1 / 验证中（2026-11-30）：Windows 0.1.48 的 b9888d9 普通入口与 TUI 已实测，双向保存、真实重连、会话保留及来宾中文剪贴板字节读回通过。继续完成该构建的正式截图、精确 npm 候选与 registry 实装、无盘登录任务和日常快捷方式启停。核对 19,508 个未变文件的冻结 ZIP 与前轮全树、一个变更文件的来宾 SHA-256 及实际目录项计数。发布需本人在 npm 官方网页授权。
 
 - P1 / Pending（2026-11-26，演示录制发现，未改代码）：`edit` 在不存在的父目录里新建文件时策略评估抛错并“failed closed”，模型拿到失败后这一轮直接结束、没有任何回复（复现：让智能体把脚本写到 `~/Desktop/x.py` 而该目录不存在）。建议父目录不存在时给出明确错误或先请求创建，并保证失败后模型继续回复。
 - P1 / Pending（2026-11-26）：用完整桌面包内置 CLI（`ELECTRON_RUN_AS_NODE=1 pspore-desktop resources/app.asar/dist/cli/main.js tui`）启动 TUI 时，`ensureRunning` 按调用进程重写用户服务单元并丢掉 `ELECTRON_RUN_AS_NODE=1`，守护进程反复以 Electron GUI 方式启动后退出，最终 `start-limit-hit`，桌面端 DISCONNECTED；重启桌面应用会写回正确单元。
