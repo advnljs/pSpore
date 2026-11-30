@@ -6,6 +6,8 @@
 
 ## Windows 10 x64（2026-11-30）
 
+- `src/shell/host-policy.ts` 与 `src/platform/local-filesystem.ts` 分别提供宿主特有的命令风险与绝对路径比较。授权规则入口是 `src/policy/policy.ts`。
+
 - `docs/windows-10.md` 记录平台边界和验收条件。`src/service/user-service.ts` 选择生命周期实现，`src/platform/` 包含 NTFS 与认证本地传输。
 - `npm run package:windows` 构建包含 Node、Electron、GUI 和 CLI 的 `release-dist/*-win32-x64.zip`。解压后通过 `pSpore.exe`、`pspore.cmd`、`p-spore.cmd` 启动。
 - `scripts/windows/` 和 `.github/workflows/package-windows.yml` 提供打包与 Windows 验收。解压后运行 `windows-smoke.cmd` 收集应用窗口截图及报告。

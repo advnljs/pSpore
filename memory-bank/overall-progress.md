@@ -1,5 +1,12 @@
 # Overall Progress
 
+## 2026-11-30 19:40 CST — 系统策略边界与原生契约
+
+- 在 4720d04 的 Win10 22H2 普通用户安装上，原生契约首次 41 项中 39 通过。两个测试把 POSIX 语法预期用于 Windows。明确两个测试的平台输入并补上 Windows 原有审批、技能读写边界后，原版本单独复跑策略组 9/9 通过。两轮的 16 个产品文件均与冻结 ZIP 一致。文件、shell、审批、传输、NTFS、守卫锁和合成凭据共 41 项及一个并发文件探针取得通过记录，没有跳过项。原始结果与跨次对照保存在本机 `.cache/win10-gui/evidence/4720d04-installed/contract-aggregate-audit.json`。
+- Win10 与 Linux 生产 document 工具各读 11 个样例，覆盖旧版 Office、OOXML、PDF、CSV 和三种文本编码，逐文件全部输出字段相同，损坏 OOXML 返回同一错误。两端均确认清理。
+- 将宿主独有的命令风险判断收在 `src/shell/host-policy.ts`，绝对路径等价性使用 `src/platform/local-filesystem.ts`。公共授权模式、能力、优先级和通配规则保留在 `PolicyEngine`。对修改后的源码做独立抽查，1,447 次判定和 36 组风险文案与修改前完全相同。定向测试 12/12，构建成功。独立结果在本机 `.cache/win10-gui/build/qa-contracts/host-policy-4720d04/`。此处原生 41 项的安装包是接口提取之前的 4720d04。
+- 用真实 Win10 Electron 对照保存设置。原实现的首次校验约 12.15 秒，主循环最大空窗 10.95 秒。一进程一次校验在隔离实验中将空窗降至 78 毫秒，连续保存却从 0.62 秒增至 13.11 秒。该实验未用于发行包，复用校验进程的方案继续验收。
+
 ## 2026-11-30 19:25 CST — Windows 双端双向设置与终端实际验收
 
 - 在已逐文件校验的 4720d04 上，双核普通用户冷启动后约 3 分 02 秒取得第一张在线画面，原有两条会话可用。GUI 单次保存 Thinking 从 Off 到 Low，TUI 自动重连并读到 Low。再由同一 TUI 保存 Off，GUI 成功读回。来宾的 CLI 与 endpoint 确认两次实例替换，关闭两端后仍可读取第二个实例和两条会话，显式停止后报告 inactive。

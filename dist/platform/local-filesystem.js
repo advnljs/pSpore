@@ -1,14 +1,23 @@
 import { constants } from "node:fs";
-import { posix, win32 } from "node:path";
+import { posix, sep, win32 } from "node:path";
 /** Preserve case on POSIX hosts and share file keys across Windows case aliases. */
 export function localPathKey(path, platform = process.platform) {
     return platform === "win32" ? path.toLowerCase() : path;
 }
 export function matchesLocalPathGlob(path, glob, platform = process.platform) {
     const pathApi = platform === "win32" ? win32 : posix;
-    const normalize = (value) => localPathKey(platform === "win32" ? value.replaceAll("\\", "/") : value, platform);
-    const normalizedGlob = normalize(glob);
-    return posix.matchesGlob(normalize(path), pathApi.isAbsolute(glob) ? normalizedGlob : `**/${normalizedGlob}`);
+    const normalizedGlob = slashPathKey(glob, platform);
+    return posix.matchesGlob(slashPathKey(path, platform), pathApi.isAbsolute(glob) ? normalizedGlob : `**/${normalizedGlob}`);
+}
+/** Apply Windows path equivalence only when both values are absolute paths. */
+export function localAbsolutePathComparison(left, right, platform = process.platform) {
+    if (platform === "win32" && win32.isAbsolute(left) && win32.isAbsolute(right)) {
+        return { left: slashPathKey(left, platform), right: slashPathKey(right, platform), separator: "/" };
+    }
+    return { left, right, separator: sep };
+}
+function slashPathKey(path, platform) {
+    return localPathKey(platform === "win32" ? path.replaceAll("\\", "/") : path, platform);
 }
 /** POSIX-only open flags preserve the distinct read and indexed scan requirements. */
 export function readOnlyOpenFlags(safety, platform = process.platform) {

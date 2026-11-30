@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { posix, win32 } from "node:path";
+import { posix, sep, win32 } from "node:path";
 
 /** Preserve case on POSIX hosts and share file keys across Windows case aliases. */
 export function localPathKey(path: string, platform = process.platform): string {
@@ -8,9 +8,20 @@ export function localPathKey(path: string, platform = process.platform): string 
 
 export function matchesLocalPathGlob(path: string, glob: string, platform = process.platform): boolean {
   const pathApi = platform === "win32" ? win32 : posix;
-  const normalize = (value: string) => localPathKey(platform === "win32" ? value.replaceAll("\\", "/") : value, platform);
-  const normalizedGlob = normalize(glob);
-  return posix.matchesGlob(normalize(path), pathApi.isAbsolute(glob) ? normalizedGlob : `**/${normalizedGlob}`);
+  const normalizedGlob = slashPathKey(glob, platform);
+  return posix.matchesGlob(slashPathKey(path, platform), pathApi.isAbsolute(glob) ? normalizedGlob : `**/${normalizedGlob}`);
+}
+
+/** Apply Windows path equivalence only when both values are absolute paths. */
+export function localAbsolutePathComparison(left: string, right: string, platform = process.platform) {
+  if (platform === "win32" && win32.isAbsolute(left) && win32.isAbsolute(right)) {
+    return { left: slashPathKey(left, platform), right: slashPathKey(right, platform), separator: "/" };
+  }
+  return { left, right, separator: sep };
+}
+
+function slashPathKey(path: string, platform: NodeJS.Platform): string {
+  return localPathKey(platform === "win32" ? path.replaceAll("\\", "/") : path, platform);
 }
 
 /** POSIX-only open flags preserve the distinct read and indexed scan requirements. */

@@ -27,9 +27,19 @@ describe("policy", () => {
     const options = { workspaceRoot: root, cwd: root, platform: "win32" } as const;
     const risky = await PolicyEngine.create({ ...options, mode: "ask_risky", rules: [] });
     const request = { sessionId: "s", toolCallId: "windows-shell", toolName: "shell" };
-    const result = await risky.evaluate({ ...request, input: { command: "Get-ChildItem", cwd: root } });
+    const skill = join(root, "skills", "demo");
+    await mkdir(skill, { recursive: true });
+    const result = await risky.evaluate({ ...request, input: { command: "Get-ChildItem", cwd: skill } });
     assert.equal(result.decision, "ask");
     assert.deepEqual(result.riskReasons, ["Windows shell command requires review"]);
+    const diagnostics = await risky.evaluate({ ...request, input: { command: "node --version 2>/dev/null; df -h .", cwd: root } });
+    assert.equal(diagnostics.decision, "ask");
+    assert.deepEqual(diagnostics.riskReasons, ["Windows shell command requires review"]);
+    const input = { path: join(skill, "SKILL.md") };
+    assert.equal((await risky.evaluate({ ...request, toolName: "read", input })).decision, "allow");
+    const skillEdit = await risky.evaluate({ ...request, toolName: "edit", input });
+    assert.equal(skillEdit.decision, "ask");
+    assert.deepEqual(skillEdit.riskReasons, ["changes skill instructions that new sessions load automatically"]);
 
     const permissive = await PolicyEngine.create({
       ...options, mode: "allow_all", rules: [{ effect: "deny", capability: "process.exec" }],
@@ -43,7 +53,7 @@ describe("policy", () => {
     const { root } = await rootFixture();
     const skill = join(root, "skills", "ccb-mail");
     await mkdir(skill, { recursive: true });
-    const policy = await PolicyEngine.create({ mode: "ask_risky", rules: [], workspaceRoot: root, cwd: root });
+    const policy = await PolicyEngine.create({ mode: "ask_risky", rules: [], workspaceRoot: root, cwd: root, platform: "linux" });
 
     const edit = await policy.evaluate({
       sessionId: "s",
@@ -89,7 +99,7 @@ describe("policy", () => {
 
   test("asks for risky shell, allows low-risk reads, and keeps explicit deny under allow_all", async () => {
     const { root } = await rootFixture();
-    const risky = await PolicyEngine.create({ mode: "ask_risky", rules: [], workspaceRoot: root, cwd: root });
+    const risky = await PolicyEngine.create({ mode: "ask_risky", rules: [], workspaceRoot: root, cwd: root, platform: "linux" });
     assert.equal(
       (await risky.evaluate({ sessionId: "s", toolCallId: "1", toolName: "read", input: { path: root } })).decision,
       "allow",
@@ -161,6 +171,7 @@ describe("policy", () => {
       rules: [{ effect: "deny", capability: "process.exec" }],
       workspaceRoot: root,
       cwd: root,
+      platform: "linux",
     });
     assert.equal(
       (

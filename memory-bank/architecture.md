@@ -1,5 +1,7 @@
 # Architecture
 
+公共策略由 `PolicyEngine` 处理授权模式、规则优先级、目标通配和通用风险。解释器的语法风险与显式执行拒绝适用范围由 `shell/host-policy.ts` 提供。规则绝对路径的大小写与分隔符等价性由 `platform/local-filesystem.ts` 提供。
+
 文件工具共用编辑、摘要、检索和权限流程。文件名比较、glob 语法和只读打开标志由 `platform/local-filesystem.ts` 提供。独立搜索适配器选择 Windows 的 Node 实现或 POSIX 的 ripgrep；模型收到的解释器说明由 shell 接口提供。
 
 ## Windows 10 x64 试用版（2026-11-30）

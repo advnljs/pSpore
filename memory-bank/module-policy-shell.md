@@ -2,6 +2,8 @@
 
 ## Windows 管道模式
 
+`src/shell/host-policy.ts` 为策略提供解释器特有的风险与执行能力信息。通用执行拒绝覆盖 Windows 提权 shell，显式规则优先级由同一个 `PolicyEngine` 评估。绝对路径规则使用本机路径比较接口，非文件标签保留原有大小写。
+
 `src/shell/windows-shell.ts` 在命令开始前选定 PowerShell 或 cmd，执行结果、审批、审计和限额使用原有契约。Windows 命令在默认 ask_risky 分类中请求确认。进程终止使用系统 taskkill 的进程树功能，PTY 在该平台报告不可用。结构化文件与搜索优先使用 Node。
 
 ## 模块职责

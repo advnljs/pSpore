@@ -1,5 +1,7 @@
 import { realpath, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { localAbsolutePathComparison } from "../platform/local-filesystem.js";
+import { shellHostPolicy } from "../shell/host-policy.js";
 const MUTATING_CAPABILITIES = new Set([
     "fs.write",
     "fs.delete",
@@ -34,9 +36,9 @@ export class PolicyEngine {
     }
     async evaluate(request) {
         const classified = await this.#classify(request);
+        const shellDenyCapability = request.toolName === "shell" ? shellHostPolicy(this.#platform).generalDenyCapability : undefined;
         const matchingRules = this.#rules.filter((rule) => (rule.capability === "*" || rule.capability === classified.capability ||
-            (this.#platform === "win32" && request.toolName === "shell" &&
-                rule.effect === "deny" && rule.capability === "process.exec")) &&
+            (shellDenyCapability !== undefined && rule.effect === "deny" && rule.capability === shellDenyCapability)) &&
             (rule.target === undefined || targetMatches(rule.target, classified.canonicalTarget, this.#platform)));
         const explicit = matchingRules.some((rule) => rule.effect === "deny")
             ? "deny"
@@ -192,16 +194,8 @@ export class PolicyEngine {
     }
 }
 export function classifyShellRisk(command, platform = process.platform) {
-    const risks = [];
     const normalized = command.replace(/\s+/g, " ").trim().toLowerCase();
-    if (platform === "win32") {
-        // PowerShell and cmd have separate grammars, aliasing and expansion. Their
-        // commands are opaque to the POSIX classifier and need approval by default.
-        risks.push("Windows shell command requires review");
-        if (/\brunas(?:\.exe)?(?:\s|$|["'])|\bstart-process\b.*\s-verb\s+["']?runas\b/.test(normalized)) {
-            risks.push("privilege escalation command");
-        }
-    }
+    const risks = shellHostPolicy(platform).syntaxRiskReasons(normalized);
     // /dev/null is a conventional output sink, not a device mutation. Remove only
     // exact redirections to it before evaluating writes to every other /dev target.
     const deviceRiskInput = normalized.replace(/(^|[\s;&|])\d*>{1,2}\s*\/dev\/null\b/g, "$1");
@@ -245,18 +239,15 @@ function isWithin(root, target) {
 function targetMatches(pattern, target, platform) {
     if (!target)
         return false;
-    let separator = sep;
-    if (platform === "win32" && win32.isAbsolute(pattern) && win32.isAbsolute(target)) {
-        pattern = pattern.replaceAll("\\", "/").toLowerCase();
-        target = target.replaceAll("\\", "/").toLowerCase();
-        separator = "/";
+    const { left: ruleTarget, right: canonicalTarget, separator } = localAbsolutePathComparison(pattern, target, platform);
+    if (ruleTarget.endsWith("/**")) {
+        const directory = ruleTarget.slice(0, -3);
+        return canonicalTarget === directory || canonicalTarget.startsWith(`${directory}${separator}`);
     }
-    if (pattern.endsWith("/**"))
-        return target === pattern.slice(0, -3) || target.startsWith(`${pattern.slice(0, -3)}${separator}`);
-    if (!pattern.includes("*"))
-        return target === pattern;
-    const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*");
-    return new RegExp(`^${escaped}$`).test(target);
+    if (!ruleTarget.includes("*"))
+        return canonicalTarget === ruleTarget;
+    const escaped = ruleTarget.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*");
+    return new RegExp(`^${escaped}$`).test(canonicalTarget);
 }
 function stringInput(input, key) {
     const value = input[key];

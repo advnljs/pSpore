@@ -1,0 +1,1 @@
+{"version":3,"file":"host-policy.d.ts","sourceRoot":"","sources":["../../src/shell/host-policy.ts"],"names":[],"mappings":"AAAA,UAAU,eAAe;IACvB,QAAQ,CAAC,qBAAqB,CAAC,EAAE,cAAc,CAAC;IAChD,QAAQ,CAAC,iBAAiB,EAAE,CAAC,iBAAiB,EAAE,MAAM,KAAK,MAAM,EAAE,CAAC;CACrE;AAmBD,wBAAgB,eAAe,CAAC,QAAQ,EAAE,MAAM,CAAC,QAAQ,GAAG,eAAe,CAE1E"}
