@@ -1,5 +1,12 @@
 # Overall Progress
 
+## 2026-11-30 20:36 CST — 固定 1e79a95 的双平台核心实装
+
+- Windows 最终预览 ZIP 为 `cb87d876606facbe8d4c43e1755dbcd72f37bf157167a8566aafd8523ec69355`，npm 候选 `p-spore@0.1.48` 为 `2ed116395e82c6cd9fb1b29ea2f5077e0717b72ff386e33a16a8728740ae29d0`。Linux 从固定 Git 重建，639 个 npm 条目与全新安装逐项相同，双 CLI、160 × 45 真实 TUI、隔离 Agent、SSE、审批、重连及卸载通过。
+- Linux 首轮 382 项，372 通过、10 跳过、0 失败。四项需要可选 Aegis 排名程序，取项目已缓存的 v0.1.47 Linux ARM64 正式 ZIP，核对发布摘要及同一 Aegis 0.2.1 pin 后，在最终提交的隔离归档中补跑 4/4。其余六个跳过计数属于 Windows 专项，Windows shell 套件另按 suite 级跳过。
+- 标准用户 Win10 在已验 NTFS 安装上写入 15 个变更，复跑写入 0，再校验退出 0。正式 ZIP 中共有 19,509 个文件。两端真实安装各核对 21 个生产模块，并分别通过相同的调度、子 agent、内核、桌面状态、记忆、文章六组测试 46/46。Windows 策略与宿主接口另通过 12/12。12 个核心 Git 对象与上游 Linux 基线逐项相同。
+- Win10 的前一 npm 候选通过全新 prefix/cache 实装，公开依赖安装耗时 690.814 秒，两个命令可用，服务重启后会话保留。最后的候选 Windows 桌面、npm 及 registry 验收继续记录。阶段证据在本机 `.cache/win10-gui/evidence/windows-linux-1e79a95.md`。
+
 ## 2026-11-30 20:16 CST — 两端设置保存与桌面图像验收
 
 - 真实 Win10 22H2 Electron 使用同一模型和临时配置测试 V4 校验子进程。首次保存 23.086 秒，主循环最大采样间隔 101.06 毫秒，对照为 12.151 秒与 10.945 秒。立即再保存为 1.182 秒与 62.61 毫秒。无效模型返回既有错误，配置及凭据文件逐字节保留。空闲 30.121 秒后进程退出，下一次保存使用新 PID。原始记录在本机 `.cache/win10-gui/evidence/4720d04-installed/settings-ab-v4/`。这是实际 Electron 上的隔离实验。
