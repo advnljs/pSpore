@@ -2,7 +2,7 @@
 
 [English](README.md) · 简体中文
 
-**面向 Linux 的本地 AI 工作助手。** pSpore 在你自己的电脑上运行一个后台服务，由它保存会话、长期记忆、定时任务和子 Agent；你可以通过桌面 GUI、终端 TUI 或一行 CLI 命令使用它。所有数据都在 `~/.pspore`，没有托管后端，也不需要注册账号。
+**pSpore 是本地 AI 工作助手，支持 Linux，并提供 Windows 10 x64 试用版。** 你可以从桌面 GUI、终端 TUI 或一行 CLI 命令连接同一个后台服务。会话、长期记忆、定时任务和子 Agent 的数据都保存在你电脑的 `~/.pspore` 目录。
 
 项目基于 [Pi](https://github.com/earendil-works/pi)（锁定 `v0.84.1`），采用 [MIT 许可证](LICENSE)开源。
 
@@ -16,7 +16,7 @@
 
 ## 主要功能
 
-- **关掉窗口，任务照常进行**：会话、定时任务和子 Agent 都运行在用户级 systemd 服务里；桌面版和 TUI 只是可以随时重连的客户端。
+- **关掉窗口，任务照常进行**。会话、定时任务和子 Agent 都在当前用户的后台服务里运行。桌面版和 TUI 可以随时重连。
 - **读懂本机文件**：支持纯文本、Word、Excel、PowerPoint 和 PDF；文本按 UTF-8、UTF-16 或 GB18030 自动解码。
 - **过程看得见**：每次工具调用都显示名称、输入和输出；任务结束后，过程自动折叠成一行，最终回复保持在视线内。
 - **长文写作**：独立文稿面板，支持流式正文、多版本、与上一版对照，导出 TXT、Markdown、DOCX、PDF。
@@ -26,6 +26,7 @@
 ## 目录
 
 - [桌面版](#桌面版)
+- [Windows 10 x64 试用版](#windows-10-x64-试用版)
 - [终端版快速开始](#终端版快速开始)
 - [终端界面（TUI）](#终端界面tui)
 - [配置模型](#配置模型)
@@ -74,11 +75,11 @@
 
 解压便携 ZIP，双击 `pSpore.exe`。包内带有 Electron 和控制台 Node 运行时，在解压目录执行 `.\pspore.cmd tui` 可打开终端客户端，执行 `.\pspore.cmd service stop` 可停止共用的后台进程。使用普通账户，将 pSpore 数据目录放在本机 NTFS 私有目录。随包程序通过 Windows 自带的 .NET Framework 核验 NTFS 权限。显式 shell 命令支持 PowerShell 和 cmd 的管道模式。交互式 PTY 和可选 Aegis 原生索引器目前仅支持 Linux。
 
-Windows 后台进程按需启动，关闭窗口后仍继续运行，可显式停止，注销用户后结束。从源码运行 `npm ci` 和 `npm run package:windows` 生成便携包。需要验收时，在已登录的 Windows 桌面运行包内的 `windows-smoke.cmd`，终端会打印截图与报告目录。[详细设计与验收](docs/windows-10.md)
+Windows 后台进程按需启动，关闭窗口后继续运行，手动停止或注销用户后结束。如果希望登录 Windows 时自动启动，在解压目录运行 `.\pspore.cmd service enable`。运行 `.\pspore.cmd service uninstall` 可移除注册。从源码运行 `npm ci` 和 `npm run package:windows` 可生成便携包。在已登录的 Windows 桌面运行包内的 `windows-smoke.cmd`，终端会打印截图与报告目录。[详细设计与验收](docs/windows-10.md)
 
 ## 终端版快速开始
 
-需要：
+在 Linux 上使用 CLI 和 TUI 需要以下环境。
 
 - Linux（x86_64 或 ARM64）
 - **Node.js 24**（`>=24.0.0 <25`）

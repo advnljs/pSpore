@@ -68,8 +68,12 @@ export class PsporeTuiView implements Component, Focusable {
       options.requestRender();
     };
     this.#input.onEscape = () => {
-      if (this.#question) this.#finishQuestion(undefined);
-      else options.onBack();
+      if (this.#question) {
+        this.#finishQuestion(undefined);
+      } else {
+        if (options.state().panel) this.#scrollOffset = 0;
+        options.onBack();
+      }
       options.requestRender();
     };
   }

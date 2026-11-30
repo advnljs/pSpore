@@ -2,7 +2,7 @@
 
 [English](README.md) · [简体中文](https://github.com/advnljs/pSpore/blob/main/README.zh-CN.md)
 
-**A local-first AI agent for Linux.** pSpore runs a small background service on your own
+**A local-first AI agent for Linux, with a Windows 10 x64 preview.** pSpore runs a small background service on your own
 machine. The service keeps your sessions, memory, scheduled jobs and child agents, and you
 work with it from a desktop app, a terminal UI, or one-line CLI commands. Everything lives
 under `~/.pspore`: there is no hosted backend and no account.
@@ -18,7 +18,7 @@ If pSpore is useful to you, a [star on GitHub](https://github.com/advnljs/pSpore
 ## Highlights
 
 - **Keeps working after you close the window.** Sessions, scheduled jobs and child agents run in a
-  per-user systemd service. The desktop app and the TUI are clients that reconnect to it.
+  background service for your account. The desktop app and the TUI reconnect to the same service.
 - **Reads your files.** Plain text, Word, Excel, PowerPoint and PDF are turned into text the agent
   can quote and summarize. Text is decoded as UTF-8, UTF-16 or GB18030.
 - **Shows its work.** Each tool call shows its name, input and output. When a run finishes, its
@@ -33,6 +33,7 @@ If pSpore is useful to you, a [star on GitHub](https://github.com/advnljs/pSpore
 ## Contents
 
 - [Quick start](#quick-start)
+- [Windows 10 x64 preview](#windows-10-x64-preview)
 - [Terminal UI](#terminal-ui)
 - [Desktop app](#desktop-app)
 - [Configure a model](#configure-a-model)
@@ -47,11 +48,11 @@ If pSpore is useful to you, a [star on GitHub](https://github.com/advnljs/pSpore
 
 Extract the portable ZIP and open `pSpore.exe`. The package includes Electron and a console Node runtime. From its folder, `.\pspore.cmd tui` opens the terminal client and `.\pspore.cmd service stop` stops the shared background process. Use an ordinary Windows account with a private home on a local NTFS volume. The bundled storage helper verifies NTFS permissions using the .NET Framework included in Windows. Explicit pipe commands can use PowerShell or cmd. Interactive shell PTY and the optional Aegis indexer binary are Linux features in this preview.
 
-The Windows daemon starts when requested and stays available after closing a client, until stopped or the user signs out. To build the ZIP, run `npm ci` and `npm run package:windows`. To test the extracted package on an interactive Windows desktop, run `windows-smoke.cmd`; it prints the path to the screenshots and report. [Windows design and acceptance](docs/windows-10.md)
+The Windows daemon starts on demand and stays available after closing a client, until you stop it or sign out. To start it automatically when you sign in, run `.\pspore.cmd service enable` from the extracted folder. Remove the registration with `.\pspore.cmd service uninstall`. To build the ZIP, run `npm ci` and `npm run package:windows`. For screenshots and a test report, run `windows-smoke.cmd` in a signed-in Windows desktop. [Windows design and acceptance](docs/windows-10.md)
 
 ## Quick start
 
-You need:
+For the Linux CLI and TUI you need:
 
 - Linux, x86_64 or ARM64
 - Node.js 24 (`>=24.0.0 <25`)

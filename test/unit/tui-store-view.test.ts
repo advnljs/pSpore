@@ -279,6 +279,7 @@ test("routes terminal page keys to help, conversation and the focused overlay", 
   initial.snapshot.agents = {};
   initial.snapshot.approvals = {};
   t.mock.method(ProtocolClient.prototype, "connect", async () => initial);
+  const subscribe = t.mock.method(ProtocolClient.prototype, "subscribe");
 
   let terminalInput: ((data: string) => void) | undefined;
   let screen: TuiAltScreen | undefined;
@@ -343,12 +344,43 @@ test("routes terminal page keys to help, conversation and the focused overlay", 
       overlay.hide();
     }
 
-    sendKey("\x1b");
-    assert.match(frame(), /TUI history marker 79/);
-    sendKey(pageUp);
-    assert.doesNotMatch(frame(), /TUI history marker 79/);
     sendKey(pageDown);
-    assert.match(frame(), /TUI history marker 79/);
+    assert.ok(frame().includes("APPROVAL & NAVIGATION"));
+    const focused = activeScreen.getFocusedComponent();
+    assert.ok(focused instanceof PsporeTuiView);
+    const answer = focused.requestValue("Example question");
+    sendKey("\x1b");
+    assert.equal(await answer, undefined);
+    assert.ok(frame().includes("APPROVAL & NAVIGATION"));
+
+    sendKey("\x1b");
+    assert.ok(frame().includes("TUI history marker 79"), "closing the help tail returns to the latest conversation");
+    const receiveEvent = subscribe.mock.calls[0]?.arguments[0];
+    assert.ok(receiveEvent);
+    const ts = "2026-08-09T00:00:01.000Z";
+    const freshOutput = "New reply after leaving help";
+    receiveEvent({
+      v: 1,
+      kind: "event",
+      id: "reply-after-help",
+      streamId: "kernel",
+      seq: 1,
+      ts,
+      durable: true,
+      type: "transcript.item.finished",
+      payload: {
+        sessionId: "main",
+        upstreamSessionId: main.upstreamSessionId,
+        item: { id: "reply", role: "assistant", text: freshOutput, status: "complete", ts },
+      },
+    });
+    assert.ok(frame().includes(freshOutput), "new output stays visible after leaving help");
+    sendKey(pageUp);
+    assert.ok(!frame().includes(freshOutput));
+    sendKey("\x1b");
+    assert.ok(!frame().includes(freshOutput), "Escape during conversation scrollback preserves its position");
+    sendKey(pageDown);
+    assert.ok(frame().includes(freshOutput));
 
     keybindings.setUserBindings({ ...keybindings.getUserBindings(), "tui.select.confirm": "space" });
   } finally {

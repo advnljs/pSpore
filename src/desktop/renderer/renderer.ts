@@ -835,8 +835,13 @@ function renderIndexingDirectories(): void {
     remove.textContent = t("移除");
     remove.setAttribute("aria-label", t("移除索引目录 {directory}", { directory }));
     remove.addEventListener("click", () => {
+      const index = indexingDirectories.indexOf(directory);
+      if (index === -1) return;
       indexingDirectories = indexingDirectories.filter((candidate) => candidate !== directory);
       renderIndexingDirectories();
+      const removeButtons = elements.settingsIndexingList.querySelectorAll<HTMLButtonElement>("button");
+      const focusTarget = removeButtons[index] ?? removeButtons[index - 1] ?? elements.settingsIndexingAdd;
+      focusTarget.focus();
     });
     row.append(path, remove);
     return row;

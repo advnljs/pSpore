@@ -25,10 +25,14 @@ export class PsporeTuiView {
             options.requestRender();
         };
         this.#input.onEscape = () => {
-            if (this.#question)
+            if (this.#question) {
                 this.#finishQuestion(undefined);
-            else
+            }
+            else {
+                if (options.state().panel)
+                    this.#scrollOffset = 0;
                 options.onBack();
+            }
             options.requestRender();
         };
     }

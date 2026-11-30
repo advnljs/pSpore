@@ -1,5 +1,11 @@
 # Overall Progress
 
+## 2026-11-30 17:10 CST — 桌面和终端的键盘返回路径
+
+- 独立验收从 `b9740b0` 重建后，在 Linux 1920×1080 的生产桌面和 160×45 的真实 xterm 复现了两条键盘路径。帮助页翻到末尾后按 Esc 会把旧偏移带入会话，移除最后一个索引目录后焦点会落到设置对话框以外。两端的实例复用、双向设置同步、重连、托盘和索引提示的中英文显示通过。原始记录见本机 `.cache/win10-gui/build/qa-desktop/acceptance-b9740b09.md`。
+- 共享 TUI 退出面板时现在回到最新消息，取消输入提问时保持原位置。共享桌面输入处理在目录移除后，聚焦相邻的移除按钮，目录变空时可从“添加目录”继续操作或按 Esc 退出。两项修改均在原有客户端中，代码在 `src/ui/tui/view.ts`、`src/desktop/renderer/renderer.ts` 与 `test/unit/tui-store-view.test.ts`。
+- 本机构建和类型检查通过，终端、桌面索引与本地化定向测试 32/32。上一个固定提交的独立 Linux 全量为 361 项通过、10 项平台或可选组件跳过、0 失败。新修订的独立界面和真实 Windows 10 检查继续进行。两份 README 已列出 Windows 便携版的启动与登录注册方式。
+
 ## 2026-11-30 17:01 CST — 独立验收后的三项修正
 
 - 固定提交 `c1bdf28` 的 Linux 原生 `npm run check` 为 360 项通过、0 失败、10 项平台或可选组件跳过；从 Git 重建的 dist 完全一致。独立普通用户全新 npm prefix、实际 160×45 TUI 与 1920×1080 Electron 的证据分别在 `.cache/win10-gui/build/qa-contracts/c1bdf28/` 和 `.cache/win10-gui/build/qa-desktop/`。测试模型使用本地 HTTP SSE。公开 npm 尚未发版。
