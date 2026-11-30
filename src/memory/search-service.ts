@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
-import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isUtf8 } from "node:buffer";
+import { constants } from "node:fs";
+import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { basename, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 
 import { atomicWriteJson } from "../storage/atomic.js";
 import { rankBm25 } from "./bm25.js";
@@ -39,6 +42,14 @@ export interface SearchServiceOptions {
   maxFileBytes?: number;
   chunkTargetTokens?: number;
   chunkOverlapTokens?: number;
+}
+
+export interface ExactTextSearchOptions {
+  query: string;
+  path: string;
+  glob?: string;
+  maxResults: number;
+  maxOutputBytes: number;
 }
 
 interface IndexedChunk {
@@ -106,6 +117,11 @@ const TEXT_EXTENSIONS = new Set([
   ".sh",
   ".bash",
   ".zsh",
+  ".ps1",
+  ".psm1",
+  ".psd1",
+  ".cmd",
+  ".bat",
   ".yaml",
   ".yml",
   ".toml",
@@ -115,7 +131,9 @@ const TEXT_EXTENSIONS = new Set([
   ".html",
   ".xml",
 ]);
-const SENSITIVE_FILE = /(^\.env(?:\.|$)|credentials?|secrets?|id_(?:rsa|ed25519)|\.(?:pem|key|p12|pfx|crt|cer)$)/i;
+const DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024;
+const EXACT_SEARCH_MAX_READ_BYTES = 64 * 1024 * 1024;
+const SENSITIVE_FILE = /(^\.env(?:\.|$)|credentials?|secrets?|(?:api|openai|anthropic|deepseek|ds)[_.-]?keys?|id_(?:rsa|ed25519)|\.(?:pem|key|p12|pfx|crt|cer)$)/i;
 
 export class SearchService {
   readonly #options: SearchServiceOptions;
@@ -213,12 +231,9 @@ export class SearchService {
     const files: Record<string, IndexedFile> = {};
     let changed = Object.keys(previous.files).length !== candidates.length;
     for (const candidate of candidates) {
-      throwIfAborted(signal);
-      const metadata = await stat(candidate.path);
-      const maxFileBytes = this.#options.maxFileBytes ?? 2 * 1024 * 1024;
-      if (!metadata.isFile() || metadata.size > maxFileBytes) continue;
-      const content = await readFile(candidate.path);
-      if (content.includes(0)) continue;
+      const file = await readBoundedTextFile(candidate.path, this.#options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES, signal);
+      if (!file || !isSearchableText(file.content)) continue;
+      const { content, metadata } = file;
       const contentSha256 = createHash("sha256").update(content).digest("hex");
       const cached = previous.files[candidate.path];
       if (
@@ -248,8 +263,60 @@ export class SearchService {
     }
     const next: SearchCache = { version: 1, files };
     this.#cache = next;
-    if (changed || !(await cacheExists(this.#options.cachePath))) await atomicWriteJson(this.#options.cachePath, next, 0o600);
+    if (changed || Object.keys(files).length !== Object.keys(previous.files).length || !(await cacheExists(this.#options.cachePath))) {
+      await atomicWriteJson(this.#options.cachePath, next, 0o600);
+    }
   }
+}
+
+/** File/line exact matching for standalone tools on hosts without ripgrep. */
+export async function searchExactText(options: ExactTextSearchOptions, signal?: AbortSignal) {
+  throwIfAborted(signal);
+  const root = await realpath(options.path);
+  const metadata = await stat(root);
+  const found: string[] = [];
+  let capturedBytes = 0;
+  let searchedBytes = 0;
+  let truncated = false;
+  const candidates = hasSensitivePath(root) || hasSensitivePath(options.path)
+    ? []
+    : metadata.isDirectory()
+      ? walkSearchFiles(root, root, signal)
+      : metadata.isFile() && isTextCandidate(basename(root)) ? [root] : [];
+  scan: for await (const path of candidates) {
+    if (options.glob && !matchesGlob(path, options.glob)) continue;
+    const limit = Math.min(DEFAULT_MAX_FILE_BYTES, EXACT_SEARCH_MAX_READ_BYTES - searchedBytes);
+    if (limit === 0) {
+      truncated = true;
+      break;
+    }
+    const file = await readBoundedTextFile(path, limit, signal);
+    if (!file) continue;
+    searchedBytes += file.content.length;
+    if (!isSearchableText(file.content)) continue;
+    for (const [index, line] of file.content.toString("utf8").split(/\r?\n/).entries()) {
+      throwIfAborted(signal);
+      if (!line.includes(options.query)) continue;
+      if (found.length >= options.maxResults || capturedBytes >= options.maxOutputBytes) {
+        truncated = true;
+        break scan;
+      }
+      const match = Buffer.from(`${path}:${index + 1}:${line}\n`);
+      const accepted = match.subarray(0, options.maxOutputBytes - capturedBytes);
+      found.push(new StringDecoder("utf8").write(accepted));
+      capturedBytes += accepted.length;
+      if (accepted.length !== match.length) {
+        truncated = true;
+        break scan;
+      }
+    }
+  }
+  return {
+    output: `${found.join("").trimEnd()}${truncated ? "\n[pSpore: search output truncated]" : ""}`.trimStart(),
+    matchCount: found.length,
+    capturedBytes,
+    truncated,
+  };
 }
 
 async function discoverCandidates(options: SearchServiceOptions, signal: AbortSignal | undefined): Promise<Candidate[]> {
@@ -264,39 +331,93 @@ async function discoverCandidates(options: SearchServiceOptions, signal: AbortSi
     if (project !== workspace && project !== sessions) roots.push({ root: project, defaultScope: "project" });
   }
   const found = new Map<string, Candidate>();
-  for (const source of roots) await walk(source.root, source.root, source.defaultScope, found, signal);
+  for (const { root, defaultScope } of roots) {
+    for await (const canonical of walkSearchFiles(root, root, signal)) {
+      const relativePath = relative(root, canonical).split(sep).join("/");
+      const memoryPath = process.platform === "win32" ? relativePath.toLowerCase() : relativePath;
+      const scope =
+        defaultScope === "workspace" && (memoryPath === (process.platform === "win32" ? "memory.md" : "MEMORY.md") || memoryPath.startsWith("memory/"))
+          ? "memory"
+          : defaultScope;
+      const existing = found.get(canonical);
+      if (!existing || scopePriority(scope) < scopePriority(existing.scope)) found.set(canonical, { path: canonical, scope });
+    }
+  }
   return [...found.values()].sort((left, right) => left.path.localeCompare(right.path));
 }
 
-async function walk(
+async function* walkSearchFiles(
   root: string,
   directory: string,
-  defaultScope: SearchScope,
-  found: Map<string, Candidate>,
   signal: AbortSignal | undefined,
-): Promise<void> {
+): AsyncGenerator<string> {
   throwIfAborted(signal);
-  const entries = await readdir(directory, { withFileTypes: true });
+  const entries = await readdir(directory, { withFileTypes: true }).catch((error: unknown) => {
+    if (directory !== root && fileUnavailable(error)) return [];
+    throw error;
+  });
   entries.sort((left, right) => left.name.localeCompare(right.name));
   for (const entry of entries) {
     throwIfAborted(signal);
-    if (entry.isSymbolicLink()) continue;
-    const path = join(directory, entry.name);
+    if (entry.isSymbolicLink() || SENSITIVE_FILE.test(entry.name)) continue;
     if (entry.isDirectory()) {
-      if (!SKIP_DIRECTORIES.has(entry.name)) await walk(root, path, defaultScope, found, signal);
+      if (SKIP_DIRECTORIES.has(entry.name.toLowerCase())) continue;
+    } else if (!entry.isFile() || !isTextCandidate(entry.name)) {
       continue;
     }
-    if (!entry.isFile() || !isTextCandidate(entry.name)) continue;
-    const canonical = await realpath(path);
-    if (!isWithin(root, canonical)) continue;
-    const relativePath = relative(root, canonical).split(sep).join("/");
-    const scope =
-      defaultScope === "workspace" && (relativePath === "MEMORY.md" || relativePath.startsWith("memory/"))
-        ? "memory"
-        : defaultScope;
-    const existing = found.get(canonical);
-    if (!existing || scopePriority(scope) < scopePriority(existing.scope)) found.set(canonical, { path: canonical, scope });
+    const path = join(directory, entry.name);
+    const canonical = await canonicalSearchPath(path);
+    if (!canonical || !isWithin(root, canonical) || relative(path, canonical) !== "") continue;
+    if (entry.isDirectory()) yield* walkSearchFiles(root, canonical, signal);
+    else yield canonical;
   }
+}
+
+async function readBoundedTextFile(path: string, limit: number, signal: AbortSignal | undefined) {
+  throwIfAborted(signal);
+  const canonical = await canonicalSearchPath(path);
+  if (!canonical || relative(path, canonical) !== "") return undefined;
+  const flags = process.platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW;
+  const handle = await open(path, flags).catch((error: unknown) => {
+    if (fileUnavailable(error)) return undefined;
+    throw error;
+  });
+  if (!handle) return undefined;
+  try {
+    const metadata = await handle.stat();
+    if (!metadata.isFile() || metadata.size > limit) return undefined;
+    const buffer = Buffer.allocUnsafe(metadata.size + 1);
+    let offset = 0;
+    while (offset < buffer.length) {
+      throwIfAborted(signal);
+      const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    return { content: buffer.subarray(0, Math.min(offset, metadata.size)), metadata };
+  } finally {
+    await handle.close();
+  }
+}
+
+function isSearchableText(content: Buffer): boolean {
+  return !content.includes(0) && isUtf8(content);
+}
+
+function canonicalSearchPath(path: string): Promise<string | undefined> {
+  return realpath(path).catch((error: unknown) => {
+    if (fileUnavailable(error)) return undefined;
+    throw error;
+  });
+}
+
+function fileUnavailable(error: unknown): boolean {
+  return error instanceof Error && "code" in error &&
+    (error.code === "ENOENT" || error.code === "EACCES" || error.code === "EPERM" || error.code === "ELOOP");
+}
+
+function hasSensitivePath(path: string): boolean {
+  return path.split(sep).some((part) => SENSITIVE_FILE.test(part) || [".ssh", ".gnupg"].includes(part.toLowerCase()));
 }
 
 function chunkDocument(
@@ -476,20 +597,10 @@ function validateQuery(query: SearchQuery): void {
 }
 
 function matchesGlob(path: string, glob: string): boolean {
-  const normalizedPath = path.split(sep).join("/");
-  const escaped = glob
-    .split("")
-    .map((character, index, all) => {
-      if (character === "*" && all[index + 1] === "*") return "__DOUBLE_STAR__";
-      if (character === "*" && all[index - 1] === "*") return "";
-      if (character === "*") return "[^/]*";
-      if (character === "?") return "[^/]";
-      return character.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-    })
-    .join("")
-    .replaceAll("__DOUBLE_STAR__", ".*");
-  const expression = new RegExp(`(?:^|/)${escaped}$`);
-  return expression.test(normalizedPath);
+  const normalize = (value: string) => process.platform === "win32" ? value.replaceAll("\\", "/").toLowerCase() : value;
+  const target = normalize(path);
+  const normalizedGlob = normalize(glob);
+  return posix.matchesGlob(target, isAbsolute(glob) ? normalizedGlob : `**/${normalizedGlob}`);
 }
 
 function limitTextByTokens(text: string, maxTokens: number): string {

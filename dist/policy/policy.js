@@ -1,5 +1,5 @@
 import { realpath, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 const MUTATING_CAPABILITIES = new Set([
     "fs.write",
     "fs.delete",
@@ -21,19 +21,23 @@ export class PolicyEngine {
     #rules;
     #workspaceRoot;
     #cwd;
+    #platform;
     constructor(options, workspaceRoot, cwd) {
         this.#mode = options.mode;
         this.#rules = options.rules;
         this.#workspaceRoot = workspaceRoot;
         this.#cwd = cwd;
+        this.#platform = options.platform ?? process.platform;
     }
     static async create(options) {
         return new PolicyEngine(options, await realpath(options.workspaceRoot), await realpath(options.cwd));
     }
     async evaluate(request) {
         const classified = await this.#classify(request);
-        const matchingRules = this.#rules.filter((rule) => (rule.capability === "*" || rule.capability === classified.capability) &&
-            (rule.target === undefined || targetMatches(rule.target, classified.canonicalTarget)));
+        const matchingRules = this.#rules.filter((rule) => (rule.capability === "*" || rule.capability === classified.capability ||
+            (this.#platform === "win32" && request.toolName === "shell" &&
+                rule.effect === "deny" && rule.capability === "process.exec")) &&
+            (rule.target === undefined || targetMatches(rule.target, classified.canonicalTarget, this.#platform)));
         const explicit = matchingRules.some((rule) => rule.effect === "deny")
             ? "deny"
             : matchingRules.some((rule) => rule.effect === "ask")
@@ -105,7 +109,7 @@ export class PolicyEngine {
             case "shell": {
                 const command = stringInput(input, "command") ?? "";
                 const cwd = await canonicalizePotentialPath(stringInput(input, "cwd") ?? this.#cwd, this.#cwd);
-                const shellRisks = classifyShellRisk(command);
+                const shellRisks = classifyShellRisk(command, this.#platform);
                 return {
                     capability: shellRisks.some((reason) => reason.startsWith("privilege")) ? "privilege.escalate" : "process.exec",
                     canonicalTarget: cwd,
@@ -187,9 +191,17 @@ export class PolicyEngine {
         return risks;
     }
 }
-export function classifyShellRisk(command) {
+export function classifyShellRisk(command, platform = process.platform) {
     const risks = [];
     const normalized = command.replace(/\s+/g, " ").trim().toLowerCase();
+    if (platform === "win32") {
+        // PowerShell and cmd have separate grammars, aliasing and expansion. Their
+        // commands are opaque to the POSIX classifier and need approval by default.
+        risks.push("Windows shell command requires review");
+        if (/\brunas(?:\.exe)?(?:\s|$|["'])|\bstart-process\b.*\s-verb\s+["']?runas\b/.test(normalized)) {
+            risks.push("privilege escalation command");
+        }
+    }
     // /dev/null is a conventional output sink, not a device mutation. Remove only
     // exact redirections to it before evaluating writes to every other /dev target.
     const deviceRiskInput = normalized.replace(/(^|[\s;&|])\d*>{1,2}\s*\/dev\/null\b/g, "$1");
@@ -230,11 +242,17 @@ function isWithin(root, target) {
     const path = relative(root, target);
     return path === "" || (!path.startsWith(`..${sep}`) && path !== ".." && !isAbsolute(path));
 }
-function targetMatches(pattern, target) {
+function targetMatches(pattern, target, platform) {
     if (!target)
         return false;
+    let separator = sep;
+    if (platform === "win32" && win32.isAbsolute(pattern) && win32.isAbsolute(target)) {
+        pattern = pattern.replaceAll("\\", "/").toLowerCase();
+        target = target.replaceAll("\\", "/").toLowerCase();
+        separator = "/";
+    }
     if (pattern.endsWith("/**"))
-        return target === pattern.slice(0, -3) || target.startsWith(`${pattern.slice(0, -3)}${sep}`);
+        return target === pattern.slice(0, -3) || target.startsWith(`${pattern.slice(0, -3)}${separator}`);
     if (!pattern.includes("*"))
         return target === pattern;
     const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*");

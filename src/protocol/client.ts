@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { createConnection, type Socket } from "node:net";
 
+import { connectWindowsLocalTransport } from "../platform/windows-local-transport.js";
 import {
   DEFAULT_MAX_FRAME_BYTES,
   encodeFrame,
@@ -25,6 +27,7 @@ export interface ProtocolClientOptions {
   cursors?: Record<string, number>;
   maxFrameBytes?: number;
   maxServerMessageBytes?: number;
+  connectTimeoutMs?: number;
   idFactory?: () => string;
 }
 
@@ -40,6 +43,7 @@ export class ProtocolClient {
   readonly #listeners = new Set<(event: EventEnvelope) => void>();
   readonly #connectionListeners = new Set<(connected: boolean, error?: Error) => void>();
   readonly #pendingCommands = new Map<string, PendingCommand>();
+  #opening: AbortController | undefined;
   #socket: Socket | undefined;
   #pending = Buffer.alloc(0);
   /** Offset into `#pending` already scanned for a frame delimiter. */
@@ -67,20 +71,64 @@ export class ProtocolClient {
   }
 
   async connect(): Promise<ServerHelloFrame> {
-    if (this.#socket) throw new Error("Protocol client is already connected");
-    const socket = createConnection(this.#options.socketPath);
+    if (this.#opening || this.#socket) throw new Error("Protocol client is already connected");
+    const opening = new AbortController();
+    this.#opening = opening;
+    const timeout = this.#options.connectTimeoutMs ?? (process.platform === "win32" ? 5_000 : undefined);
+    const timer = timeout === undefined ? undefined : setTimeout(
+      () => opening.abort(Object.assign(new Error("Protocol connection timed out"), { code: "ETIMEDOUT" })),
+      timeout,
+    ).unref();
+    try {
+      return await this.#connect(opening.signal);
+    } finally {
+      clearTimeout(timer);
+      if (this.#opening === opening) this.#opening = undefined;
+    }
+  }
+
+  async #connect(signal: AbortSignal): Promise<ServerHelloFrame> {
+    const windows = process.platform === "win32";
+    const socket = windows
+      ? await connectWindowsLocalTransport(this.#options.socketPath, signal)
+      : createConnection(this.#options.socketPath);
+    if (signal.aborted) {
+      socket.destroy();
+      signal.throwIfAborted();
+    }
     this.#socket = socket;
     this.#pending = Buffer.alloc(0);
     this.#scanned = 0;
     this.#decoder.reset();
     socket.setNoDelay(true);
-    socket.on("data", (chunk: Buffer) => this.#receive(chunk));
-    socket.on("error", (error) => this.#disconnect(error));
-    socket.on("close", () => this.#disconnect(new Error("Protocol connection closed")));
-    await new Promise<void>((resolve, reject) => {
-      socket.once("connect", resolve);
-      socket.once("error", reject);
+    socket.on("data", (chunk: Buffer) => {
+      if (this.#socket === socket) this.#receive(chunk);
     });
+    socket.on("error", (error) => this.#disconnect(socket, error));
+    socket.on("close", () => this.#disconnect(socket, new Error("Protocol connection closed")));
+    const abort = () => socket.destroy();
+    signal.addEventListener("abort", abort, { once: true });
+    // events.once does not reject when close precedes connect with no error.
+    const closed = new AbortController();
+    const abortOnClose = () => closed.abort(new Error("Protocol connection closed"));
+    socket.once("close", abortOnClose);
+    try {
+      await once(socket, windows ? "secureConnect" : "connect", {
+        signal: AbortSignal.any([signal, closed.signal]),
+      });
+      signal.throwIfAborted();
+      return await this.#sendHello(socket);
+    } catch (error) {
+      socket.destroy();
+      signal.throwIfAborted();
+      throw error;
+    } finally {
+      signal.removeEventListener("abort", abort);
+      socket.off("close", abortOnClose);
+    }
+  }
+
+  #sendHello(socket: Socket): Promise<ServerHelloFrame> {
     const hello = new Promise<ServerHelloFrame>((resolve, reject) => {
       this.#helloWaiter = {
         resolve: (response) => reject(new Error(response.error?.message ?? "Handshake failed")),
@@ -147,11 +195,21 @@ export class ProtocolClient {
   }
 
   async close(): Promise<void> {
+    this.#opening?.abort(new Error("Protocol connection closed"));
+    this.#opening = undefined;
     const socket = this.#socket;
     if (!socket) return;
-    this.#socket = undefined;
-    if (socket.destroyed) return;
-    await new Promise<void>((resolve) => socket.end(resolve));
+    if (!socket.destroyed) {
+      await new Promise<void>((resolve) => {
+        const finished = () => {
+          socket.off("close", finished);
+          resolve();
+        };
+        socket.once("close", finished);
+        socket.end(finished);
+      });
+    }
+    this.#disconnect(socket, new Error("Protocol connection closed"));
   }
 
   #receive(chunk: Buffer): void {
@@ -225,8 +283,8 @@ export class ProtocolClient {
     }
   }
 
-  #disconnect(error: Error): void {
-    const wasConnected = this.#socket !== undefined || this.#hello !== undefined;
+  #disconnect(socket: Socket, error: Error): void {
+    if (this.#socket !== socket) return;
     this.#socket = undefined;
     this.#hello = undefined;
     this.#pending = Buffer.alloc(0);
@@ -237,9 +295,7 @@ export class ProtocolClient {
     this.#helloWaiter = undefined;
     for (const pending of this.#pendingCommands.values()) pending.reject(error);
     this.#pendingCommands.clear();
-    if (wasConnected) {
-      for (const listener of this.#connectionListeners) listener(false, error);
-    }
+    for (const listener of this.#connectionListeners) listener(false, error);
   }
 }
 

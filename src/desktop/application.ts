@@ -7,9 +7,8 @@ import { app, BrowserWindow, dialog, ipcMain, screen, type IpcMainInvokeEvent, t
 import { ArticleStore } from "../articles/store.js";
 import { resolvePsporeHome } from "../config/config.js";
 import type { DaemonSupervisor, DaemonOwnership } from "../daemon/supervisor.js";
-import { stopLegacyDaemon } from "../service/legacy-daemon.js";
 import { serviceLaunchSpec } from "../service/service-launch.js";
-import { SystemServiceManager } from "../service/system-service.js";
+import { createUserService, type UserService } from "../service/user-service.js";
 import { IndexingSettingsService } from "../settings/indexing-settings-service.js";
 import { LlmSettingsService } from "../settings/llm-settings-service.js";
 import { BYPASS_PERMISSION_MODE } from "../settings/llm-settings.js";
@@ -289,7 +288,7 @@ let window: BrowserWindow | undefined;
 let bridge: DaemonBridge | undefined;
 let notifications: DesktopNotifications | undefined;
 let daemonSupervisor: DaemonSupervisor | undefined;
-let systemService: SystemServiceManager | undefined;
+let systemService: UserService | undefined;
 let settingsService: LlmSettingsService | undefined;
 let unsubscribeBridge: (() => void) | undefined;
 let rendererUrl = "";
@@ -313,7 +312,7 @@ export async function startDesktop(options: DesktopArguments, startupWindow: Des
 
   await startup.setMessage(mt("正在唤醒本地助手"));
   if (shuttingDown) return;
-  if (arguments_.smokeDirectory) {
+  if (arguments_.smokeDirectory && process.platform !== "win32") {
     // The visual harness owns an isolated temporary daemon and must never
     // register persistent services in the developer's real user manager.
     // The production shell never loads the daemon/model SDK into its process.
@@ -322,12 +321,13 @@ export async function startDesktop(options: DesktopArguments, startupWindow: Des
     daemonSupervisor = new DaemonSupervisor({ home });
     await daemonSupervisor.start();
   } else {
-    systemService = new SystemServiceManager({ home, beforeStart: async () => stopLegacyDaemon(home) });
     const launch = await serviceLaunchSpec(home, paths.workspace, {
       execPath: process.execPath,
       moduleUrl: import.meta.url,
       electron: true,
+      ...(app.isPackaged ? { resourcesPath: process.resourcesPath } : {}),
     });
+    systemService = createUserService(home, launch);
     const ensured = await systemService.ensureRunning(launch);
     if (ensured.lingerWarning) process.stderr.write(`pSpore service warning: ${ensured.lingerWarning}\n`);
     if (ensured.recoveredFromFailure) {
@@ -372,6 +372,12 @@ export async function startDesktop(options: DesktopArguments, startupWindow: Des
     window.setContentSize(1_920, 1_080);
     window.show();
     startup.close();
+    if (process.platform === "win32") {
+      const { runWindowsSmoke } = await import("./windows-smoke.js");
+      await runWindowsSmoke(window, bridge, arguments_.smokeDirectory);
+      requestShutdown(exitCode);
+      return;
+    }
     await runSmoke(window, bridge, arguments_.smokeDirectory, arguments_.smokeFixture);
     // Explicit development preview; still uses an isolated smoke home, never systemd.
     if (process.env["PSPORE_SMOKE_KEEP_OPEN"] === "1") return;

@@ -26,6 +26,7 @@ export interface CustomHeaderUpdate {
 export declare const RESERVED_HEADER_NAMES: readonly string[];
 export declare const MAX_CUSTOM_HEADERS = 16;
 export declare const MAX_HEADER_VALUE_CHARS = 4096;
+export declare function isCustomHeaderName(value: unknown): value is string;
 export interface LlmSettings {
     version: 1;
     provider: ProviderOption;

@@ -12,13 +12,13 @@ import { PsporeDaemon } from "../daemon/daemon.js";
 import type { SessionView } from "../domain/runtime.js";
 import { parseConfig, type PsporeConfig } from "../config/config.js";
 import type { KernelState } from "../kernel/state.js";
+import { assertWindowsPrivateFile } from "../platform/windows-private-storage.js";
 import { ProtocolClient } from "../protocol/client.js";
 import { readResourceTrustSummary } from "../plugins/extension-manager.js";
 import { resolvePsporeHome } from "../config/config.js";
 import { ShellService } from "../shell/shell-service.js";
-import { stopLegacyDaemon } from "../service/legacy-daemon.js";
-import { serviceLaunchSpec } from "../service/service-launch.js";
-import { SystemServiceManager } from "../service/system-service.js";
+import { portableWindowsDesktop, serviceLaunchSpec } from "../service/service-launch.js";
+import { createUserService, type UserService } from "../service/user-service.js";
 import { LlmSettingsService } from "../settings/llm-settings-service.js";
 import { type PermissionMode } from "../config/config.js";
 import {
@@ -235,8 +235,12 @@ async function doctor(home: string): Promise<number> {
     checks.push({ name: "Config", ok: false, detail: toError(error).message });
   }
   try {
-    const result = await execFileAsync("rg", ["--version"], { encoding: "utf8" });
-    checks.push({ name: "ripgrep", ok: true, detail: result.stdout.split("\n")[0] ?? "available" });
+    if (process.platform === "win32") {
+      checks.push({ name: "Search", ok: true, detail: "Built-in Node search" });
+    } else {
+      const result = await execFileAsync("rg", ["--version"], { encoding: "utf8" });
+      checks.push({ name: "ripgrep", ok: true, detail: result.stdout.split("\n")[0] ?? "available" });
+    }
   } catch (error) {
     checks.push({ name: "ripgrep", ok: false, detail: toError(error).message });
   }
@@ -323,16 +327,15 @@ async function runServiceCommand(home: string, args: readonly string[]): Promise
 }
 
 async function cliSystemService(home: string, workspace: string): Promise<{
-  manager: SystemServiceManager;
+  manager: UserService;
   spec: Awaited<ReturnType<typeof serviceLaunchSpec>>;
 }> {
-  const manager = new SystemServiceManager({ home, beforeStart: async () => stopLegacyDaemon(home) });
   const spec = await serviceLaunchSpec(home, workspace, {
     execPath: process.execPath,
     ...(process.argv[1] === undefined ? {} : { argvEntry: process.argv[1] }),
     moduleUrl: import.meta.url,
   });
-  return { manager, spec };
+  return { manager: createUserService(home, spec), spec };
 }
 
 function serviceStatusText(status: {
@@ -360,16 +363,18 @@ async function runDesktop(home: string): Promise<number> {
   } catch {
     throw new CliError(`Electron entry is not built at ${entry}; run \`npm run build\` first`);
   }
-  const require = createRequire(import.meta.url);
-  let electron: unknown;
-  try {
-    electron = require("electron");
-  } catch {
-    throw new CliError("Electron is not included in the npm CLI package; use the pSpore desktop zip from GitHub Releases");
+  const packaged = portableWindowsDesktop(import.meta.url, process.execPath);
+  let electron: unknown = packaged;
+  if (!packaged) {
+    try {
+      electron = createRequire(import.meta.url)("electron");
+    } catch {
+      throw new CliError("Electron is not included in the npm CLI package; use the pSpore desktop zip");
+    }
   }
   if (typeof electron !== "string") throw new CliError("The local Electron executable could not be resolved");
   return new Promise<number>((resolve, reject) => {
-    const child = spawn(electron, [entry, "--home", home], { stdio: "inherit", env: process.env });
+    const child = spawn(electron, [...(packaged ? [] : [entry]), "--home", home], { stdio: "inherit", env: process.env });
     child.once("error", reject);
     child.once("exit", (code, signal) => {
       if (signal) reject(new CliError(`Electron exited after signal ${signal}`));
@@ -1153,11 +1158,14 @@ async function connectFromEndpoint(home: string, purpose: string): Promise<Proto
 }
 
 async function endpointFor(home: string): Promise<{ socket: string; state: string }> {
-  const path = psporePaths(home).endpoint;
+  const paths = psporePaths(home);
+  const path = paths.endpoint;
   let value: unknown;
   try {
+    await assertWindowsPrivateFile(path);
     value = JSON.parse(await readFile(path, "utf8"));
   } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
     throw new CliError(
       `No service endpoint at ${path}; start it with \`${resolveInvokedName(process.argv[1])} service start\``,
     );
@@ -1165,7 +1173,7 @@ async function endpointFor(home: string): Promise<{ socket: string; state: strin
   if (!isRecord(value) || value["version"] !== 1 || typeof value["socket"] !== "string" || typeof value["state"] !== "string") {
     throw new CliError(`Invalid daemon endpoint file: ${path}`);
   }
-  return { socket: value["socket"], state: value["state"] };
+  return { socket: process.platform === "win32" ? paths.socket : value["socket"], state: value["state"] };
 }
 
 function parseGlobalOptions(argv: readonly string[]): { home?: string; args: string[] } {
@@ -1192,7 +1200,10 @@ function requireNoArgs(args: readonly string[], command: string): void {
 }
 
 function helpText(): string {
-  return `pSpore ${PSPORE_VERSION} — Linux local agent core\n\nUsage: ${resolveInvokedName(process.argv[1])} [--home PATH] <command>\n\nCommands:\n  setup            Guided model setup (provider, model, thinking, API key, cookie)\n  init             Initialize private config/workspace/state directories\n  service install  Install, enable, and start the systemd user service\n  service status   Show system service, autostart, and linger state\n  service logs     Show recent system service logs\n  service restart  Restart the full background service\n  service stop     Stop it; service uninstall also removes the unit\n  daemon           Run the service process in the foreground (diagnostics/systemd)\n  tui              Open the reconnecting terminal shell; service stays running after exit\n  desktop          Open the secure Electron 43 shell\n  config wizard    Same guided setup as the setup command\n  config show      Show model settings without exposing the API key or cookie\n  config set ...   Configure DeepSeek, OpenAI, or a custom OpenAI endpoint\n  config permissions MODE\n                   Set the approval policy: ask_risky | ask_all | allow_all (bypass) | deny\n  config compact on|off [RESERVE] [KEEP] [TRIGGER]\n                   Configure automatic context compaction thresholds\n  config indexing ...\n                   show | on | off | add DIR | remove DIR | interval MINUTES | ext a,b,c\n  config key       Read an API key from hidden TTY input or stdin\n  config clear-key Remove the current provider's managed API key\n  config cookie    Read an LLM proxy Cookie header from hidden TTY input or stdin\n  config clear-cookie Remove the current provider's managed Cookie header\n  config header NAME\n                   Add or replace one custom request header; the value is read securely\n  config clear-header NAME\n                   Remove one custom request header and its stored value\n  sessions         List persistent root sessions\n  session new [TITLE]\n                   Create a persistent root session\n  session delete ID\n                   Delete a root session and its stored transcript\n  prompt [--session ID] TEXT\n                   Send normally; if busy, continue queuing and wait\n  jobs             List loaded cron jobs\n  runs             List durable automation runs\n  notifications    List durable local notifications\n  agents           List child agents and their current status\n  agent spawn TEXT Spawn a bounded shared-read child agent\n  agent send ID TEXT\n                   Send a queued message to a child agent\n  agent join ID... Wait for one or more child agents\n  agent cancel ID  Cancel a child agent and its descendants\n  mcp list         List configured MCP health without connecting\n  mcp tools        List schemas activated in this service process\n  mcp discover ID  Lazily connect and activate one trusted server\n  mcp ping ID      Check one trusted MCP server connection\n  resources        List trusted skills and host plugins\n  skills           List installed, bundled, and workspace skills, and why any is not loaded\n  plugins          List trusted host plugins and activation state\n  resource inspect PATH\n                   Inspect one directory under workspace/staging without executing it\n  resource install PATH SHA256\n                   Trust and install only the exact inspected content digest\n  resource disable KIND NAME SHA256\n                   Revoke trust without deleting installed content\n  schedule put FILE\n                   Atomically create/update a cron job from JSON\n  run JOB_ID       Trigger one job now and wait for completion\n  cancel RUN_ID    Cancel a queued or active run\n  status           Show service and session status\n  doctor           Check Node, config, model, shell, ripgrep, resource trust, MCP, and service\n  version          Print pinned runtime versions\n  help             Show this help\n`;
+  const windows = process.platform === "win32";
+  const platform = windows ? "Windows" : "Linux";
+  const install = windows ? "Start the per-user daemon on demand" : "Install, enable, and start the systemd user service";
+  return `pSpore ${PSPORE_VERSION} — ${platform} local agent core\n\nUsage: ${resolveInvokedName(process.argv[1])} [--home PATH] <command>\n\nCommands:\n  setup            Guided model setup (provider, model, thinking, API key, cookie)\n  init             Initialize private config/workspace/state directories\n  service install  ${install}\n  service status   Show service status and startup behavior\n  service logs     Show recent system service logs\n  service restart  Restart the full background service\n  service stop     Stop it; service uninstall also removes the unit\n  daemon           Run the service process in the foreground (diagnostics/systemd)\n  tui              Open the reconnecting terminal shell; service stays running after exit\n  desktop          Open the secure Electron 43 shell\n  config wizard    Same guided setup as the setup command\n  config show      Show model settings without exposing the API key or cookie\n  config set ...   Configure DeepSeek, OpenAI, or a custom OpenAI endpoint\n  config permissions MODE\n                   Set the approval policy: ask_risky | ask_all | allow_all (bypass) | deny\n  config compact on|off [RESERVE] [KEEP] [TRIGGER]\n                   Configure automatic context compaction thresholds\n  config indexing ...\n                   show | on | off | add DIR | remove DIR | interval MINUTES | ext a,b,c\n  config key       Read an API key from hidden TTY input or stdin\n  config clear-key Remove the current provider's managed API key\n  config cookie    Read an LLM proxy Cookie header from hidden TTY input or stdin\n  config clear-cookie Remove the current provider's managed Cookie header\n  config header NAME\n                   Add or replace one custom request header; the value is read securely\n  config clear-header NAME\n                   Remove one custom request header and its stored value\n  sessions         List persistent root sessions\n  session new [TITLE]\n                   Create a persistent root session\n  session delete ID\n                   Delete a root session and its stored transcript\n  prompt [--session ID] TEXT\n                   Send normally; if busy, continue queuing and wait\n  jobs             List loaded cron jobs\n  runs             List durable automation runs\n  notifications    List durable local notifications\n  agents           List child agents and their current status\n  agent spawn TEXT Spawn a bounded shared-read child agent\n  agent send ID TEXT\n                   Send a queued message to a child agent\n  agent join ID... Wait for one or more child agents\n  agent cancel ID  Cancel a child agent and its descendants\n  mcp list         List configured MCP health without connecting\n  mcp tools        List schemas activated in this service process\n  mcp discover ID  Lazily connect and activate one trusted server\n  mcp ping ID      Check one trusted MCP server connection\n  resources        List trusted skills and host plugins\n  skills           List installed, bundled, and workspace skills, and why any is not loaded\n  plugins          List trusted host plugins and activation state\n  resource inspect PATH\n                   Inspect one directory under workspace/staging without executing it\n  resource install PATH SHA256\n                   Trust and install only the exact inspected content digest\n  resource disable KIND NAME SHA256\n                   Revoke trust without deleting installed content\n  schedule put FILE\n                   Atomically create/update a cron job from JSON\n  run JOB_ID       Trigger one job now and wait for completion\n  cancel RUN_ID    Cancel a queued or active run\n  status           Show service and session status\n  doctor           Check Node, config, model, shell, search, resource trust, MCP, and service\n  version          Print pinned runtime versions\n  help             Show this help\n`;
 }
 
 class CliError extends Error {

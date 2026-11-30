@@ -19,6 +19,12 @@ test("composer accepts only bounded absolute dropped paths", () => {
   assert.equal(composerFileReference("relative/file.txt", "file"), undefined);
   assert.equal(composerFileReference("/tmp/line\nbreak", "file"), undefined);
   assert.equal(composerFileReference(`/tmp/${"x".repeat(4_096)}`, "file"), undefined);
+  const windowsFile = String.raw`D:\资料\quoted space.txt`;
+  assert.deepEqual(composerFileReference(windowsFile, "file"), { path: windowsFile, kind: "file" });
+  assert.equal(composerFileReferenceName(windowsFile), "quoted space.txt");
+  assert.equal(composerFileReferenceName("D:\\资料\\"), "资料");
+  assert.equal(composerFileReference("D:relative.txt", "file"), undefined);
+  assert.equal(composerFileReference(String.raw`\\server\share\a.txt`, "file"), undefined);
 });
 
 test("composer deduplicates dropped file and directory references and caps their count", () => {

@@ -22,6 +22,23 @@ async function rootFixture() {
 }
 
 describe("policy", () => {
+  test("asks before running Windows shell syntax and preserves explicit process denials", async () => {
+    const { root } = await rootFixture();
+    const options = { workspaceRoot: root, cwd: root, platform: "win32" } as const;
+    const risky = await PolicyEngine.create({ ...options, mode: "ask_risky", rules: [] });
+    const request = { sessionId: "s", toolCallId: "windows-shell", toolName: "shell" };
+    const result = await risky.evaluate({ ...request, input: { command: "Get-ChildItem", cwd: root } });
+    assert.equal(result.decision, "ask");
+    assert.deepEqual(result.riskReasons, ["Windows shell command requires review"]);
+
+    const permissive = await PolicyEngine.create({
+      ...options, mode: "allow_all", rules: [{ effect: "deny", capability: "process.exec" }],
+    });
+    const escalation = await permissive.evaluate({ ...request, input: { command: "Start-Process cmd.exe -Verb RunAs", cwd: root } });
+    assert.equal(escalation.capability, "privilege.escalate");
+    assert.equal(escalation.decision, "deny");
+  });
+
   test("asks before the model edits a workspace skill, but not for reading one or running a command beside it", async () => {
     const { root } = await rootFixture();
     const skill = join(root, "skills", "ccb-mail");

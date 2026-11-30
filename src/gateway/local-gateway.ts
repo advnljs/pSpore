@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { chmod, lstat, unlink } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 
 import type { KernelState, PublicKernelEvent } from "../kernel/state.js";
+import { listenWindowsLocalTransport } from "../platform/windows-local-transport.js";
 import { CommandError } from "../protocol/errors.js";
 import { boundPublishedValue, measurePublishedValue } from "../protocol/limits.js";
 import {
@@ -112,7 +114,8 @@ export class LocalGateway {
   readonly #commandCache = new Map<string, ResponseEnvelope>();
   /** A retry can arrive while a detached command is still running. */
   readonly #inflight = new Map<string, Promise<ResponseEnvelope>>();
-  #server: Server | undefined;
+  #closeServer: (() => Promise<void>) | undefined;
+  #starting = false;
   #seq = 0;
 
   constructor(options: LocalGatewayOptions) {
@@ -137,29 +140,13 @@ export class LocalGateway {
   }
 
   async start(): Promise<void> {
-    if (this.#server) throw new Error("Local gateway is already started");
-    await removeOwnedSocket(this.#socketPath);
-    const server = createServer((socket) => this.#accept(socket));
-    this.#server = server;
+    if (this.#starting || this.#closeServer) throw new Error("Local gateway is already started");
+    this.#starting = true;
     try {
-      await new Promise<void>((resolve, reject) => {
-        const onError = (error: Error) => {
-          server.off("listening", onListening);
-          reject(error);
-        };
-        const onListening = () => {
-          server.off("error", onError);
-          resolve();
-        };
-        server.once("error", onError);
-        server.once("listening", onListening);
-        server.listen(this.#socketPath);
-      });
-      await chmod(this.#socketPath, 0o600);
-    } catch (error) {
-      this.#server = undefined;
-      server.close();
-      throw error;
+      const listen = process.platform === "win32" ? listenWindowsLocalTransport : listenUnixSocket;
+      this.#closeServer = await listen(this.#socketPath, (socket) => this.#accept(socket));
+    } finally {
+      this.#starting = false;
     }
   }
 
@@ -184,19 +171,11 @@ export class LocalGateway {
   }
 
   async stop(): Promise<void> {
-    const server = this.#server;
-    if (!server) return;
-    this.#server = undefined;
+    const closeServer = this.#closeServer;
+    if (!closeServer) return;
+    this.#closeServer = undefined;
     for (const connection of this.#connections) connection.socket.destroy();
-    await new Promise<void>((resolve, reject) =>
-      server.close((error) => {
-        if (error) reject(error);
-        else resolve();
-      }),
-    );
-    await unlink(this.#socketPath).catch((error: unknown) => {
-      if (!isNodeError(error) || error.code !== "ENOENT") throw error;
-    });
+    await closeServer();
   }
 
   #accept(socket: Socket): void {
@@ -415,6 +394,31 @@ export class LocalGateway {
     const response = this.#errorResponse("protocol", error.code, error.message);
     connection.socket.end(encodeFrame(response));
   }
+}
+
+async function listenUnixSocket(path: string, onConnection: (socket: Socket) => void): Promise<() => Promise<void>> {
+  await removeOwnedSocket(path);
+  const server = createServer(onConnection);
+  try {
+    server.listen(path);
+    await once(server, "listening");
+    await chmod(path, 0o600);
+  } catch (error) {
+    server.close();
+    throw error;
+  }
+  return async () => {
+    await closeUnixSocket(server);
+    await unlink(path).catch((error: unknown) => {
+      if (!isNodeError(error) || error.code !== "ENOENT") throw error;
+    });
+  };
+}
+
+async function closeUnixSocket(server: Server): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve());
+  });
 }
 
 async function removeOwnedSocket(path: string): Promise<void> {

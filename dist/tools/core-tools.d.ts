@@ -1,5 +1,5 @@
 import { type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import type { SearchService } from "../memory/search-service.js";
+import { type SearchService } from "../memory/search-service.js";
 import { ShellService } from "../shell/shell-service.js";
 export interface CoreToolOptions {
     workspaceRoot: string;

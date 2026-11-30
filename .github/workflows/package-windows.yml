@@ -1,0 +1,110 @@
+name: Package Windows x64
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/package-windows.yml"
+      - "src/**"
+      - "test/**"
+      - "bundled-skills/**"
+      - "scripts/**"
+      - "package*.json"
+      - "tsconfig*.json"
+      - "dist/**"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/package-windows.yml"
+      - "src/**"
+      - "test/**"
+      - "bundled-skills/**"
+      - "scripts/**"
+      - "package*.json"
+      - "tsconfig*.json"
+      - "dist/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-package-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-x64:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Check native Windows paths, storage, IPC, and tools
+        run: |
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --import tsx --test `
+            test/unit/local-links.test.ts `
+            test/unit/markdown.test.ts `
+            test/unit/system-open.test.ts `
+            test/unit/desktop-composer-file-references.test.ts `
+            test/unit/windows-private-storage.test.ts `
+            test/unit/daemon-lock.test.ts `
+            test/integration/windows-local-transport.test.ts `
+            test/integration/windows-model-credentials.test.ts `
+            test/integration/local-gateway.test.ts `
+            test/integration/windows-shell.test.ts `
+            test/integration/search-service.test.ts
+
+      - name: Build and verify the Windows portable ZIP
+        run: |
+          npm run package:windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $zip = Get-Item release-dist/pspore-desktop-*-win32-x64.zip
+          $expected = ((Get-Content "$($zip.FullName).sha256") -split '\s+')[0]
+          if ((Get-FileHash -Path $zip.FullName).Hash -ne $expected) { throw 'Windows ZIP SHA-256 mismatch' }
+          $root = Join-Path $env:RUNNER_TEMP 'pSpore Windows 测试'
+          New-Item -Path $root -ItemType Directory
+          tar -xf $zip.FullName -C $root
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "PSPORE_WINDOWS_TEST_DIR=$(Join-Path $root 'pSpore')" >> $env:GITHUB_ENV
+
+      - name: Run the extracted desktop and CLI with the embedded Node
+        run: |
+          $evidence = Join-Path $env:GITHUB_WORKSPACE 'release-dist/windows-smoke'
+          & (Join-Path $env:PSPORE_WINDOWS_TEST_DIR 'windows-smoke.cmd') --cli-only --output "$evidence"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $env:PSPORE_WINDOWS_TEST_DIR 'windows-smoke.cmd') --output "$evidence"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify committed JavaScript matches the build
+        run: |
+          $changes = git status --porcelain --untracked-files=all -- dist
+          if ($changes) {
+            $changes | Write-Output
+            throw 'Build output differs from committed dist'
+          }
+
+      - name: Upload the Windows ZIP and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: pspore-portable-windows-x64
+          path: |
+            release-dist/pspore-desktop-*-win32-x64.zip
+            release-dist/pspore-desktop-*-win32-x64.zip.sha256
+
+      - name: Upload Windows acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pspore-windows-smoke
+          path: |
+            release-dist/windows-smoke/**/*.json
+            release-dist/windows-smoke/**/*.png
+            release-dist/windows-smoke/**/*.log

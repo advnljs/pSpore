@@ -4,9 +4,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, screen } from "electron";
 import { ArticleStore } from "../articles/store.js";
 import { resolvePsporeHome } from "../config/config.js";
-import { stopLegacyDaemon } from "../service/legacy-daemon.js";
 import { serviceLaunchSpec } from "../service/service-launch.js";
-import { SystemServiceManager } from "../service/system-service.js";
+import { createUserService } from "../service/user-service.js";
 import { IndexingSettingsService } from "../settings/indexing-settings-service.js";
 import { LlmSettingsService } from "../settings/llm-settings-service.js";
 import { BYPASS_PERMISSION_MODE } from "../settings/llm-settings.js";
@@ -53,7 +52,7 @@ export async function startDesktop(options, startupWindow) {
     await startup.setMessage(mt("正在唤醒本地助手"));
     if (shuttingDown)
         return;
-    if (arguments_.smokeDirectory) {
+    if (arguments_.smokeDirectory && process.platform !== "win32") {
         // The visual harness owns an isolated temporary daemon and must never
         // register persistent services in the developer's real user manager.
         // The production shell never loads the daemon/model SDK into its process.
@@ -64,12 +63,13 @@ export async function startDesktop(options, startupWindow) {
         await daemonSupervisor.start();
     }
     else {
-        systemService = new SystemServiceManager({ home, beforeStart: async () => stopLegacyDaemon(home) });
         const launch = await serviceLaunchSpec(home, paths.workspace, {
             execPath: process.execPath,
             moduleUrl: import.meta.url,
             electron: true,
+            ...(app.isPackaged ? { resourcesPath: process.resourcesPath } : {}),
         });
+        systemService = createUserService(home, launch);
         const ensured = await systemService.ensureRunning(launch);
         if (ensured.lingerWarning)
             process.stderr.write(`pSpore service warning: ${ensured.lingerWarning}\n`);
@@ -117,6 +117,12 @@ export async function startDesktop(options, startupWindow) {
         window.setContentSize(1_920, 1_080);
         window.show();
         startup.close();
+        if (process.platform === "win32") {
+            const { runWindowsSmoke } = await import("./windows-smoke.js");
+            await runWindowsSmoke(window, bridge, arguments_.smokeDirectory);
+            requestShutdown(exitCode);
+            return;
+        }
         await runSmoke(window, bridge, arguments_.smokeDirectory, arguments_.smokeFixture);
         // Explicit development preview; still uses an isolated smoke home, never systemd.
         if (process.env["PSPORE_SMOKE_KEEP_OPEN"] === "1")

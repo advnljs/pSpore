@@ -7,6 +7,7 @@ export interface ShellRequest {
     mode: ShellMode;
     timeoutMs: number;
     maxOutputBytes: number;
+    signal?: AbortSignal;
 }
 export interface ShellChunk {
     processId: string;
@@ -50,6 +51,7 @@ export interface ShellProcessHandle {
 }
 export interface ResolvedShell {
     path: string;
+    family: "posix" | "powershell" | "cmd";
     source: "config" | "environment" | "passwd" | "fallback";
 }
 export interface ResolveShellOptions {
@@ -72,12 +74,14 @@ export declare class ShellService {
     #private;
     constructor(options: ShellServiceOptions);
     initialize(): Promise<ResolvedShell>;
+    prepareForDaemon(): Promise<void>;
     doctor(): Promise<{
         shell: ResolvedShell;
         pipe: true;
         pty: {
             available: boolean;
             scriptPath?: string;
+            reason?: string;
         };
     }>;
     run(request: ShellRequest, onChunk?: (chunk: ShellChunk) => void): Promise<ShellResult>;

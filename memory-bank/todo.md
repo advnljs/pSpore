@@ -1,5 +1,7 @@
 # Todo
 
+- P1 / 待目标环境（2026-11-30）：在用户指定的远程 Win10 22H2 x64 机器运行本地候选版。先在普通账户用隔离 home 验证 CLI / Daemon，再在已登录测试桌面验证应用输入和 1920 × 1080 截图。实机出错须修复复验。公开 npm 仍需完成目标机验收、web 授权、发布和 registry 冷安装。
+
 - P1 / Pending（2026-11-26，演示录制发现，未改代码）：`edit` 在不存在的父目录里新建文件时策略评估抛错并“failed closed”，模型拿到失败后这一轮直接结束、没有任何回复（复现：让智能体把脚本写到 `~/Desktop/x.py` 而该目录不存在）。建议父目录不存在时给出明确错误或先请求创建，并保证失败后模型继续回复。
 - P1 / Pending（2026-11-26）：用完整桌面包内置 CLI（`ELECTRON_RUN_AS_NODE=1 pspore-desktop resources/app.asar/dist/cli/main.js tui`）启动 TUI 时，`ensureRunning` 按调用进程重写用户服务单元并丢掉 `ELECTRON_RUN_AS_NODE=1`，守护进程反复以 Electron GUI 方式启动后退出，最终 `start-limit-hit`，桌面端 DISCONNECTED；重启桌面应用会写回正确单元。
 - P2 / Pending（2026-11-26，演示录制发现，未改代码）：定时任务没有删除 / 停用入口。`p-spore jobs` 的输出缺 `kind`、`payload`、`cwd`，不能直接改 `enabled` 后 `schedule put` 回去；删掉 `workspace/jobs/<id>.json` 后任务仍在守护进程里照常触发，此时再 `schedule put` 会报 “Job update conflict … current missing”，只能重启服务才卸载。建议提供 `schedule disable/delete`（CLI 与工具），并让 `jobs` 输出可直接回写的完整定义。

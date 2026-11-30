@@ -1,5 +1,9 @@
 # Module: Storage and Daemon
 
+## Windows 运行时
+
+`src/service/on-demand-service.ts` 通过现有 v1 协议检查、复用、重启和停止同一 home 的后台进程。启动命令直接来自当前安装。私有传输发现文件及 `daemon.log` 位于 `run/`。Windows NTFS ACL 通过 Windows PowerShell 5.1 核验，密钥通过 Node 生成，数据仅在认证本地通道交换。Windows 原子写入同目录重命名并刷新文件。
+
 ## 模块职责
 
 初始化私有 pSpore home/workspace/state，提供同目录原子替换与 append-only JSONL，使用 PID + Linux process start identity 实现单实例锁，并组装/关闭 Daemon 与 CLI。

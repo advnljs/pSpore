@@ -299,7 +299,7 @@ export class IndexService {
 
 /** Path of the indexing binary shipped inside a bundled skill directory. */
 export function bundledIndexerPath(skillPath: string): string {
-  return join(skillPath, "bin", "aegis-search");
+  return join(skillPath, "bin", process.platform === "win32" ? "aegis-search.exe" : "aegis-search");
 }
 
 function numeric(value: unknown, fallback: number): number {

@@ -1,5 +1,9 @@
 # Module: Policy and Shell
 
+## Windows 管道模式
+
+`src/shell/windows-shell.ts` 在命令开始前选定 PowerShell 或 cmd，执行结果、审批、审计和限额使用原有契约。Windows 命令在默认 ask_risky 分类中请求确认。进程终止使用系统 taskkill 的进程树功能，PTY 在该平台报告不可用。结构化文件与搜索优先使用 Node。
+
 ## 模块职责
 
 为所有工具统一解析 capability、目标、风险与审批；以当前用户身份运行 login shell/PTY，管理进程、sudo secret 输入、输出 artifact 与审计。

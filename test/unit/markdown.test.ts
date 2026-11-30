@@ -140,6 +140,9 @@ test("links keep safe schemes and drop everything else", () => {
   const local = parseInline("[报告](/tmp/report.txt) [目录](file:///tmp/results/)");
   assert.equal((local[0] as Extract<MarkdownInline, { kind: "link" }>).href, "/tmp/report.txt");
   assert.equal((local[2] as Extract<MarkdownInline, { kind: "link" }>).href, "file:///tmp/results/");
+  const windows = parseInline(String.raw`[报告](<D:\资料 (2026)\报告.txt>) [目录](C:/reports/)`);
+  assert.equal((windows[0] as Extract<MarkdownInline, { kind: "link" }>).href, String.raw`D:\资料 (2026)\报告.txt`);
+  assert.equal((windows[2] as Extract<MarkdownInline, { kind: "link" }>).href, "C:/reports/");
   assert.deepEqual(parseInline("[x](javascript:alert(1))"), [{ kind: "text", value: "[x](javascript:alert(1))" }]);
 });
 

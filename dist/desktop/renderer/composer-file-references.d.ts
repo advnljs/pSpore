@@ -12,7 +12,7 @@ export interface MergeComposerFileReferencesResult {
 }
 /**
  * Electron returns an absolute path for an operating-system-backed File. Keep
- * only bounded Linux paths so a dropped browser-created File cannot become an
+ * only bounded absolute paths so a dropped browser-created File cannot become an
  * ambiguous prompt reference.
  */
 export declare function composerFileReference(path: string, kind: ComposerFileReferenceKind): ComposerFileReference | undefined;

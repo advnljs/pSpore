@@ -5,6 +5,7 @@ import { isAbsolute, resolve } from "node:path";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { DEFAULT_MAX_DOCUMENT_BYTES, extractDocument, UnsupportedDocumentError, } from "../documents/extract.js";
+import { searchExactText } from "../memory/search-service.js";
 import { ShellService } from "../shell/shell-service.js";
 import { atomicWriteFile } from "../storage/atomic.js";
 const readParameters = Type.Object({
@@ -193,7 +194,7 @@ export function createCoreTools(options) {
     const search = defineTool({
         name: "search",
         label: "Search",
-        description: "Search for exact text with ripgrep and return file, line, and matching content.",
+        description: "Search text and return the file, line, and matching content.",
         promptSnippet: "Search exact text in workspace files",
         parameters: searchParameters,
         executionMode: "parallel",
@@ -214,7 +215,8 @@ export function createCoreTools(options) {
                 };
             }
             const path = absolutePath(params.path ?? options.workspaceRoot, options.workspaceRoot);
-            const result = await runRipgrep({
+            const searchFiles = process.platform === "win32" ? searchExactText : runRipgrep;
+            const result = await searchFiles({
                 query: params.query,
                 path,
                 ...(params.glob === undefined ? {} : { glob: params.glob }),
@@ -241,9 +243,14 @@ export function createCoreTools(options) {
     const shell = defineTool({
         name: "shell",
         label: "Shell",
-        description: "Run a command in the user's resolved login shell. Full output is stored as a private artifact.",
-        promptSnippet: "Run commands in the user's login shell",
-        promptGuidelines: ["Use shell only when read, edit, or search cannot perform the task more safely."],
+        description: "Run a command in the resolved host shell. Captured output is stored as a private artifact.",
+        promptSnippet: "Run commands in the host shell",
+        promptGuidelines: [
+            "Use shell only when read, edit, or search cannot perform the task more safely.",
+            ...(process.platform === "win32" ? [
+                "Use Windows PowerShell syntax by default. When configured for Command Prompt, use cmd.exe syntax.",
+            ] : []),
+        ],
         parameters: shellParameters,
         executionMode: "sequential",
         execute: async (_toolCallId, params, signal) => {
@@ -254,36 +261,31 @@ export function createCoreTools(options) {
                 mode: "pipe",
                 timeoutMs: params.timeoutMs ?? options.defaultShellTimeoutMs,
                 maxOutputBytes: options.maxShellOutputBytes,
+                ...(signal === undefined ? {} : { signal }),
             });
-            const abort = () => handle.signal("SIGTERM");
-            signal?.addEventListener("abort", abort, { once: true });
-            try {
-                const result = await handle.completion;
-                const summary = {
-                    exitCode: result.exitCode,
-                    signal: result.signal,
-                    timedOut: result.timedOut,
-                    aborted: result.aborted,
-                    outputLimitExceeded: result.outputLimitExceeded,
-                    stdout: result.stdout,
-                    stderr: result.stderr,
-                    capturedBytes: result.capturedBytes,
+            const result = await handle.completion;
+            const summary = {
+                shell: result.shell,
+                exitCode: result.exitCode,
+                signal: result.signal,
+                timedOut: result.timedOut,
+                aborted: result.aborted,
+                outputLimitExceeded: result.outputLimitExceeded,
+                stdout: result.stdout,
+                stderr: result.stderr,
+                capturedBytes: result.capturedBytes,
+                artifactPath: result.artifactPath,
+                artifactSha256: result.artifactSha256,
+            };
+            return {
+                content: [{ type: "text", text: JSON.stringify(summary, null, 2) }],
+                details: {
+                    processId: result.processId,
                     artifactPath: result.artifactPath,
                     artifactSha256: result.artifactSha256,
-                };
-                return {
-                    content: [{ type: "text", text: JSON.stringify(summary, null, 2) }],
-                    details: {
-                        processId: result.processId,
-                        artifactPath: result.artifactPath,
-                        artifactSha256: result.artifactSha256,
-                        capturedBytes: result.capturedBytes,
-                    },
-                };
-            }
-            finally {
-                signal?.removeEventListener("abort", abort);
-            }
+                    capturedBytes: result.capturedBytes,
+                },
+            };
         },
     });
     return [read, document, edit, search, shell];

@@ -45,7 +45,7 @@ const ORDERED = /^([ \t]*)(\d{1,9})[.)][ \t]+(.*)$/;
 const TASK = /^\[([ xX])\][ \t]+(.*)$/;
 const TABLE_DELIMITER = /^ {0,3}\|?[ \t]*:?-{1,}:?[ \t]*(?:\|[ \t]*:?-{1,}:?[ \t]*)*\|?[ \t]*$/;
 const ESCAPABLE = /[\\`*_{}[\]()#+\-.!|~>]/;
-const LINK_SCHEME = /^(?:https?:\/\/|mailto:|file:\/\/|\/)/i;
+const LINK_SCHEME = /^(?:https?:\/\/|mailto:|file:\/\/|[a-z]:[\\/]|\/)/i;
 /** Depth guard: markdown that nests deeper than this is pathological, not prose. */
 const MAX_DEPTH = 6;
 
@@ -429,10 +429,11 @@ function matchLink(source: string, start: number): LinkMatch | undefined {
     if (character === "\n") break;
   }
   if (labelEnd < 0 || source[labelEnd + 1] !== "(") return undefined;
-  const close = source.indexOf(")", labelEnd + 2);
+  const destinationStart = labelEnd + 2;
+  const angle = /^\s*<([^<>\r\n]+)>/.exec(source.slice(destinationStart));
+  const close = source.indexOf(")", destinationStart + (angle?.[0].length ?? 0));
   if (close < 0) return undefined;
-  const destination = source.slice(labelEnd + 2, close).trim().split(/\s+/)[0] ?? "";
-  const href = destination.replace(/^<|>$/g, "");
+  const href = angle?.[1] ?? (source.slice(destinationStart, close).trim().split(/\s+/)[0] ?? "").replace(/^<|>$/g, "");
   if (!LINK_SCHEME.test(href)) return undefined;
   return { label: source.slice(start + 1, labelEnd), href, end: close + 1 };
 }

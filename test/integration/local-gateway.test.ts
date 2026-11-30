@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 
@@ -13,17 +13,19 @@ import {
 import { DaemonBridge } from "../../src/desktop/daemon-bridge.js";
 import { LocalGateway } from "../../src/gateway/local-gateway.js";
 import { initialKernelState } from "../../src/kernel/state.js";
+import { prepareWindowsPrivateHome } from "../../src/platform/windows-private-storage.js";
 import { ProtocolClient } from "../../src/protocol/client.js";
 import { MAX_PROTOCOL_STRING_CHARS, MAX_PUBLISHED_STRING_CHARS } from "../../src/protocol/limits.js";
 import type { EventEnvelope } from "../../src/protocol/schema.js";
 
 const cleanups: Array<() => Promise<void>> = [];
+const windows = process.platform === "win32";
 
 afterEach(async () => Promise.all(cleanups.splice(0).map(async (cleanup) => cleanup())));
 
-describe("local UDS gateway", () => {
+describe("local gateway", () => {
   test("handshakes, broadcasts, rejects stale revisions, and deduplicates commands", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pspore-gateway-"));
+    const root = await gatewayDirectory("pspore-gateway-");
     const socketPath = join(root, "daemon.sock");
     let calls = 0;
     const state = { ...initialKernelState(), revision: 7, daemon: { phase: "ready" as const } };
@@ -67,8 +69,8 @@ describe("local UDS gateway", () => {
     assert.equal(calls, 1);
   });
 
-  test("a long manual compaction does not hold back later commands on the same connection", { timeout: 5_000 }, async () => {
-    const root = await mkdtemp(join(tmpdir(), "pspore-gateway-detached-"));
+  test("a long manual compaction does not hold back later commands on the same connection", { timeout: windows ? 20_000 : 5_000 }, async () => {
+    const root = await gatewayDirectory("pspore-gateway-detached-");
     const socketPath = join(root, "daemon.sock");
     const handled: string[] = [];
     let release: (() => void) | undefined;
@@ -110,7 +112,7 @@ describe("local UDS gateway", () => {
   });
 
   test("a reconnect in the middle of a run does not read transient events as lost", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pspore-gateway-resume-"));
+    const root = await gatewayDirectory("pspore-gateway-resume-");
     const socketPath = join(root, "daemon.sock");
     const state = { ...initialKernelState(), revision: 3, daemon: { phase: "ready" as const } };
     const gateway = new LocalGateway({
@@ -138,7 +140,7 @@ describe("local UDS gateway", () => {
       await rm(root, { recursive: true, force: true });
     });
     bridge.start();
-    await waitFor(() => bridge.bootstrap().connection.phase === "connected");
+    await waitFor(() => bridge.bootstrap().connection.phase === "connected", windows ? 5_000 : 1_000);
 
     // A run is a durable event with a burst of transient ones between each.
     // Transient events take a sequence number but are never replayed, so a
@@ -161,7 +163,7 @@ describe("local UDS gateway", () => {
 
     await bridge.stop();
     bridge.start();
-    await waitFor(() => bridge.bootstrap().connection.phase === "connected");
+    await waitFor(() => bridge.bootstrap().connection.phase === "connected", windows ? 5_000 : 1_000);
     publishRun(2);
     await new Promise((resolve) => setTimeout(resolve, 60));
 
@@ -171,7 +173,7 @@ describe("local UDS gateway", () => {
   });
 
   test("sheds transient events under backpressure without opening a sequence gap", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pspore-gateway-backpressure-"));
+    const root = await gatewayDirectory("pspore-gateway-backpressure-");
     const socketPath = join(root, "daemon.sock");
     const state = { ...initialKernelState(), revision: 1, daemon: { phase: "ready" as const } };
     const gateway = new LocalGateway({
@@ -232,7 +234,7 @@ describe("local UDS gateway", () => {
   });
 
   test("a command response does not swallow the pending skip count", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pspore-gateway-skip-response-"));
+    const root = await gatewayDirectory("pspore-gateway-skip-response-");
     const socketPath = join(root, "daemon.sock");
     const state = { ...initialKernelState(), revision: 1, daemon: { phase: "ready" as const } };
     const gateway = new LocalGateway({
@@ -290,7 +292,7 @@ describe("local UDS gateway", () => {
   });
 
   test("negotiates bounded chunks for snapshots and events larger than one frame", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pspore-gateway-large-"));
+    const root = await gatewayDirectory("pspore-gateway-large-");
     const socketPath = join(root, "daemon.sock");
     const text = randomBytes(12_000).toString("base64");
     const state = {
@@ -353,7 +355,7 @@ describe("local UDS gateway", () => {
   });
 
   test("bounds oversized snapshots and payloads so a client never has to reject a frame", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pspore-gateway-bounded-"));
+    const root = await gatewayDirectory("pspore-gateway-bounded-");
     const socketPath = join(root, "daemon.sock");
     // A single huge tool result or pasted message used to travel verbatim. The
     // desktop client rejects such a frame, and because the snapshot carries it
@@ -414,7 +416,7 @@ describe("local UDS gateway", () => {
   });
 
   test("caps the retained replay window by size and still recovers a lagging client", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pspore-gateway-replay-"));
+    const root = await gatewayDirectory("pspore-gateway-replay-");
     const socketPath = join(root, "daemon.sock");
     const state = { ...initialKernelState(), revision: 1, daemon: { phase: "ready" as const } };
     const gateway = new LocalGateway({
@@ -462,6 +464,13 @@ describe("local UDS gateway", () => {
     assert.deepEqual(replayed, []);
   });
 });
+
+async function gatewayDirectory(prefix: string): Promise<string> {
+  if (!windows) return mkdtemp(join(tmpdir(), prefix));
+  const directory = join(homedir(), `${prefix}${randomUUID()}`);
+  await prepareWindowsPrivateHome(directory);
+  return directory;
+}
 
 function sequence(prefix: string): () => string {
   let value = 0;

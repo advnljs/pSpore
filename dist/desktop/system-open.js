@@ -71,14 +71,26 @@ export function launchCommand(command, args, graceMs = HANDOFF_MS) {
         });
     });
 }
-export function openLocalItem(targetPath) {
-    return launchCommand("xdg-open", [targetPath]);
+export async function openLocalItem(targetPath) {
+    if (process.platform === "win32") {
+        const { shell } = await import("electron");
+        const error = await shell.openPath(targetPath);
+        if (error)
+            throw new Error(error);
+        return;
+    }
+    await launchCommand("xdg-open", [targetPath]);
 }
 /**
  * Asks the file manager to show the path's parent and select the path. When
  * that service is missing, the parent directory is opened instead.
  */
 export async function revealLocalItem(targetPath) {
+    if (process.platform === "win32") {
+        const { shell } = await import("electron");
+        shell.showItemInFolder(targetPath);
+        return;
+    }
     try {
         await launchCommand("gdbus", fileManagerShowItemsArgs(targetPath), 1_000);
         return;

@@ -16,7 +16,7 @@ import {
   type MarkdownListItem,
 } from "../../ui/shared/markdown.js";
 import { blockKeysOf, commonBlockPrefix } from "../../ui/shared/markdown-stream.js";
-import { localTextParts } from "../../ui/shared/local-links.js";
+import { isLocalPathLink, isWindowsDrivePath, localTextParts } from "../../ui/shared/local-links.js";
 import { t } from "./i18n.js";
 
 const ALIGNMENT_CLASS: Record<Exclude<MarkdownAlignment, undefined>, string> = {
@@ -245,7 +245,7 @@ function appendInline(container: HTMLElement, nodes: readonly MarkdownInline[], 
         container.append(element("br"));
         break;
       case "code": {
-        const local = node.value.startsWith("/") || node.value.startsWith("file:///");
+        const local = node.value.startsWith("/") || node.value.startsWith("file:///") || isWindowsDrivePath(node.value);
         if (local) {
           mountLocalPath(container, node.value, (button) => {
             button.classList.add("md-code-span");
@@ -277,8 +277,7 @@ function appendInline(container: HTMLElement, nodes: readonly MarkdownInline[], 
         break;
       }
       case "link": {
-        const local = node.href.startsWith("/") || node.href.startsWith("file:");
-        if (local) {
+        if (isLocalPathLink(node.href)) {
           mountLocalPath(container, node.href, (button) => {
             button.title = node.href;
             appendInline(button, node.children, false);

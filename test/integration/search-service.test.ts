@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 
-import { SearchService } from "../../src/memory/search-service.js";
+import { searchExactText, SearchService } from "../../src/memory/search-service.js";
 
 const roots: string[] = [];
 afterEach(async () => Promise.all(roots.splice(0).map(async (root) => rm(root, { recursive: true, force: true }))));
 
 describe("incremental exact and BM25 search", () => {
   test("indexes memory/workspace/session text, excludes secrets and symlinks, then refreshes changed sources", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pspore-search-"));
+    const root = await realpath(await mkdtemp(join(tmpdir(), "pspore-search-")));
     roots.push(root);
     const workspace = join(root, "workspace");
     const sessions = join(root, "sessions");
@@ -25,9 +25,10 @@ describe("incremental exact and BM25 search", () => {
     await writeFile(notes, "# Runtime\n\nThe durable approval is persisted before publish.\n", { mode: 0o600 });
     await writeFile(join(workspace, ".env"), "SEARCH_SECRET_NEVER=visible", { mode: 0o600 });
     await writeFile(join(workspace, "node_modules", "hidden", "secret.md"), "SEARCH_SECRET_NEVER", { mode: 0o600 });
-    const outside = join(root, "outside.md");
-    await writeFile(outside, "SEARCH_SECRET_NEVER", { mode: 0o600 });
-    await symlink(outside, join(workspace, "linked.md"));
+    const outside = join(root, "outside");
+    await mkdir(outside);
+    await writeFile(join(outside, "sample.md"), "SEARCH_SECRET_NEVER", { mode: 0o600 });
+    await symlink(outside, join(workspace, "linked"), process.platform === "win32" ? "junction" : "dir");
     await writeFile(
       join(sessions, "session.jsonl"),
       `${JSON.stringify({ type: "message", message: { role: "user", content: [{ type: "text", text: "remember protocol cursor" }] } })}\n`,
@@ -82,4 +83,30 @@ describe("incremental exact and BM25 search", () => {
     const middle = new SearchService({ workspaceRoot: workspace, sessionsRoot: sessions, cachePath: cache });
     await assert.rejects(middle.search({ query: "last", maxResults: 5, maxReturnedTokens: 100 }), /Malformed JSONL at line 2/);
   });
+});
+
+test("searches native exact text with Unicode paths, glob filters, exclusions, cancellation and output limits", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pspore-exact-")));
+  roots.push(root);
+  const scripts = join(root, "脚本目录");
+  const target = join(scripts, "查看 示例.ps1");
+  await mkdir(scripts, { recursive: true });
+  await mkdir(join(root, "NoDe_MoDuLeS"));
+  await writeFile(target, "first\r\n匹配 文本\r\n匹配 第二条\r\n");
+  await writeFile(join(scripts, "api-key.txt"), "匹配 NEVER");
+  await writeFile(join(root, "NoDe_MoDuLeS", "library.ps1"), "匹配 NEVER");
+  await writeFile(join(scripts, "huge.ps1"), "匹配 NEVER" + " ".repeat(2 * 1024 * 1024));
+  await writeFile(join(scripts, "binary.ps1"), Buffer.from("匹配 NEVER\0"));
+  const options = { path: root, query: "匹配", maxResults: 10, maxOutputBytes: 1_024 };
+  const result = await searchExactText({ ...options, glob: "**/*.ps1" });
+  assert.equal(result.matchCount, 2);
+  assert.equal(result.truncated, false);
+  assert.equal(result.output, `${target}:2:匹配 文本\n${target}:3:匹配 第二条`);
+  assert.equal((await searchExactText(options)).matchCount, 2);
+  assert.equal((await searchExactText({ ...options, path: target, maxResults: 1 })).truncated, true);
+  assert.equal((await searchExactText({ ...options, path: join(scripts, "api-key.txt") })).matchCount, 0);
+  const limited = await searchExactText({ ...options, maxOutputBytes: 5 });
+  assert.equal(limited.capturedBytes, 5);
+  assert.equal(limited.truncated, true);
+  await assert.rejects(searchExactText(options, AbortSignal.abort(new Error("search canceled"))), /search canceled/);
 });

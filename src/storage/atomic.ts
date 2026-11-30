@@ -20,6 +20,12 @@ export async function atomicWriteFile(path: string, content: string | Uint8Array
     });
     throw error;
   }
+  await syncDirectory(directory);
+}
+
+export async function syncDirectory(directory: string): Promise<void> {
+  // Node cannot fsync a directory handle on Windows.
+  if (process.platform === "win32") return;
   const directoryHandle = await open(directory, "r");
   try {
     await directoryHandle.sync();

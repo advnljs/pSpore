@@ -1,6 +1,6 @@
 {
   "name": "p-spore",
-  "version": "0.1.47",
+  "version": "0.1.48",
   "description": "Linux-first local proactive agent built on Pi",
   "keywords": [
     "ai",
@@ -46,7 +46,9 @@
     "test:context-queue": "npm run build && node scripts/context-queue-smoke.mjs",
     "test:notifications": "npm run build && node scripts/notification-smoke.mjs",
     "typecheck": "tsc --noEmit",
-    "check": "npm run typecheck && npm test && npm run build"
+    "check": "npm run typecheck && npm test && npm run build",
+    "package:windows": "npm run build && node scripts/windows/package.mjs",
+    "test:windows-package": "node scripts/windows/smoke.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "0.84.1",

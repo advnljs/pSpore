@@ -178,7 +178,7 @@ async function readMarker(path) {
 async function createLink(skill, targetPath) {
     // The source lives inside the read-only application payload, so a symlink is
     // what keeps the workspace copy following an in-place overlay upgrade.
-    await symlink(await realpath(skill.sourcePath), targetPath, "dir");
+    await symlink(await realpath(skill.sourcePath), targetPath, process.platform === "win32" ? "junction" : "dir");
 }
 async function replaceLink(skill, targetPath) {
     await rm(targetPath, { recursive: true, force: true });

@@ -35,6 +35,10 @@ export const MAX_HEADER_VALUE_CHARS = 4_096;
 /** RFC 7230 token characters, minus the ones that would make an awkward file name. */
 const HEADER_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
 
+export function isCustomHeaderName(value: unknown): value is string {
+  return typeof value === "string" && HEADER_NAME.test(value);
+}
+
 export interface LlmSettings {
   version: 1;
   provider: ProviderOption;
@@ -202,7 +206,7 @@ export function decodeCustomHeaders(value: unknown, label: string): CustomHeader
     const header = object(entry, path);
     exactShape(header, ["name"], ["value"], path);
     const name = header["name"];
-    if (typeof name !== "string" || !HEADER_NAME.test(name)) {
+    if (!isCustomHeaderName(name)) {
       throw new Error(`${path}.name must be a header token of at most 63 characters`);
     }
     const lowered = name.toLowerCase();

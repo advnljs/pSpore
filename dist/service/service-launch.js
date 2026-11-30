@@ -7,11 +7,15 @@ export async function serviceLaunchSpec(home, workspace, identity) {
     if (identity.electron) {
         const cliEntry = fileURLToPath(new URL("../cli/main.js", identity.moduleUrl));
         await requireReadableEntry(cliEntry);
+        const bundledNode = process.platform === "win32" && identity.resourcesPath
+            ? resolve(identity.resourcesPath, "node", "node.exe") : undefined;
+        if (bundledNode)
+            await access(bundledNode);
         return {
-            executable,
+            executable: bundledNode ?? executable,
             args: [cliEntry, "--home", resolve(home), "daemon"],
             workingDirectory: resolve(workspace),
-            environment: { ELECTRON_RUN_AS_NODE: "1" },
+            ...(bundledNode ? {} : { environment: { ELECTRON_RUN_AS_NODE: "1" } }),
         };
     }
     if (isSingleExecutableRuntime(identity.argvEntry, executable, identity.moduleUrl)) {
@@ -52,5 +56,13 @@ function isSingleExecutableRuntime(argvEntry, executable, moduleUrl) {
     if (!argvEntry)
         return false;
     return resolve(argvEntry) === executable;
+}
+/** Only the console runtime inside our portable layout may dispatch to its sibling GUI. */
+export function portableWindowsDesktop(moduleUrl, execPath) {
+    if (process.platform !== "win32")
+        return undefined;
+    const resources = fileURLToPath(new URL("../../../", moduleUrl));
+    const node = resolve(resources, "node", "node.exe");
+    return resolve(execPath).toLowerCase() === node.toLowerCase() ? resolve(resources, "..", "pSpore.exe") : undefined;
 }
 //# sourceMappingURL=service-launch.js.map

@@ -15,6 +15,7 @@ export interface PolicyEngineOptions {
     rules: readonly PermissionRule[];
     workspaceRoot: string;
     cwd: string;
+    platform?: NodeJS.Platform;
 }
 export declare class PolicyEngine {
     #private;
@@ -22,5 +23,5 @@ export declare class PolicyEngine {
     static create(options: PolicyEngineOptions): Promise<PolicyEngine>;
     evaluate(request: ToolAuthorizationRequest): Promise<PolicyEvaluation>;
 }
-export declare function classifyShellRisk(command: string): string[];
+export declare function classifyShellRisk(command: string, platform?: NodeJS.Platform): string[];
 //# sourceMappingURL=policy.d.ts.map

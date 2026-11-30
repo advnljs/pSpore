@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { chmod, lstat, unlink } from "node:fs/promises";
 import { createServer } from "node:net";
+import { listenWindowsLocalTransport } from "../platform/windows-local-transport.js";
 import { CommandError } from "../protocol/errors.js";
 import { boundPublishedValue, measurePublishedValue } from "../protocol/limits.js";
 import { DEFAULT_MAX_SERVER_MESSAGE_BYTES, encodeServerFrame, SERVER_FRAME_CHUNKS_CAPABILITY, } from "../protocol/server-frame-codec.js";
@@ -50,7 +52,8 @@ export class LocalGateway {
     #commandCache = new Map();
     /** A retry can arrive while a detached command is still running. */
     #inflight = new Map();
-    #server;
+    #closeServer;
+    #starting = false;
     #seq = 0;
     constructor(options) {
         this.#socketPath = options.socketPath;
@@ -72,31 +75,15 @@ export class LocalGateway {
         return this.#seq;
     }
     async start() {
-        if (this.#server)
+        if (this.#starting || this.#closeServer)
             throw new Error("Local gateway is already started");
-        await removeOwnedSocket(this.#socketPath);
-        const server = createServer((socket) => this.#accept(socket));
-        this.#server = server;
+        this.#starting = true;
         try {
-            await new Promise((resolve, reject) => {
-                const onError = (error) => {
-                    server.off("listening", onListening);
-                    reject(error);
-                };
-                const onListening = () => {
-                    server.off("error", onError);
-                    resolve();
-                };
-                server.once("error", onError);
-                server.once("listening", onListening);
-                server.listen(this.#socketPath);
-            });
-            await chmod(this.#socketPath, 0o600);
+            const listen = process.platform === "win32" ? listenWindowsLocalTransport : listenUnixSocket;
+            this.#closeServer = await listen(this.#socketPath, (socket) => this.#accept(socket));
         }
-        catch (error) {
-            this.#server = undefined;
-            server.close();
-            throw error;
+        finally {
+            this.#starting = false;
         }
     }
     publish(event) {
@@ -118,22 +105,13 @@ export class LocalGateway {
         return envelope;
     }
     async stop() {
-        const server = this.#server;
-        if (!server)
+        const closeServer = this.#closeServer;
+        if (!closeServer)
             return;
-        this.#server = undefined;
+        this.#closeServer = undefined;
         for (const connection of this.#connections)
             connection.socket.destroy();
-        await new Promise((resolve, reject) => server.close((error) => {
-            if (error)
-                reject(error);
-            else
-                resolve();
-        }));
-        await unlink(this.#socketPath).catch((error) => {
-            if (!isNodeError(error) || error.code !== "ENOENT")
-                throw error;
-        });
+        await closeServer();
     }
     #accept(socket) {
         socket.setNoDelay(true);
@@ -349,6 +327,31 @@ export class LocalGateway {
         const response = this.#errorResponse("protocol", error.code, error.message);
         connection.socket.end(encodeFrame(response));
     }
+}
+async function listenUnixSocket(path, onConnection) {
+    await removeOwnedSocket(path);
+    const server = createServer(onConnection);
+    try {
+        server.listen(path);
+        await once(server, "listening");
+        await chmod(path, 0o600);
+    }
+    catch (error) {
+        server.close();
+        throw error;
+    }
+    return async () => {
+        await closeUnixSocket(server);
+        await unlink(path).catch((error) => {
+            if (!isNodeError(error) || error.code !== "ENOENT")
+                throw error;
+        });
+    };
+}
+async function closeUnixSocket(server) {
+    await new Promise((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve());
+    });
 }
 async function removeOwnedSocket(path) {
     try {

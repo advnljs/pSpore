@@ -1,10 +1,13 @@
 var _a;
 import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { constants } from "node:fs";
-import { access, chmod, mkdir, open, readFile, realpath, stat } from "node:fs/promises";
+import { access, chmod, mkdir, open, readFile, realpath, rm, stat } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
+import { CmdOutputDecoder, resolveWindowsShell, spawnWindowsShell, terminateWindowsTree, WINDOWS_PTY_UNAVAILABLE, windowsTaskkillPath, } from "./windows-shell.js";
 const PTY_BRIDGE_SOURCE = String.raw `
 const { spawn } = require("node:child_process");
 const shell = process.env.PSPORE_PTY_SHELL;
@@ -42,17 +45,30 @@ export class ShellService {
         this.#summaryBytesPerStream = options.summaryBytesPerStream ?? 8 * 1024;
     }
     async initialize() {
-        await mkdir(this.#artifactRoot, { recursive: true, mode: 0o700 });
-        await chmod(this.#artifactRoot, 0o700);
+        await this.#prepareArtifacts();
         this.#resolvedShell = await resolveUserShell({
-            ...(this.#configuredShell ? { configuredShell: this.#configuredShell } : {}),
+            ...(this.#configuredShell === undefined ? {} : { configuredShell: this.#configuredShell }),
             env: this.#baseEnv,
             passwdPath: this.#passwdPath,
         });
         return this.#resolvedShell;
     }
+    async prepareForDaemon() {
+        if (process.platform === "win32")
+            await this.#prepareArtifacts();
+        else
+            await this.initialize();
+    }
+    async #prepareArtifacts() {
+        await mkdir(this.#artifactRoot, { recursive: true, mode: 0o700 });
+        await chmod(this.#artifactRoot, 0o700);
+    }
     async doctor() {
         const shell = await this.#shell();
+        if (process.platform === "win32") {
+            await validateExecutable(windowsTaskkillPath(this.#baseEnv));
+            return { shell, pipe: true, pty: { available: false, reason: WINDOWS_PTY_UNAVAILABLE } };
+        }
         const scriptPath = await this.#scriptPath(false);
         return {
             shell,
@@ -65,7 +81,11 @@ export class ShellService {
     }
     async start(request, onChunk) {
         validateRequest(request);
+        request.signal?.throwIfAborted();
+        if (process.platform === "win32" && request.mode === "pty")
+            throw new Error(WINDOWS_PTY_UNAVAILABLE);
         const shell = await this.#shell();
+        const taskkill = process.platform === "win32" ? await validateExecutable(windowsTaskkillPath(this.#baseEnv)) : undefined;
         const cwd = await realpath(request.cwd);
         const cwdStat = await stat(cwd);
         if (!cwdStat.isDirectory()) {
@@ -75,10 +95,18 @@ export class ShellService {
         const processArtifactDir = join(this.#artifactRoot, processId);
         await mkdir(processArtifactDir, { recursive: false, mode: 0o700 });
         const artifactPath = join(processArtifactDir, "output.log");
+        const commandPath = join(processArtifactDir, "command.txt");
         const artifact = await open(artifactPath, "wx", 0o600);
         const started = this.#clock();
-        const env = { ...this.#baseEnv, ...request.envDelta };
-        const child = await this.#spawn(request, shell.path, cwd, env);
+        let child;
+        try {
+            child = await this.#spawn(request, shell, cwd, commandPath);
+        }
+        catch (error) {
+            await artifact.close();
+            await rm(processArtifactDir, { recursive: true, force: true });
+            throw error;
+        }
         if (child.pid === undefined) {
             await artifact.close();
             throw new Error("Shell process started without a PID");
@@ -88,6 +116,10 @@ export class ShellService {
         const stderrSummary = new HeadTailBuffer(this.#summaryBytesPerStream);
         const stdoutRedactor = new StreamingSecretRedactor();
         const stderrRedactor = new StreamingSecretRedactor();
+        const stdoutDecoder = new StringDecoder("utf8");
+        const stderrDecoder = new StringDecoder("utf8");
+        const stdoutCmd = shell.family === "cmd" ? new CmdOutputDecoder() : undefined;
+        const stderrCmd = shell.family === "cmd" ? new CmdOutputDecoder() : undefined;
         const digest = createHash("sha256");
         const mutable = { state: "running", capturedBytes: 0 };
         let writeChain = Promise.resolve();
@@ -96,6 +128,9 @@ export class ShellService {
         let outputLimitExceeded = false;
         let settled = false;
         let timeout;
+        let escalation;
+        let termination;
+        let drainTimeout;
         const enqueueArtifact = (buffer) => {
             if (buffer.length === 0)
                 return;
@@ -103,11 +138,40 @@ export class ShellService {
             writeChain = writeChain.then(async () => {
                 await artifact.write(buffer);
             });
+            // The completion promise reports artifact write failures.
+            void writeChain.catch(() => undefined);
         };
         const terminate = (signal) => {
             if (mutable.state === "settled")
                 return;
+            if (taskkill) {
+                termination ??= terminateWindowsTree(child, taskkill).catch(() => {
+                    if (child.exitCode === null && child.signalCode === null)
+                        child.kill("SIGKILL");
+                    persistOutput("stderr", Buffer.from("\n[pSpore: Windows process tree termination could not be verified]\n"));
+                }).then(() => {
+                    if (mutable.state === "settled")
+                        return;
+                    // A descendant that inherited a pipe can keep the close event
+                    // pending after the interpreter has exited, even after taskkill.
+                    drainTimeout = setTimeout(() => {
+                        persistOutput("stderr", Buffer.from("\n[pSpore: closing output pipes still held after Windows process termination]\n"));
+                        if (child.exitCode === null && child.signalCode === null)
+                            child.kill("SIGKILL");
+                        child.stdout.destroy();
+                        child.stderr.destroy();
+                    }, 1_000);
+                    drainTimeout.unref();
+                });
+                return;
+            }
             killProcessGroup(child, signal);
+            if (signal !== "SIGKILL")
+                escalation ??= setTimeout(() => terminate("SIGKILL"), 1_000).unref();
+        };
+        const emit = (stream, data) => {
+            if (data)
+                onChunk?.({ processId, stream, data, ts: this.#clock().toISOString() });
         };
         const persistOutput = (stream, buffer) => {
             if (buffer.length === 0)
@@ -117,12 +181,7 @@ export class ShellService {
                 stdoutSummary.append(buffer);
             else
                 stderrSummary.append(buffer);
-            onChunk?.({
-                processId,
-                stream,
-                data: buffer.toString("utf8"),
-                ts: this.#clock().toISOString(),
-            });
+            emit(stream, (stream === "stdout" ? stdoutDecoder : stderrDecoder).write(buffer));
         };
         const capture = (stream, chunk) => {
             if (mutable.state === "settled")
@@ -132,7 +191,8 @@ export class ShellService {
             if (accepted.length > 0) {
                 mutable.capturedBytes += accepted.length;
                 const redactor = stream === "stdout" ? stdoutRedactor : stderrRedactor;
-                persistOutput(stream, redactor.push(accepted));
+                const cmdDecoder = stream === "stdout" ? stdoutCmd : stderrCmd;
+                persistOutput(stream, redactor.push(cmdDecoder ? cmdDecoder.write(accepted) : accepted));
             }
             if (accepted.length < chunk.length && !outputLimitExceeded) {
                 outputLimitExceeded = true;
@@ -147,11 +207,14 @@ export class ShellService {
             timeout = setTimeout(() => {
                 timedOut = true;
                 terminate("SIGTERM");
-                setTimeout(() => terminate("SIGKILL"), 1_000).unref();
             }, request.timeoutMs);
             timeout.unref();
         }
-        const completion = new Promise((resolve) => {
+        const abort = () => {
+            aborted = true;
+            terminate("SIGTERM");
+        };
+        const completion = new Promise((resolve, reject) => {
             const finish = async (exitCode, signal, spawnError) => {
                 if (settled)
                     return;
@@ -159,16 +222,34 @@ export class ShellService {
                 mutable.state = "settled";
                 if (timeout)
                     clearTimeout(timeout);
+                if (escalation)
+                    clearTimeout(escalation);
+                request.signal?.removeEventListener("abort", abort);
+                await termination;
+                if (drainTimeout)
+                    clearTimeout(drainTimeout);
                 if (spawnError) {
                     const message = Buffer.from(`\n[pSpore: spawn error: ${spawnError.message}]\n`, "utf8");
                     enqueueArtifact(message);
                     stderrSummary.append(message);
                 }
+                if (stdoutCmd)
+                    persistOutput("stdout", stdoutRedactor.push(stdoutCmd.end()));
+                if (stderrCmd)
+                    persistOutput("stderr", stderrRedactor.push(stderrCmd.end()));
                 persistOutput("stdout", stdoutRedactor.flush());
                 persistOutput("stderr", stderrRedactor.flush());
-                await writeChain;
-                await artifact.sync();
-                await artifact.close();
+                emit("stdout", stdoutDecoder.end());
+                emit("stderr", stderrDecoder.end());
+                try {
+                    await writeChain;
+                    await artifact.sync();
+                }
+                finally {
+                    await artifact.close();
+                    if (shell.family === "powershell")
+                        await rm(commandPath, { force: true });
+                }
                 const ended = this.#clock();
                 resolve({
                     processId,
@@ -188,8 +269,14 @@ export class ShellService {
                     artifactSha256: digest.digest("hex"),
                 });
             };
-            child.once("error", (error) => void finish(null, null, error));
-            child.once("close", (code, signal) => void finish(code, signal));
+            child.once("error", (error) => void finish(null, null, error).catch(reject));
+            child.once("close", (code, signal) => void finish(code, signal).catch(reject));
+        });
+        request.signal?.addEventListener("abort", abort, { once: true });
+        if (request.signal?.aborted)
+            abort();
+        child.stdin.on("error", () => {
+            // The per-write callback handles a closed interpreter input stream.
         });
         const handle = {
             id: processId,
@@ -223,30 +310,44 @@ export class ShellService {
         completion.catch(() => undefined);
         return handle;
     }
-    async #spawn(request, shellPath, cwd, env) {
+    async #spawn(request, shell, cwd, commandPath) {
+        if (shell.family !== "posix") {
+            return spawnWindowsShell(shell, request.command, commandPath, cwd, this.#baseEnv, request.envDelta, request.signal);
+        }
+        const env = { ...this.#baseEnv, ...request.envDelta };
         if (request.mode === "pipe") {
-            return spawn(shellPath, ["-l", "-c", request.command], {
+            request.signal?.throwIfAborted();
+            const child = spawn(shell.path, ["-l", "-c", request.command], {
                 cwd,
                 env,
                 detached: true,
                 stdio: ["pipe", "pipe", "pipe"],
             });
+            await once(child, "spawn");
+            return child;
         }
         const scriptPath = await this.#scriptPath(true);
+        request.signal?.throwIfAborted();
         const bridgeCommand = `${quoteShellWord(process.execPath)} --input-type=commonjs -e ${quoteShellWord(PTY_BRIDGE_SOURCE)}`;
-        return spawn(scriptPath, ["-qefc", bridgeCommand, "/dev/null"], {
+        const child = spawn(scriptPath, ["-qefc", bridgeCommand, "/dev/null"], {
             cwd,
             env: {
                 ...env,
-                PSPORE_PTY_SHELL: shellPath,
+                PSPORE_PTY_SHELL: shell.path,
                 PSPORE_PTY_COMMAND: request.command,
                 PSPORE_PTY_CWD: cwd,
             },
             detached: true,
             stdio: ["pipe", "pipe", "pipe"],
         });
+        await once(child, "spawn");
+        return child;
     }
     async #shell() {
+        // Recheck the system interpreters before each Windows request. Fallback
+        // must happen at executable discovery, never after execution is attempted.
+        if (process.platform === "win32")
+            return this.initialize();
         return this.#resolvedShell ?? this.initialize();
     }
     async #scriptPath(required) {
@@ -270,13 +371,15 @@ export class ShellService {
 }
 export async function resolveUserShell(options = {}) {
     const env = options.env ?? process.env;
+    if (process.platform === "win32")
+        return resolveWindowsShell(options.configuredShell, env, validateExecutable);
     if (options.configuredShell) {
-        return { path: await validateExecutable(options.configuredShell), source: "config" };
+        return { path: await validateExecutable(options.configuredShell), family: "posix", source: "config" };
     }
     const environmentShell = env["SHELL"];
     if (environmentShell && isAbsolute(environmentShell)) {
         try {
-            return { path: await validateExecutable(environmentShell), source: "environment" };
+            return { path: await validateExecutable(environmentShell), family: "posix", source: "environment" };
         }
         catch {
             // Invalid inherited SHELL is ignored; passwd remains authoritative fallback.
@@ -293,14 +396,14 @@ export async function resolveUserShell(options = {}) {
                 continue;
             const shell = fields[6];
             if (shell && isAbsolute(shell)) {
-                return { path: await validateExecutable(shell), source: "passwd" };
+                return { path: await validateExecutable(shell), family: "posix", source: "passwd" };
             }
         }
     }
     catch {
         // Fall through to a known POSIX shell.
     }
-    return { path: await validateExecutable("/bin/sh"), source: "fallback" };
+    return { path: await validateExecutable("/bin/sh"), family: "posix", source: "fallback" };
 }
 async function validateExecutable(path) {
     if (!isAbsolute(path)) {
@@ -328,8 +431,8 @@ async function findExecutable(name, pathValue) {
     return undefined;
 }
 function validateRequest(request) {
-    if (!request.command.trim())
-        throw new Error("Shell command cannot be empty");
+    if (!request.command.trim() || request.command.includes("\0"))
+        throw new Error("Shell command must be nonempty text without NUL bytes");
     if (!Number.isSafeInteger(request.timeoutMs) || request.timeoutMs < 0) {
         throw new Error("timeoutMs must be a non-negative safe integer");
     }
@@ -337,7 +440,7 @@ function validateRequest(request) {
         throw new Error("maxOutputBytes must be a positive safe integer");
     }
     for (const key of Object.keys(request.envDelta ?? {})) {
-        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || key.startsWith("PSPORE_PTY_")) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || /^PSPORE_(?:PTY|SHELL)_/i.test(key)) {
             throw new Error(`Invalid or reserved environment variable name: ${key}`);
         }
     }

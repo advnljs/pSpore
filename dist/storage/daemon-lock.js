@@ -1,15 +1,21 @@
-import { randomUUID } from "node:crypto";
-import { open, readFile, unlink } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { open, readFile, realpath, unlink } from "node:fs/promises";
+import { createServer } from "node:net";
+import { basename, dirname, join } from "node:path";
+import { assertWindowsPrivateDirectory } from "../platform/windows-private-storage.js";
 import { atomicWriteJson } from "./atomic.js";
 export class DaemonAlreadyRunningError extends Error {
     pid;
     constructor(pid) {
-        super(`pSpore daemon is already running with PID ${pid}`);
+        super(pid > 0 ? `pSpore daemon is already running with PID ${pid}` : "A pSpore daemon is already starting or running");
         this.name = "DaemonAlreadyRunningError";
         this.pid = pid;
     }
 }
 export async function acquireDaemonLock(path, now = new Date()) {
+    if (process.platform === "win32")
+        return acquireWindowsDaemonLock(path, now);
     const current = {
         version: 1,
         pid: process.pid,
@@ -50,6 +56,63 @@ export async function acquireDaemonLock(path, now = new Date()) {
         }
     }
     throw new Error("Could not acquire daemon lock after stale-lock recovery");
+}
+async function acquireWindowsDaemonLock(path, now) {
+    await assertWindowsPrivateDirectory(dirname(path));
+    const canonicalPath = join(await realpath(dirname(path)), basename(path)).toLowerCase();
+    const name = createHash("sha256").update(canonicalPath).digest("hex");
+    const guard = createServer((socket) => socket.destroy());
+    // libuv opens the first pipe with FILE_FLAG_FIRST_PIPE_INSTANCE. Only the
+    // winning process publishes lock metadata. The OS releases the guard after a
+    // crash, regardless of stale files or PID reuse. No protocol uses this pipe.
+    try {
+        guard.listen({ path: `\\\\.\\pipe\\pspore-daemon-${name}`, exclusive: true });
+        await once(guard, "listening");
+    }
+    catch (error) {
+        if (!isNodeError(error) || error.code !== "EADDRINUSE")
+            throw error;
+        const running = await readWindowsLockMetadata(path);
+        throw new DaemonAlreadyRunningError(running?.pid ?? 0);
+    }
+    const instanceId = randomUUID();
+    const close = () => new Promise((resolve, reject) => {
+        guard.close((error) => error ? reject(error) : resolve());
+    });
+    try {
+        await atomicWriteJson(path, {
+            version: 1,
+            pid: process.pid,
+            instanceId,
+            createdAt: now.toISOString(),
+        });
+    }
+    catch (error) {
+        await close();
+        throw error;
+    }
+    let released;
+    const release = async () => {
+        try {
+            if ((await readWindowsLockMetadata(path))?.instanceId === instanceId)
+                await unlink(path);
+        }
+        finally {
+            await close();
+        }
+    };
+    return { instanceId, release: () => released ??= release() };
+}
+async function readWindowsLockMetadata(path) {
+    try {
+        const value = JSON.parse(await readFile(path, "utf8"));
+        if (!isRecord(value) || typeof value["instanceId"] !== "string" || typeof value["pid"] !== "number")
+            return undefined;
+        return { pid: value["pid"], instanceId: value["instanceId"] };
+    }
+    catch {
+        return undefined;
+    }
 }
 export async function writeEndpoint(path, value) {
     await atomicWriteJson(path, { version: 1, ...value }, 0o600);

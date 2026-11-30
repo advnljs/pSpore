@@ -46,24 +46,18 @@ export class DaemonRunExecutor {
             mode: "pipe",
             timeoutMs: run.timeoutMs,
             maxOutputBytes: this.#maxShellOutputBytes,
+            signal,
         });
-        const abort = () => handle.signal("SIGTERM");
-        signal.addEventListener("abort", abort, { once: true });
-        try {
-            const result = await handle.completion;
-            if (signal.aborted)
-                throw signal.reason instanceof Error ? signal.reason : new Error("Run aborted");
-            if (result.outputLimitExceeded)
-                return { status: "budget_exhausted", reason: "shell output limit exceeded" };
-            if (result.timedOut)
-                return { status: "budget_exhausted", reason: "shell timeout exceeded" };
-            if (result.exitCode !== 0)
-                throw new Error(`Scheduled command exited with code ${String(result.exitCode)}`);
-            return { status: "succeeded" };
-        }
-        finally {
-            signal.removeEventListener("abort", abort);
-        }
+        const result = await handle.completion;
+        if (signal.aborted)
+            throw signal.reason instanceof Error ? signal.reason : new Error("Run aborted");
+        if (result.outputLimitExceeded)
+            return { status: "budget_exhausted", reason: "shell output limit exceeded" };
+        if (result.timedOut)
+            return { status: "budget_exhausted", reason: "shell timeout exceeded" };
+        if (result.exitCode !== 0)
+            throw new Error(`Scheduled command exited with code ${String(result.exitCode)}`);
+        return { status: "succeeded" };
     }
 }
 //# sourceMappingURL=daemon-run-executor.js.map

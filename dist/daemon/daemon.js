@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
+import { createPsporeModelRuntime } from "../settings/managed-model-credentials.js";
 import { AgentManager } from "../agents/agent-manager.js";
 import { createAgentTools } from "../agents/agent-tools.js";
 import { AgentApplication } from "../application/agent-application.js";
@@ -178,7 +179,7 @@ export class PsporeDaemon {
                 artifactRoot: paths.artifacts,
                 ...(config.shell.executable === undefined ? {} : { configuredShell: config.shell.executable }),
             });
-            await shell.initialize();
+            await shell.prepareForDaemon();
             const retrieval = new SearchService({
                 workspaceRoot: paths.workspace,
                 sessionsRoot: paths.sessions,
@@ -224,6 +225,7 @@ export class PsporeDaemon {
             const runtime = options.runtimeFactory
                 ? await options.runtimeFactory({ paths, config, toolGate, tools, skillPaths: () => extensions?.skillPaths() ?? Promise.resolve([]) })
                 : await PiRuntimeAdapter.create({
+                    modelRuntime: await createPsporeModelRuntime(paths.agentDir, paths.credentials),
                     agentDir: paths.agentDir,
                     sessionRoot: paths.sessions,
                     toolGate,

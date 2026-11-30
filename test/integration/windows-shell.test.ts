@@ -1,0 +1,186 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, win32 } from "node:path";
+import { afterEach, describe, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+
+import { CmdOutputDecoder, resolveWindowsShell } from "../../src/shell/windows-shell.js";
+import { ShellService, type ShellRequest } from "../../src/shell/shell-service.js";
+import { createCoreTools } from "../../src/tools/core-tools.js";
+
+const system = "C:\\Windows\\System32";
+const powershell = win32.join(system, "WindowsPowerShell", "v1.0", "powershell.exe");
+const cmd = win32.join(system, "cmd.exe");
+const missing = Object.assign(new Error("missing"), { code: "ENOENT" });
+
+test("chooses Windows system executables without resolving PATH, COMSPEC or SHELL", async () => {
+  const env = { SystemRoot: "C:\\Windows", PATH: "C:\\Other", COMSPEC: "C:\\Other\\cmd.exe", SHELL: "C:\\Other\\powershell.exe" };
+  const probed: string[] = [];
+  const probe = async (path: string) => {
+    probed.push(path);
+    if (path === powershell) throw missing;
+    return path;
+  };
+  assert.deepEqual(await resolveWindowsShell(undefined, env, probe), { path: cmd, family: "cmd", source: "fallback" });
+  assert.deepEqual(probed, [powershell, cmd]);
+  probed.length = 0;
+  const denied = Object.assign(new Error("access denied"), { code: "EACCES" });
+  await assert.rejects(resolveWindowsShell(undefined, env, async (path) => {
+    probed.push(path);
+    throw denied;
+  }), { code: "EACCES" });
+  assert.deepEqual(probed, [powershell]);
+  assert.deepEqual(await resolveWindowsShell(undefined, env, async (path) => path), {
+    path: powershell, family: "powershell", source: "fallback",
+  });
+});
+
+test("validates explicit Windows interpreter paths without silently falling back", async () => {
+  const env = { SystemRoot: "C:\\Windows" };
+  const explicit = "D:\\Tools With Spaces\\pwsh.exe";
+  assert.deepEqual(await resolveWindowsShell(explicit, env, async (path) => path), {
+    path: explicit, family: "powershell", source: "config",
+  });
+  await assert.rejects(resolveWindowsShell("powershell.exe", env, async (path) => path), /absolute executable path/);
+  await assert.rejects(resolveWindowsShell("D:\\Tools\\other.exe", env, async (path) => path), /executable must be/);
+  await assert.rejects(resolveWindowsShell(explicit, env, async () => cmd), /different interpreter/);
+  await assert.rejects(resolveWindowsShell(explicit, env, async () => { throw missing; }), { code: "ENOENT" });
+});
+
+test("decodes fragmented Command Prompt Unicode and native UTF-8 output", () => {
+  const unicode = new CmdOutputDecoder();
+  const bytes = Buffer.from("你好\r\n", "utf16le");
+  assert.equal(Buffer.concat([unicode.write(bytes.subarray(0, 3)), unicode.write(bytes.subarray(3)), unicode.end()]).toString(), "你好\r\n");
+  const ascii = new CmdOutputDecoder();
+  const utf8 = Buffer.from("你好\n");
+  assert.equal(Buffer.concat([ascii.write(utf8.subarray(0, 1)), ascii.write(utf8.subarray(1)), ascii.end()]).toString(), "你好\n");
+});
+
+describe("native Windows shell", { skip: process.platform !== "win32" }, () => {
+  const roots: string[] = [];
+  afterEach(async () => Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))));
+
+  async function fixture(configuredShell?: string) {
+    const cwd = await realpath(await mkdtemp(join(tmpdir(), "pSpore 中文 shell ")));
+    roots.push(cwd);
+    const service = new ShellService({
+      artifactRoot: join(cwd, "artifacts"),
+      ...(configuredShell === undefined ? {} : { configuredShell }),
+    });
+    await service.prepareForDaemon();
+    const request = { cwd, mode: "pipe", timeoutMs: 10_000, maxOutputBytes: 4_096 } satisfies Omit<ShellRequest, "command">;
+    return { service, request };
+  }
+
+  test("runs PowerShell syntax once with Unicode, native exit status and private output", async () => {
+    const { service, request } = await fixture();
+    await writeFile(join(request.cwd, "脚本 空格.txt"), "输入 中文", "utf8");
+    const doctor = await service.doctor();
+    assert.equal(doctor.shell.family, "powershell");
+    assert.equal(doctor.pty.available, false);
+    assert.match(doctor.pty.reason ?? "", /unavailable on Windows/);
+    const result = await service.run({
+      ...request,
+      command: "Get-Content -LiteralPath '脚本 空格.txt' -Encoding UTF8; [Console]::Error.Write('错误'); & $env:PSPORE_TEST_NODE -e 'process.exit(17)'",
+      envDelta: { PSPORE_TEST_NODE: process.execPath },
+    });
+    assert.equal(result.exitCode, 17);
+    assert.match(result.stdout, /输入 中文/);
+    assert.match(result.stderr, /错误/);
+    assert.equal(result.shell, doctor.shell.path);
+    assert.match(await readFile(result.artifactPath, "utf8"), /输入 中文/);
+    assert.deepEqual(await readdir(dirname(result.artifactPath)), ["output.log"]);
+  });
+
+  test("runs configured cmd.exe with Command Prompt quoting and Unicode", async () => {
+    const systemRoot = process.env["SystemRoot"];
+    assert.ok(systemRoot);
+    const { service, request } = await fixture(win32.join(systemRoot, "System32", "cmd.exe"));
+    await writeFile(join(request.cwd, "脚本 空格.txt"), "sample", "utf8");
+    const result = await service.run({
+      ...request,
+      command: 'if exist "脚本 空格.txt" echo %PSPORE_TEST_VALUE% & exit /b 23',
+      envDelta: { pspore_test_value: "命令 中文" },
+    });
+    assert.match(result.shell, /cmd\.exe$/i);
+    assert.equal(result.exitCode, 23);
+    assert.match(result.stdout, /命令 中文/);
+  });
+
+  test("the standalone search tool uses Node on Windows", async () => {
+    const { service, request } = await fixture();
+    const path = join(request.cwd, "测试 目录.cmd");
+    await writeFile(path, "ignore\r\n文本内容\r\n");
+    const search = createCoreTools({
+      workspaceRoot: request.cwd,
+      shell: service,
+      defaultShellTimeoutMs: 2_000,
+      maxShellOutputBytes: 16_384,
+    }).find((tool) => tool.name === "search");
+    assert.ok(search);
+    const result = await search.execute("native-search", { query: "文本", glob: "*.cmd" }, undefined, undefined, {} as never);
+    assert.deepEqual(result.content, [{ type: "text", text: `${path}:2:文本内容` }]);
+  });
+
+  test("reports missing shell or PTY at use time and preserves a pre-launch abort", async () => {
+    const { service, request } = await fixture("missing.exe");
+    await assert.rejects(service.doctor(), /absolute executable path/);
+    await assert.rejects(service.run({ ...request, command: "unused", mode: "pty" }), /PTY mode is unavailable/);
+    await assert.rejects(
+      service.run({ ...request, command: "unused", signal: AbortSignal.abort(new Error("already aborted")) }),
+      /already aborted/,
+    );
+  });
+
+  test("enforces timeout and output limits", async () => {
+    const { service, request } = await fixture();
+    const timedOut = await service.run({ ...request, command: "Start-Sleep -Seconds 25", timeoutMs: 1_500 });
+    assert.equal(timedOut.timedOut, true);
+    const limited = await service.run({
+      ...request,
+      command: "[Console]::Out.Write(('x' * 8192)); Start-Sleep -Seconds 25",
+      maxOutputBytes: 256,
+    });
+    assert.equal(limited.outputLimitExceeded, true);
+    assert.equal(limited.capturedBytes, 256);
+  });
+
+  test("aborts the interpreter and its running child", { timeout: 30_000 }, async () => {
+    const { service, request } = await fixture();
+    const abort = new AbortController();
+    let childPid: number | undefined;
+    let output = "";
+    try {
+      const result = await service.run({
+        ...request,
+        command: "& $env:PSPORE_TEST_NODE -e 'console.log(process.pid); setInterval(function(){}, 500)'",
+        envDelta: { PSPORE_TEST_NODE: process.execPath },
+        signal: abort.signal,
+      }, ({ stream, data }) => {
+        if (stream !== "stdout") return;
+        output += data;
+        const pid = /^\s*(\d+)\s*[\r\n]/.exec(output)?.[1];
+        if (!pid) return;
+        childPid = Number(pid);
+        abort.abort();
+      });
+      assert.ok(childPid, result.stderr);
+      assert.equal(result.aborted, true);
+      for (let i = 0; i < 10 && isProcessRunning(childPid); i++) await delay(50);
+      assert.equal(isProcessRunning(childPid), false);
+    } finally {
+      if (childPid && isProcessRunning(childPid)) process.kill(childPid, "SIGKILL");
+    }
+  });
+});
+
+function isProcessRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ESRCH") return false;
+    throw error;
+  }
+}

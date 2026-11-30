@@ -1,5 +1,9 @@
 # Module: Electron Desktop
 
+## Windows 便携桌面
+
+`pSpore.exe` 与控制台 Node 共享 `resources/app/dist`。桌面主进程用 Electron shell 打开/定位通过校验的本地目标。Windows 成品自测通过 GUI 的鼠标事件、键盘输入与窗口捕获验证和 CLI 的连接，并输出指定视口的截图。
+
 ## 2026-11-24 0.1.45/0.1.46 界面美化与提示修正
 
 - 压缩卡：图标改为三行“文本收拢”线条（仍沿用 `.compaction-sheet` 类与 `context-fold` 动画，reduced-motion 下为 none）；步骤改为编号徽标 + 文案的三列网格（完成 ✓、进行中脉冲）；耗时为胶囊；成功/失败/中止/无需压缩各有边框与色调。

@@ -1,5 +1,11 @@
 # Architecture
 
+## Windows 10 x64 试用版（2026-11-30）
+
+GUI、TUI 与 CLI 在 `createUserService` 处选择平台生命周期。Windows 在当前登录会话启动包内控制台 Node，正常客户端退出后保留 Daemon，协议停止或用户注销时结束。Linux 使用原 systemd user service。Windows 私有本机通讯使用 loopback、每实例密钥和 TLS-PSK，命名管道仅用于单实例互斥。POSIX socket 和 Windows 实现承载同一 v1 协议。Node 文件工具、Pi 会话、Kernel、审批与调度共用。
+
+详细设计和验收范围见 [Windows 10 设计](../docs/windows-10.md)。
+
 ## 2026-11-24 长命令不阻塞同一连接
 
 - `LocalGateway` 对每个连接默认严格按帧顺序处理命令。`DETACHED_COMMANDS`（目前只有 `session.compact`）改为后台执行、完成后再回响应，后续帧照常处理；同一会话的先后顺序仍由 `AgentApplication#serializeSession` 保证。

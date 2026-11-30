@@ -8,7 +8,7 @@
  */
 import { parseMarkdown, } from "../../ui/shared/markdown.js";
 import { blockKeysOf, commonBlockPrefix } from "../../ui/shared/markdown-stream.js";
-import { localTextParts } from "../../ui/shared/local-links.js";
+import { isLocalPathLink, isWindowsDrivePath, localTextParts } from "../../ui/shared/local-links.js";
 import { t } from "./i18n.js";
 const ALIGNMENT_CLASS = {
     left: "md-align-left",
@@ -228,7 +228,7 @@ function appendInline(container, nodes, linkifyText = true) {
                 container.append(element("br"));
                 break;
             case "code": {
-                const local = node.value.startsWith("/") || node.value.startsWith("file:///");
+                const local = node.value.startsWith("/") || node.value.startsWith("file:///") || isWindowsDrivePath(node.value);
                 if (local) {
                     mountLocalPath(container, node.value, (button) => {
                         button.classList.add("md-code-span");
@@ -260,8 +260,7 @@ function appendInline(container, nodes, linkifyText = true) {
                 break;
             }
             case "link": {
-                const local = node.href.startsWith("/") || node.href.startsWith("file:");
-                if (local) {
+                if (isLocalPathLink(node.href)) {
                     mountLocalPath(container, node.href, (button) => {
                         button.title = node.href;
                         appendInline(button, node.children, false);

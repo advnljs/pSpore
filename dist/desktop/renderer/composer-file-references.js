@@ -1,3 +1,4 @@
+import { isWindowsDrivePath, isWindowsLocalPath } from "../../ui/shared/local-links.js";
 import { t } from "./i18n.js";
 export const MAX_COMPOSER_FILE_REFERENCES = 32;
 export const MAX_COMPOSER_MESSAGE_LENGTH = 65_536;
@@ -5,11 +6,12 @@ const MAX_REFERENCE_PATH_LENGTH = 4_096;
 const UNSAFE_PATH_CHARACTERS = /[\u0000-\u001f\u007f]/;
 /**
  * Electron returns an absolute path for an operating-system-backed File. Keep
- * only bounded Linux paths so a dropped browser-created File cannot become an
+ * only bounded absolute paths so a dropped browser-created File cannot become an
  * ambiguous prompt reference.
  */
 export function composerFileReference(path, kind) {
-    if (!path.startsWith("/") || path.length > MAX_REFERENCE_PATH_LENGTH || UNSAFE_PATH_CHARACTERS.test(path)) {
+    if ((!path.startsWith("/") && !isWindowsLocalPath(path)) ||
+        path.length > MAX_REFERENCE_PATH_LENGTH || UNSAFE_PATH_CHARACTERS.test(path)) {
         return undefined;
     }
     return { path, kind };
@@ -45,6 +47,10 @@ export function composeMessageWithFileReferences(text, references, maximumLength
     return message;
 }
 export function composerFileReferenceName(path) {
+    if (isWindowsDrivePath(path)) {
+        const [drive, ...components] = path.split(/[\\/]/).filter(Boolean);
+        return components.at(-1) ?? `${drive}\\`;
+    }
     const withoutTrailingSlash = path.length > 1 ? path.replace(/\/+$/u, "") : path;
     const separator = withoutTrailingSlash.lastIndexOf("/");
     return withoutTrailingSlash.slice(separator + 1) || withoutTrailingSlash;

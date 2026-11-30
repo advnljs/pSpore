@@ -1,13 +1,13 @@
-import { access, mkdir, mkdtemp, readFile, rm, unlink } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { parseConfig } from "../config/config.js";
 import { atomicWriteFile, atomicWriteJson } from "../storage/atomic.js";
 import { loadConfig } from "../storage/home.js";
-import { decodeLlmSettingsUpdate, PROVIDER_OPTIONS, RESERVED_HEADER_NAMES, } from "./llm-settings.js";
+import { decodeLlmSettingsUpdate, isCustomHeaderName, PROVIDER_OPTIONS, RESERVED_HEADER_NAMES, } from "./llm-settings.js";
+import { apiKeyCredentialPath, cookieCredentialPath, credentialReference, headerCredentialPath, isManagedCredentialReference, modelConfigRecord as record, readModelsFile, } from "./managed-model-credentials.js";
 const DEFAULT_PROVIDER = "deepseek";
 const DEFAULT_MODEL = "deepseek-v4-flash";
-const MAX_MODELS_FILE_BYTES = 1_048_576;
 const SUPPORTED_APIS = new Set([
     "openai-completions",
     "openai-responses",
@@ -17,9 +17,11 @@ const SUPPORTED_APIS = new Set([
 export class LlmSettingsService {
     #home;
     #paths;
-    constructor(home, paths) {
+    #platform;
+    constructor(home, paths, platform = process.platform) {
         this.#home = home;
         this.#paths = paths;
+        this.#platform = platform;
     }
     /**
      * Mirrors the daemon's own gate: without a persisted model it answers every prompt
@@ -79,7 +81,7 @@ export class LlmSettingsService {
         const headers = record(providerConfig?.["headers"]) ?? {};
         const settings = [];
         for (const name of Object.keys(headers)) {
-            if (RESERVED_HEADER_NAMES.includes(name.toLowerCase()))
+            if (!isCustomHeaderName(name) || RESERVED_HEADER_NAMES.includes(name.toLowerCase()))
                 continue;
             const path = this.#headerPath(provider, name);
             settings.push({ name, hasValue: await exists(path), path });
@@ -87,7 +89,7 @@ export class LlmSettingsService {
         return settings;
     }
     #headerPath(provider, name) {
-        return join(this.#paths.credentials, `${provider}.header-${name.toLowerCase()}`);
+        return headerCredentialPath(this.#paths.credentials, provider, name);
     }
     async save(update) {
         update = decodeLlmSettingsUpdate(update);
@@ -118,14 +120,14 @@ export class LlmSettingsService {
                 delete providerConfig["models"];
         }
         if (update.apiKey || (credentialExists && !update.clearApiKey)) {
-            providerConfig["apiKey"] = credentialCommand(credentialPath);
+            providerConfig["apiKey"] = credentialReference(credentialPath, this.#platform);
         }
-        else if (update.clearApiKey && isManagedCredentialCommand(providerConfig["apiKey"], credentialPath)) {
+        else if (update.clearApiKey && isManagedCredentialReference(providerConfig["apiKey"], credentialPath, this.#platform)) {
             delete providerConfig["apiKey"];
         }
         const headers = { ...(record(providerConfig["headers"]) ?? {}) };
         if (update.cookie || (cookieExists && !update.clearCookie)) {
-            headers["Cookie"] = credentialCommand(cookiePath);
+            headers["Cookie"] = credentialReference(cookiePath, this.#platform);
         }
         else {
             delete headers["Cookie"];
@@ -141,7 +143,8 @@ export class LlmSettingsService {
                     continue;
                 if (kept.has(name.toLowerCase()))
                     continue;
-                headerRemovals.push(this.#headerPath(update.provider, name));
+                if (isCustomHeaderName(name))
+                    headerRemovals.push(this.#headerPath(update.provider, name));
                 delete headers[name];
             }
             for (const header of update.customHeaders) {
@@ -156,7 +159,17 @@ export class LlmSettingsService {
                     if (existing !== header.name && existing.toLowerCase() === header.name.toLowerCase())
                         delete headers[existing];
                 }
-                headers[header.name] = credentialCommand(path);
+                headers[header.name] = credentialReference(path, this.#platform);
+            }
+        }
+        else if (this.#platform === "win32") {
+            for (const name of Object.keys(headers)) {
+                if (!isCustomHeaderName(name) || RESERVED_HEADER_NAMES.includes(name.toLowerCase()))
+                    continue;
+                const path = this.#headerPath(update.provider, name);
+                if (isManagedCredentialReference(headers[name], path, this.#platform)) {
+                    headers[name] = credentialReference(path, this.#platform);
+                }
             }
         }
         if (Object.keys(headers).length > 0)
@@ -214,26 +227,8 @@ export class LlmSettingsService {
             await unlink(path).catch(ignoreMissingFile);
         return this.get();
     }
-    async #readModels() {
-        const path = this.#modelsPath();
-        let source;
-        try {
-            source = await readFile(path, "utf8");
-        }
-        catch (error) {
-            if (isNodeError(error) && error.code === "ENOENT")
-                return { providers: {} };
-            throw error;
-        }
-        if (Buffer.byteLength(source, "utf8") > MAX_MODELS_FILE_BYTES) {
-            throw new Error("models.json is too large to edit safely from pSpore settings");
-        }
-        const parsed = JSON.parse(source);
-        const root = record(parsed);
-        const providers = record(root?.["providers"]);
-        if (!root || !providers)
-            throw new Error("models.json must contain a providers object");
-        return { ...root, providers };
+    #readModels() {
+        return readModelsFile(this.#modelsPath());
     }
     async #validateModel(models, provider, model) {
         const temporaryDirectory = await mkdtemp(join(this.#paths.agentDir, ".settings-validate-"));
@@ -257,19 +252,21 @@ export class LlmSettingsService {
     async #hasApiKey(path, providerConfig) {
         if (await exists(path))
             return true;
-        return typeof providerConfig?.["apiKey"] === "string" && providerConfig["apiKey"].length > 0;
+        const value = providerConfig?.["apiKey"];
+        return typeof value === "string" && value.length > 0 && !isManagedCredentialReference(value, path, this.#platform);
     }
     async #hasCookie(path, providerConfig) {
         if (await exists(path))
             return true;
         const headers = record(providerConfig?.["headers"]);
-        return typeof headers?.["Cookie"] === "string" && headers["Cookie"].length > 0;
+        const value = headers?.["Cookie"];
+        return typeof value === "string" && value.length > 0 && !isManagedCredentialReference(value, path, this.#platform);
     }
     #credentialPath(provider) {
-        return join(this.#paths.credentials, `${provider}.api-key`);
+        return apiKeyCredentialPath(this.#paths.credentials, provider);
     }
     #cookiePath(provider) {
-        return join(this.#paths.credentials, `${provider}.cookie`);
+        return cookieCredentialPath(this.#paths.credentials, provider);
     }
     #modelsPath() {
         return join(this.#paths.agentDir, "models.json");
@@ -298,18 +295,6 @@ function providerOption(value) {
     if (PROVIDER_OPTIONS.includes(value))
         return value;
     throw new Error(`Unsupported provider ${value}; choose deepseek, openai, or custom-openai`);
-}
-function credentialCommand(path) {
-    return `!cat -- ${shellQuote(path)}`;
-}
-function isManagedCredentialCommand(value, path) {
-    return value === credentialCommand(path);
-}
-function shellQuote(value) {
-    return `'${value.replaceAll("'", `'"'"'`)}'`;
-}
-function record(value) {
-    return typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined;
 }
 async function exists(path) {
     try {

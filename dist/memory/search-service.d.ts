@@ -29,10 +29,24 @@ export interface SearchServiceOptions {
     chunkTargetTokens?: number;
     chunkOverlapTokens?: number;
 }
+export interface ExactTextSearchOptions {
+    query: string;
+    path: string;
+    glob?: string;
+    maxResults: number;
+    maxOutputBytes: number;
+}
 export declare class SearchService {
     #private;
     constructor(options: SearchServiceOptions);
     search(query: SearchQuery, signal?: AbortSignal): Promise<SearchHit[]>;
     ensureIndexed(signal?: AbortSignal): Promise<void>;
 }
+/** File/line exact matching for standalone tools on hosts without ripgrep. */
+export declare function searchExactText(options: ExactTextSearchOptions, signal?: AbortSignal): Promise<{
+    output: string;
+    matchCount: number;
+    capturedBytes: number;
+    truncated: boolean;
+}>;
 //# sourceMappingURL=search-service.d.ts.map

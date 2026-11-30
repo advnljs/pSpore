@@ -2,6 +2,7 @@ import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { defaultConfig, parseConfig, withConfigDefaults, type PsporeConfig } from "../config/config.js";
+import { assertWindowsPrivateFile, prepareWindowsPrivateHome } from "../platform/windows-private-storage.js";
 import { atomicWriteJson } from "./atomic.js";
 
 export interface PsporePaths {
@@ -58,7 +59,7 @@ export function psporePaths(home: string, workspace?: string): PsporePaths {
     cache: join(home, "cache", "search"),
     run,
     agentDir: join(state, "pi"),
-    socket: join(run, "daemon.sock"),
+    socket: join(run, process.platform === "win32" ? "daemon.transport.json" : "daemon.sock"),
     endpoint: join(run, "endpoint.json"),
     lock: join(run, "daemon.lock"),
   };
@@ -67,8 +68,12 @@ export function psporePaths(home: string, workspace?: string): PsporePaths {
 export async function initializePsporeHome(home: string): Promise<{ paths: PsporePaths; created: string[] }> {
   const initialPaths = psporePaths(home);
   const created: string[] = [];
-  await mkdir(home, { recursive: true, mode: 0o700 });
-  await chmod(home, 0o700);
+  if (process.platform === "win32") {
+    await prepareWindowsPrivateHome(home);
+  } else {
+    await mkdir(home, { recursive: true, mode: 0o700 });
+    await chmod(home, 0o700);
+  }
 
   let config: PsporeConfig;
   try {
@@ -104,7 +109,7 @@ export async function initializePsporeHome(home: string): Promise<{ paths: Pspor
   ];
   for (const directory of directories) {
     await mkdir(directory, { recursive: true, mode: 0o700 });
-    await chmod(directory, 0o700);
+    if (process.platform !== "win32") await chmod(directory, 0o700);
   }
 
   for (const [name, content] of Object.entries(WORKSPACE_TEMPLATES)) {
@@ -153,6 +158,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 export async function loadConfig(home: string): Promise<PsporeConfig> {
   const path = psporePaths(home).config;
+  if (process.platform === "win32") await assertWindowsPrivateFile(path);
   const value: unknown = JSON.parse(await readFile(path, "utf8"));
   return parseConfig(value, home);
 }

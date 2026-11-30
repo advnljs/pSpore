@@ -9,6 +9,7 @@ export interface ServiceRuntimeIdentity {
   argvEntry?: string;
   moduleUrl: string;
   electron?: boolean;
+  resourcesPath?: string;
 }
 
 /** Build a stable service command for npm, source builds, SEA, or Electron packages. */
@@ -21,11 +22,14 @@ export async function serviceLaunchSpec(
   if (identity.electron) {
     const cliEntry = fileURLToPath(new URL("../cli/main.js", identity.moduleUrl));
     await requireReadableEntry(cliEntry);
+    const bundledNode = process.platform === "win32" && identity.resourcesPath
+      ? resolve(identity.resourcesPath, "node", "node.exe") : undefined;
+    if (bundledNode) await access(bundledNode);
     return {
-      executable,
+      executable: bundledNode ?? executable,
       args: [cliEntry, "--home", resolve(home), "daemon"],
       workingDirectory: resolve(workspace),
-      environment: { ELECTRON_RUN_AS_NODE: "1" },
+      ...(bundledNode ? {} : { environment: { ELECTRON_RUN_AS_NODE: "1" } }),
     };
   }
 
@@ -68,4 +72,12 @@ function isSingleExecutableRuntime(argvEntry: string | undefined, executable: st
   if (fileURLToPath(moduleUrl) === executable) return true;
   if (!argvEntry) return false;
   return resolve(argvEntry) === executable;
+}
+
+/** Only the console runtime inside our portable layout may dispatch to its sibling GUI. */
+export function portableWindowsDesktop(moduleUrl: string, execPath: string): string | undefined {
+  if (process.platform !== "win32") return undefined;
+  const resources = fileURLToPath(new URL("../../../", moduleUrl));
+  const node = resolve(resources, "node", "node.exe");
+  return resolve(execPath).toLowerCase() === node.toLowerCase() ? resolve(resources, "..", "pSpore.exe") : undefined;
 }

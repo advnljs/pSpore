@@ -1,5 +1,11 @@
 # Project Navigation
 
+## Windows 10 x64（2026-11-30）
+
+- `docs/windows-10.md` 记录平台边界和验收条件。`src/service/user-service.ts` 选择生命周期实现，`src/platform/` 包含 NTFS 与认证本地传输。
+- `npm run package:windows` 构建包含 Node、Electron、GUI 和 CLI 的 `release-dist/*-win32-x64.zip`。解压后通过 `pSpore.exe`、`pspore.cmd`、`p-spore.cmd` 启动。
+- `scripts/windows/` 和 `.github/workflows/package-windows.yml` 提供打包与 Windows 验收。解压后运行 `windows-smoke.cmd` 收集应用窗口截图及报告。
+
 ## 2026-11-24 真实桌面 GUI 验证（本机 VM）
 
 - 本机 Mac 用 pSpore 专用 Colima VM：`LIMA_HOME=~/Library/pSporeVM/_lima <xiaomi tools>/limactl shell colima-pspore -- bash -c '...'`，启动 `COLIMA_HOME=~/Library/pSporeVM <tools>/colima start pspore`（PATH 需含 tools 目录，否则 colima 找不到 limactl）。VM 已装 openbox、stalonetray、x11-utils。

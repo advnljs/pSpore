@@ -1,0 +1,1 @@
+{"version":3,"file":"windows-smoke.d.ts","sourceRoot":"","sources":["../../src/desktop/windows-smoke.ts"],"names":[],"mappings":"AAEA,OAAO,KAAK,EAAE,aAAa,EAAE,MAAM,UAAU,CAAC;AAC9C,OAAO,KAAK,EAAE,YAAY,EAAE,MAAM,oBAAoB,CAAC;AAGvD,oFAAoF;AACpF,wBAAsB,eAAe,CAAC,MAAM,EAAE,aAAa,EAAE,MAAM,EAAE,YAAY,EAAE,SAAS,EAAE,MAAM,GAAG,OAAO,CAAC,IAAI,CAAC,CAuCnH"}

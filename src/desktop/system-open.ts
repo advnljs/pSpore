@@ -72,8 +72,14 @@ export function launchCommand(command: string, args: readonly string[], graceMs 
   });
 }
 
-export function openLocalItem(targetPath: string): Promise<void> {
-  return launchCommand("xdg-open", [targetPath]);
+export async function openLocalItem(targetPath: string): Promise<void> {
+  if (process.platform === "win32") {
+    const { shell } = await import("electron");
+    const error = await shell.openPath(targetPath);
+    if (error) throw new Error(error);
+    return;
+  }
+  await launchCommand("xdg-open", [targetPath]);
 }
 
 /**
@@ -81,6 +87,11 @@ export function openLocalItem(targetPath: string): Promise<void> {
  * that service is missing, the parent directory is opened instead.
  */
 export async function revealLocalItem(targetPath: string): Promise<void> {
+  if (process.platform === "win32") {
+    const { shell } = await import("electron");
+    shell.showItemInFolder(targetPath);
+    return;
+  }
   try {
     await launchCommand("gdbus", fileManagerShowItemsArgs(targetPath), 1_000);
     return;

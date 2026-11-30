@@ -6,6 +6,7 @@ export interface ProtocolClientOptions {
     cursors?: Record<string, number>;
     maxFrameBytes?: number;
     maxServerMessageBytes?: number;
+    connectTimeoutMs?: number;
     idFactory?: () => string;
 }
 export declare class ProtocolClient {

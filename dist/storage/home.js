@@ -1,6 +1,7 @@
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { defaultConfig, parseConfig, withConfigDefaults } from "../config/config.js";
+import { assertWindowsPrivateFile, prepareWindowsPrivateHome } from "../platform/windows-private-storage.js";
 import { atomicWriteJson } from "./atomic.js";
 const WORKSPACE_TEMPLATES = {
     "AGENTS.md": "# Workspace Rules\n\nAdd workspace-specific operating rules here.\n",
@@ -32,7 +33,7 @@ export function psporePaths(home, workspace) {
         cache: join(home, "cache", "search"),
         run,
         agentDir: join(state, "pi"),
-        socket: join(run, "daemon.sock"),
+        socket: join(run, process.platform === "win32" ? "daemon.transport.json" : "daemon.sock"),
         endpoint: join(run, "endpoint.json"),
         lock: join(run, "daemon.lock"),
     };
@@ -40,8 +41,13 @@ export function psporePaths(home, workspace) {
 export async function initializePsporeHome(home) {
     const initialPaths = psporePaths(home);
     const created = [];
-    await mkdir(home, { recursive: true, mode: 0o700 });
-    await chmod(home, 0o700);
+    if (process.platform === "win32") {
+        await prepareWindowsPrivateHome(home);
+    }
+    else {
+        await mkdir(home, { recursive: true, mode: 0o700 });
+        await chmod(home, 0o700);
+    }
     let config;
     try {
         config = await upgradeConfigInPlace(home, initialPaths.config);
@@ -77,7 +83,8 @@ export async function initializePsporeHome(home) {
     ];
     for (const directory of directories) {
         await mkdir(directory, { recursive: true, mode: 0o700 });
-        await chmod(directory, 0o700);
+        if (process.platform !== "win32")
+            await chmod(directory, 0o700);
     }
     for (const [name, content] of Object.entries(WORKSPACE_TEMPLATES)) {
         const path = join(paths.workspace, name);
@@ -128,6 +135,8 @@ function isPlainObject(value) {
 }
 export async function loadConfig(home) {
     const path = psporePaths(home).config;
+    if (process.platform === "win32")
+        await assertWindowsPrivateFile(path);
     const value = JSON.parse(await readFile(path, "utf8"));
     return parseConfig(value, home);
 }

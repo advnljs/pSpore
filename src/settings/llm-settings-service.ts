@@ -1,4 +1,4 @@
-import { access, mkdir, mkdtemp, readFile, rm, unlink } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -8,6 +8,7 @@ import { atomicWriteFile, atomicWriteJson } from "../storage/atomic.js";
 import { loadConfig, type PsporePaths } from "../storage/home.js";
 import {
   decodeLlmSettingsUpdate,
+  isCustomHeaderName,
   PROVIDER_OPTIONS,
   RESERVED_HEADER_NAMES,
   type CustomHeaderSetting,
@@ -16,14 +17,19 @@ import {
   type ModelApi,
   type ProviderOption,
 } from "./llm-settings.js";
-
-interface ModelsFile {
-  providers: Record<string, unknown>;
-}
+import {
+  apiKeyCredentialPath,
+  cookieCredentialPath,
+  credentialReference,
+  headerCredentialPath,
+  isManagedCredentialReference,
+  modelConfigRecord as record,
+  readModelsFile,
+  type ModelsFile,
+} from "./managed-model-credentials.js";
 
 const DEFAULT_PROVIDER = "deepseek";
 const DEFAULT_MODEL = "deepseek-v4-flash";
-const MAX_MODELS_FILE_BYTES = 1_048_576;
 const SUPPORTED_APIS = new Set<ModelApi>([
   "openai-completions",
   "openai-responses",
@@ -34,10 +40,12 @@ const SUPPORTED_APIS = new Set<ModelApi>([
 export class LlmSettingsService {
   readonly #home: string;
   readonly #paths: PsporePaths;
+  readonly #platform: NodeJS.Platform;
 
-  constructor(home: string, paths: PsporePaths) {
+  constructor(home: string, paths: PsporePaths, platform = process.platform) {
     this.#home = home;
     this.#paths = paths;
+    this.#platform = platform;
   }
 
   /**
@@ -96,19 +104,19 @@ export class LlmSettingsService {
    * the values live one file each, so what comes back says a value exists
    * without carrying it.
    */
-  async #customHeaders(provider: string, providerConfig: Record<string, unknown> | undefined): Promise<CustomHeaderSetting[]> {
+  async #customHeaders(provider: ProviderOption, providerConfig: Record<string, unknown> | undefined): Promise<CustomHeaderSetting[]> {
     const headers = record(providerConfig?.["headers"]) ?? {};
     const settings: CustomHeaderSetting[] = [];
     for (const name of Object.keys(headers)) {
-      if (RESERVED_HEADER_NAMES.includes(name.toLowerCase())) continue;
+      if (!isCustomHeaderName(name) || RESERVED_HEADER_NAMES.includes(name.toLowerCase())) continue;
       const path = this.#headerPath(provider, name);
       settings.push({ name, hasValue: await exists(path), path });
     }
     return settings;
   }
 
-  #headerPath(provider: string, name: string): string {
-    return join(this.#paths.credentials, `${provider}.header-${name.toLowerCase()}`);
+  #headerPath(provider: ProviderOption, name: string): string {
+    return headerCredentialPath(this.#paths.credentials, provider, name);
   }
 
   async save(update: LlmSettingsUpdate): Promise<LlmSettings> {
@@ -136,14 +144,14 @@ export class LlmSettingsService {
     }
 
     if (update.apiKey || (credentialExists && !update.clearApiKey)) {
-      providerConfig["apiKey"] = credentialCommand(credentialPath);
-    } else if (update.clearApiKey && isManagedCredentialCommand(providerConfig["apiKey"], credentialPath)) {
+      providerConfig["apiKey"] = credentialReference(credentialPath, this.#platform);
+    } else if (update.clearApiKey && isManagedCredentialReference(providerConfig["apiKey"], credentialPath, this.#platform)) {
       delete providerConfig["apiKey"];
     }
 
     const headers = { ...(record(providerConfig["headers"]) ?? {}) };
     if (update.cookie || (cookieExists && !update.clearCookie)) {
-      headers["Cookie"] = credentialCommand(cookiePath);
+      headers["Cookie"] = credentialReference(cookiePath, this.#platform);
     } else {
       delete headers["Cookie"];
     }
@@ -156,7 +164,7 @@ export class LlmSettingsService {
       for (const name of Object.keys(headers)) {
         if (RESERVED_HEADER_NAMES.includes(name.toLowerCase())) continue;
         if (kept.has(name.toLowerCase())) continue;
-        headerRemovals.push(this.#headerPath(update.provider, name));
+        if (isCustomHeaderName(name)) headerRemovals.push(this.#headerPath(update.provider, name));
         delete headers[name];
       }
       for (const header of update.customHeaders) {
@@ -169,7 +177,15 @@ export class LlmSettingsService {
         for (const existing of Object.keys(headers)) {
           if (existing !== header.name && existing.toLowerCase() === header.name.toLowerCase()) delete headers[existing];
         }
-        headers[header.name] = credentialCommand(path);
+        headers[header.name] = credentialReference(path, this.#platform);
+      }
+    } else if (this.#platform === "win32") {
+      for (const name of Object.keys(headers)) {
+        if (!isCustomHeaderName(name) || RESERVED_HEADER_NAMES.includes(name.toLowerCase())) continue;
+        const path = this.#headerPath(update.provider, name);
+        if (isManagedCredentialReference(headers[name], path, this.#platform)) {
+          headers[name] = credentialReference(path, this.#platform);
+        }
       }
     }
     if (Object.keys(headers).length > 0) providerConfig["headers"] = headers;
@@ -226,23 +242,8 @@ export class LlmSettingsService {
     return this.get();
   }
 
-  async #readModels(): Promise<ModelsFile> {
-    const path = this.#modelsPath();
-    let source: string;
-    try {
-      source = await readFile(path, "utf8");
-    } catch (error) {
-      if (isNodeError(error) && error.code === "ENOENT") return { providers: {} };
-      throw error;
-    }
-    if (Buffer.byteLength(source, "utf8") > MAX_MODELS_FILE_BYTES) {
-      throw new Error("models.json is too large to edit safely from pSpore settings");
-    }
-    const parsed: unknown = JSON.parse(source);
-    const root = record(parsed);
-    const providers = record(root?.["providers"]);
-    if (!root || !providers) throw new Error("models.json must contain a providers object");
-    return { ...root, providers } as ModelsFile;
+  #readModels(): Promise<ModelsFile> {
+    return readModelsFile(this.#modelsPath());
   }
 
   async #validateModel(models: ModelsFile, provider: string, model: string): Promise<void> {
@@ -265,21 +266,23 @@ export class LlmSettingsService {
 
   async #hasApiKey(path: string, providerConfig: Record<string, unknown> | undefined): Promise<boolean> {
     if (await exists(path)) return true;
-    return typeof providerConfig?.["apiKey"] === "string" && providerConfig["apiKey"].length > 0;
+    const value = providerConfig?.["apiKey"];
+    return typeof value === "string" && value.length > 0 && !isManagedCredentialReference(value, path, this.#platform);
   }
 
   async #hasCookie(path: string, providerConfig: Record<string, unknown> | undefined): Promise<boolean> {
     if (await exists(path)) return true;
     const headers = record(providerConfig?.["headers"]);
-    return typeof headers?.["Cookie"] === "string" && headers["Cookie"].length > 0;
+    const value = headers?.["Cookie"];
+    return typeof value === "string" && value.length > 0 && !isManagedCredentialReference(value, path, this.#platform);
   }
 
-  #credentialPath(provider: string): string {
-    return join(this.#paths.credentials, `${provider}.api-key`);
+  #credentialPath(provider: ProviderOption): string {
+    return apiKeyCredentialPath(this.#paths.credentials, provider);
   }
 
-  #cookiePath(provider: string): string {
-    return join(this.#paths.credentials, `${provider}.cookie`);
+  #cookiePath(provider: ProviderOption): string {
+    return cookieCredentialPath(this.#paths.credentials, provider);
   }
 
   #modelsPath(): string {
@@ -309,22 +312,6 @@ function modelApi(value: unknown): ModelApi {
 function providerOption(value: string): ProviderOption {
   if (PROVIDER_OPTIONS.includes(value as ProviderOption)) return value as ProviderOption;
   throw new Error(`Unsupported provider ${value}; choose deepseek, openai, or custom-openai`);
-}
-
-function credentialCommand(path: string): string {
-  return `!cat -- ${shellQuote(path)}`;
-}
-
-function isManagedCredentialCommand(value: unknown, path: string): boolean {
-  return value === credentialCommand(path);
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", `'"'"'`)}'`;
-}
-
-function record(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
 async function exists(path: string): Promise<boolean> {

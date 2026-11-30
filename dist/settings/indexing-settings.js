@@ -21,7 +21,7 @@ export function decodeIndexingSettingsUpdate(value, label = "indexing settings")
     for (const [index, directory] of directories.entries()) {
         // Only absolute paths: the daemon resolves nothing on the client's behalf,
         // and a relative path would silently mean a different directory to each.
-        if (!directory.startsWith("/")) {
+        if (!directory.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(directory)) {
             throw new Error(`${label}.directories[${index}] must be an absolute path`);
         }
     }

@@ -1,5 +1,14 @@
 # Overall Progress
 
+## 2026-11-30 11:12 CST — Windows 10 x64 本地候选版 0.1.48
+
+- 已同步 origin/main，基于含三个既有文档提交的 2bc32a4 开始独立分支。三名 GPT-6.2 Sol xhigh 子 agent 并行实现私有运行时、系统工具、便携打包，主 agent 负责生命周期、端到端联调与核验。
+- 新增每用户按需 Daemon、固定回环 TLS-PSK、本机 NTFS DACL 核验、内嵌 Node、共用 GUI/TUI/CLI、Windows shell 管道和可运行的成品验收入口。用 Node 读取设置管理的凭据并交给现有 Pi SDK。核心 Kernel、调度协议、会话模型保持同源。主要入口见 nav.md 和 docs/windows-10.md。
+- 已验证：macOS arm64 的 npm run build、npm run typecheck 通过。项目专用 Linux VM 的 npm run check 共 353 项，345 通过、8 项平台跳过；包括真实 CLI Daemon 启停、复用及重启。Mac 与 Linux 构建输出比对 589 文件一致（按发行文件边界）。Linux Electron 43 回归已实跑，主内容 1920 × 1080；Linux VM 使用项目原有的容器 smoke 启动参数。另用 Electron 43 自带 TLS 客户端连接 Node 本机服务，实际完成认证并读到测试数据。
+- 交叉构建成品 ZIP 为 232,895,171 字节，SHA-256 `5246e2591a0069559a3b3fffc686605ec36de55ee48e7561b59c1402d9595861`。归档 CRC、302 个应用构建文件逐字节一致性、4 个原生插件的 PE x64 架构、随包 Node/Electron 和两种验收入口均已核对。
+- 本地 npm 候选 tarball 含 592 个文件，逐项匹配 Git 发行清单，SHA-512 integrity 为 `sha512-j9HPpWnV5KBqm9MxbsUe+eZMWm0iHGI0N/02Y0JZwvCqTMWbXpuzS8NRzBC1IAv1XtsuPvsDlarcYwjf+UTosA==`。Linux 仓库外全新 prefix 安装，两别名、隔离 Daemon、doctor、创建会话及重启恢复同一 ID 均通过。此过程发现并修正成品自测缺少模型配置，测试使用离线回环占位模型。
+- 状态：Windows 原生验收、npm 发布与 registry 安装验收另行记录。创建本地候选版时尚无已验证的 Windows 桌面截图。
+
 ## 2026-11-24 14:49 CST — README 顶部加入面向读者的 star 邀请
 
 - 阶段目标：用户确认后，在中英文 README 简介下方各加一句邀请读者在 GitHub 点 star 的话（只面向人类读者，不含任何给 AI agent 的指令）。

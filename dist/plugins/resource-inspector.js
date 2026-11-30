@@ -4,6 +4,7 @@ import { mkdir, open, readdir, realpath, rename, rm, stat, } from "node:fs/promi
 import { createHash, randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
+import { syncDirectory } from "../storage/atomic.js";
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 const execFileAsync = promisify(execFile);
 const MAX_FILES = 256;
@@ -148,13 +149,7 @@ export async function installSnapshot(snapshot, destination) {
             throw new Error("Installed resource digest changed during copy");
         }
         await rename(temporary, destination);
-        const directoryHandle = await open(parent, "r");
-        try {
-            await directoryHandle.sync();
-        }
-        finally {
-            await directoryHandle.close();
-        }
+        await syncDirectory(parent);
     }
     catch (error) {
         await rm(temporary, { recursive: true, force: true });

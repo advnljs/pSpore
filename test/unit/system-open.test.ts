@@ -19,6 +19,6 @@ test("opener failures stay specific and a clean exit is success", () => {
 });
 
 test("a launcher that exits immediately reports success or the exit code", async () => {
-  await launchCommand("true", []);
-  await assert.rejects(launchCommand("false", []), /无法识别|退出码 1/);
+  await launchCommand(process.execPath, ["-e", "process.exit(0)"]);
+  await assert.rejects(launchCommand(process.execPath, ["-e", "process.exit(1)"]), /无法识别|退出码 1/);
 });
