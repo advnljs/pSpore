@@ -2,6 +2,8 @@
 setlocal DisableDelayedExpansion
 set "NODE_OPTIONS="
 set "NODE_PATH="
+rem Keep the Windows PowerShell child on its own system modules.
+set "PSModulePath=%SystemRoot%\System32\WindowsPowerShell\v1.0\Modules"
 set "PSPORE_OVERLAY_SOURCE=%~dp0"
 set "PSPORE_OVERLAY_ARGUMENT_ONE=%~1"
 set "PSPORE_OVERLAY_ARGUMENT_TWO=%~2"

@@ -94,8 +94,15 @@ jobs:
           $readme = Join-Path $target 'README-Windows.txt'
           $original = (Get-FileHash -LiteralPath $readme).Hash
           Add-Content -LiteralPath $readme -Value 'Windows overlay smoke marker'
-          & (Join-Path $upgrade '覆盖升级.cmd') $target
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # PowerShell 7 callers can supply a module path unusable by Windows PowerShell 5.1.
+          $previousModulePath = $env:PSModulePath
+          try {
+            $env:PSModulePath = Join-Path $env:RUNNER_TEMP 'pspore-empty-psmodules'
+            & (Join-Path $upgrade '覆盖升级.cmd') $target
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            $env:PSModulePath = $previousModulePath
+          }
           if ((Get-FileHash -LiteralPath $readme).Hash -cne $original) { throw 'Overlay did not restore the packaged README' }
           $after = Get-FileHash -LiteralPath $runtimePaths
           if (Compare-Object $before $after -Property Path, Hash) { throw 'Overlay changed an embedded runtime' }
