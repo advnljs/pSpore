@@ -1,5 +1,10 @@
 # Overall Progress
 
+## 2026-12-01 10:52 CST — 原生 x64 桌面实测与可复现构建
+
+- Windows Server 2022 x64 的 runner 在带空格和中文的安装目录通过 CLI-only 与真实桌面检查。普通原生测试 64 项通过、3 项跳过；CLI-only 21 个步骤、桌面与 CLI 23 个步骤通过。相对创建 GUI 后的首条等待日志，约 1.06 秒确认窗口可见、约 1.13 秒保存首张可读启动卡、约 4.17 秒就绪。GUI 使用独立 home 且事先没有运行 Agent，先前独立 CLI 检查可能预热系统文件缓存，smoke 关闭硬件加速。真实 Win10 默认冷启记录仍单独列出。[Windows 原生 CI](https://github.com/advnljs/pSpore/actions/runs/46563403129)
+- 随后的严格 `dist` 检查发现 313 个文件状态有差异。用打开 `core.autocrlf` 的隔离检出复现相同 313 项；构建器及原生助手的生成文件写 LF，而原先 Git 默认可能检出 CRLF。`.gitattributes` 将源码、公共技能、产物的文本统一 LF，PNG / EXE 明示二进制，CMD 保留 CRLF。再次在全新检出重建，状态无差异，640 个受控 dist 文件逐字节一致。Windows 工作流对属性文件的变更也触发。
+
 ## 2026-12-01 10:44 CST — 原生 Windows ZIP 构建与 Unicode 解压
 
 - Windows runner 使用修正的依赖筛选完成便携 ZIP 构建和 SHA-256 核对，原生测试 64 项通过、3 项跳过、0 失败。后续解压时 runner 自带 tar 把中文目录参数转成了问号。工作流改用 .NET 的 ZipFile 解压到原中文路径，保留带空格和 Unicode 的桌面与 CLI 验收。[原始 Windows 构建结果](https://github.com/advnljs/pSpore/actions/runs/46562569408)

@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - ".gitattributes"
       - ".github/workflows/package-windows.yml"
       - "src/**"
       - "test/**"
@@ -16,6 +17,7 @@ on:
     branches:
       - main
     paths:
+      - ".gitattributes"
       - ".github/workflows/package-windows.yml"
       - "src/**"
       - "test/**"

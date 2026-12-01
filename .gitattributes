@@ -1,1 +1,6 @@
+src/** text=auto eol=lf
+dist/** text=auto eol=lf
+bundled-skills/** text=auto eol=lf
+*.png binary
+*.exe binary
 *.cmd text eol=crlf
