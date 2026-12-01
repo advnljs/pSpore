@@ -31,6 +31,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run typecheck
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test scripts/windows/app-dependencies.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --import tsx --test `
             test/unit/local-links.test.ts `
             test/unit/markdown.test.ts `
@@ -94,13 +96,17 @@ jobs:
           python scripts/windows/verify-archives.py "release-dist/$base.zip" "release-dist/$base-overlay.zip"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $root = Join-Path $env:RUNNER_TEMP 'pSpore Windows 测试'
-          foreach ($name in @("$base.zip", "$base-overlay.zip")) {
+          $extractions = foreach ($name in @("$base.zip", "$base-overlay.zip")) {
             $zip = Get-Item -LiteralPath "release-dist/$name"
             $checksum = (Get-Content -Raw -LiteralPath "$($zip.FullName).sha256").TrimEnd()
             $actual = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($checksum -cne "$actual  $name") { throw "SHA-256 mismatch for $name" }
+            $timer = [System.Diagnostics.Stopwatch]::StartNew()
             [System.IO.Compression.ZipFile]::ExtractToDirectory($zip.FullName, $root)
+            $timer.Stop()
+            [pscustomobject]@{ archive = $name; bytes = $zip.Length; elapsedMs = $timer.ElapsedMilliseconds }
           }
+          $extractions | ConvertTo-Json | Set-Content -LiteralPath 'release-dist/windows-smoke/archive-extraction.json'
           "PSPORE_WINDOWS_TEST_DIR=$(Join-Path $root 'pSpore')" >> $env:GITHUB_ENV
           "PSPORE_WINDOWS_OVERLAY_DIR=$(Join-Path $root 'upgrade')" >> $env:GITHUB_ENV
           "version=$version" >> $env:GITHUB_OUTPUT
@@ -108,6 +114,10 @@ jobs:
       - name: Run the extracted desktop and CLI with the embedded Node
         run: |
           $evidence = Join-Path $env:GITHUB_WORKSPACE 'release-dist/windows-smoke'
+          $node = Join-Path $env:PSPORE_WINDOWS_TEST_DIR 'resources/node/node.exe'
+          & $node scripts/windows/package-runtime-probe.mjs $env:PSPORE_WINDOWS_TEST_DIR |
+            Tee-Object -FilePath (Join-Path $evidence 'dependency-runtime.log')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & (Join-Path $env:PSPORE_WINDOWS_TEST_DIR 'windows-smoke.cmd') --cli-only --output "$evidence"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & (Join-Path $env:PSPORE_WINDOWS_TEST_DIR 'windows-smoke.cmd') --output "$evidence"
