@@ -52,6 +52,7 @@ export class AgentApplication {
     #onError;
     #sessions = new Set();
     #rootSessions = new Map();
+    #deletingSessions = new Set();
     #unsubscribers = new Map();
     #sessionTails = new Map();
     #automation;
@@ -139,7 +140,20 @@ export class AgentApplication {
             case "session.delete": {
                 exactPayload(command.payload, [], command.type);
                 const sessionId = requiredSessionId(command);
-                return this.#serializeSession(sessionId, async () => this.#deleteRootSession(sessionId));
+                if (this.#deletingSessions.has(sessionId)) {
+                    throw new CommandError("session_busy", `Session is already being deleted: ${sessionId}`);
+                }
+                // Reserve deletion before queueing it. A child finishing during
+                // cancellation must not wait to deliver its result on the parent's queue.
+                this.#deletingSessions.add(sessionId);
+                try {
+                    return await this.#serializeSession(sessionId, async () => this.#deleteRootSession(sessionId));
+                }
+                finally {
+                    this.#deletingSessions.delete(sessionId);
+                    if (this.#sessions.has(sessionId))
+                        await this.#agents?.sessionAvailable(sessionId);
+                }
             }
             case "session.prompt": {
                 const payload = exactPayload(command.payload, ["text", "mode"], command.type);
@@ -541,7 +555,7 @@ export class AgentApplication {
         await this.#serializeSession(sessionId, async () => this.#ensureSession(sessionId, cwd, authorization));
     }
     hasAgentSession(sessionId) {
-        return this.#sessions.has(sessionId);
+        return this.#sessions.has(sessionId) && !this.#deletingSessions.has(sessionId);
     }
     async startAgentPrompt(sessionId, text) {
         await this.#serializeSession(sessionId, async () => {

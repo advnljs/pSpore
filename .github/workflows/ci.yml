@@ -95,49 +95,47 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
-      - name: Wait for the native ARM64 build of this commit
+      - name: Wait for native desktop builds of this commit
         if: steps.decide.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # The release workflow rebuilds ARM64 itself, but a tag is immutable:
-          # letting a commit through that cannot build on ARM64 would burn the
-          # version. Reuse the preview build that already runs on main.
-          # This job only starts after `check` finishes, by which point any run
-          # triggered by the same push has long since been created. A commit that
-          # misses the ARM64 path filter therefore needs only a short grace.
+          # Preview builds start on the same push. Check their results before
+          # creating the immutable tag; docs-only commits may miss a path filter.
           DEADLINE=$(( SECONDS + 1800 ))
           FIRST_SEEN_DEADLINE=$(( SECONDS + 120 ))
-          while :; do
-            # `.[0]` on an empty array is null, and jq interpolates that as the
-            # string "null" — `// empty` is what makes "no run for this commit"
-            # actually produce empty output.
-            RUN="$(gh run list --workflow "Package Linux ARM64" --commit "$GITHUB_SHA" \
-              --json status,conclusion --limit 1 \
-              --jq '.[0] // empty | "\(.status) \(.conclusion // "")"' || true)"
-            if [[ -z "$RUN" ]]; then
-              if (( SECONDS > FIRST_SEEN_DEADLINE )); then
-                echo "No ARM64 preview run for ${GITHUB_SHA}; the release workflow will build ARM64 itself."
-                exit 0
+          for WORKFLOW in "Package Linux ARM64" "Package Windows x64"; do
+            while :; do
+              # `.[0]` on an empty array is null, and jq interpolates that as the
+              # string "null" — `// empty` is what makes "no run for this commit"
+              # actually produce empty output.
+              RUN="$(gh run list --workflow "$WORKFLOW" --commit "$GITHUB_SHA" \
+                --json status,conclusion --limit 1 \
+                --jq '.[0] // empty | "\(.status) \(.conclusion // "")"')"
+              if [[ -z "$RUN" ]]; then
+                if (( SECONDS > FIRST_SEEN_DEADLINE )); then
+                  echo "No ${WORKFLOW} run for ${GITHUB_SHA}; the release workflow will build it from the tag."
+                  break
+                fi
+                sleep 15
+                continue
               fi
-              sleep 15
-              continue
-            fi
-            read -r STATUS CONCLUSION <<< "$RUN"
-            if [[ "$STATUS" == "completed" ]]; then
-              if [[ "$CONCLUSION" == "success" ]]; then
-                echo "ARM64 preview build succeeded for ${GITHUB_SHA}."
-                exit 0
+              read -r STATUS CONCLUSION <<< "$RUN"
+              if [[ "$STATUS" == "completed" ]]; then
+                if [[ "$CONCLUSION" == "success" ]]; then
+                  echo "${WORKFLOW} succeeded for ${GITHUB_SHA}."
+                  break
+                fi
+                echo "${WORKFLOW} concluded '${CONCLUSION}'; refusing to tag this commit."
+                exit 1
               fi
-              echo "ARM64 preview build concluded '${CONCLUSION}'; refusing to tag a version that cannot ship on ARM64."
-              exit 1
-            fi
-            if (( SECONDS > DEADLINE )); then
-              echo "Timed out waiting for the ARM64 preview build of ${GITHUB_SHA}."
-              exit 1
-            fi
-            sleep 20
+              if (( SECONDS > DEADLINE )); then
+                echo "Timed out waiting for ${WORKFLOW} for ${GITHUB_SHA}."
+                exit 1
+              fi
+              sleep 20
+            done
           done
 
       - name: Tag the commit and start the Release workflow

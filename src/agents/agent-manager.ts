@@ -153,6 +153,9 @@ export class AgentManager {
       throw new Error(`Cannot unregister agent root with active children: ${id}`);
     }
     this.#roots.delete(id);
+    // A new conversation may reuse the id "main". Keep message history but
+    // never deliver a deleted conversation's pending results to its successor.
+    this.#mailboxes.delete(id);
   }
 
   parentIdForSession(sessionId: string): string {
@@ -494,8 +497,7 @@ export class AgentManager {
     const mailbox = this.#mailboxes.get(recipientId);
     if (!mailbox || mailbox.length === 0) return;
     const sessionId = this.#agents.get(recipientId)?.sessionId ?? recipientId;
-    if (!this.#host.hasAgentSession(sessionId)) return;
-    while (mailbox.length > 0) {
+    while (mailbox.length > 0 && this.#host.hasAgentSession(sessionId)) {
       const message = mailbox[0];
       if (!message) break;
       await this.#host.sendAgentMessage(sessionId, message.text, message.mode);

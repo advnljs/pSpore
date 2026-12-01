@@ -1,5 +1,9 @@
 # Module: Kernel Runtime
 
+## 2026-12-01 删除仍有子任务的根对话
+
+删除命令在进入根会话的串行队列之前，先把根会话标记为正在删除。子任务可在取消时写入历史结果，投递前逐条检查接收会话是否可用。注销成功后清除该根会话的待投递消息，删除失败则在恢复可用后继续投递。这样取消子任务和删除父会话可以都正常结束，重新创建同名 main 时也不会收到上一段对话的结果。真实 Electron 和 Daemon 回归均覆盖此路径。
+
 ## 2026-11-24 用户中止压缩的归类
 
 - Pi 0.84.1 在嵌套摘要请求（如 turn prefix summarization）中被中止时，`compaction_end` 报 `aborted:false` 与 “Compaction failed: … This operation was aborted”。`PiRuntimeAdapter` 新增 `compactionStopRequested`：压缩运行中收到 abort 时置位，`compaction_start` 清零；结束时若已置位且无结果，则归为 `aborted` 并不写 error。

@@ -175,6 +175,35 @@ describe("daemon vertical slice", () => {
     assert.match(daemon.kernel.snapshot().notifications.at(-1)?.title ?? "", /Run boot: succeeded/);
   });
 
+  test("deletes a parent with a running child and can reuse main without stale replies", async () => {
+    const home = await configuredHome();
+    const runtime = new FakeRuntime(false);
+    const daemon = await PsporeDaemon.start({ home, runtimeFactory: async () => runtime, idFactory: sequence("delete-tree") });
+    const client = new ProtocolClient({ socketPath: daemon.paths.socket, clientId: "delete-tree-client" });
+    cleanups.push(async () => {
+      runtime.finishAll();
+      await client.close();
+      await daemon.stop();
+      await rm(home, { recursive: true, force: true });
+    });
+    await client.connect();
+    await client.command("session.prompt", { text: "old conversation", mode: "prompt" }, { sessionId: "main" });
+    runtime.finishAll();
+    const child = await client.command<{ id: string; sessionId: string }>("agent.spawn", {
+      parentId: "main", objective: "hold a running child", cwd: daemon.paths.workspace, workspaceMode: "shared-read",
+      budget: { maxTurns: 2, maxToolCalls: 2, maxInputTokens: 1_000, maxOutputTokens: 500, maxChildren: 0 },
+    });
+    await waitFor(() => daemon.kernel.snapshot().sessions[child.sessionId]?.status === "running");
+    const deleted = await client.command<{ deleted: boolean }>("session.delete", {}, { sessionId: "main" });
+    assert.equal(deleted.deleted, true);
+    assert.equal(daemon.kernel.snapshot().agents[child.id]?.status, "cancelled");
+    assert.equal(daemon.kernel.snapshot().sessions["main"], undefined);
+    await waitFor(() => !daemon.kernel.snapshot().sessions[child.sessionId]);
+    await client.command("session.prompt", { text: "new conversation", mode: "prompt" }, { sessionId: "main" });
+    assert.deepEqual(runtime.required("main").messages.map((message) => message.text), ["new conversation"]);
+    assert.deepEqual(runtime.required("main").queue.followUp, []);
+  });
+
   test("routes two concurrent child agents and user steering through UDS", async () => {
     const home = await configuredHome();
     const runtime = new FakeRuntime(false);
@@ -894,12 +923,12 @@ class FakeRuntime implements AgentRuntimePort {
   async prompt(sessionId: string, input: string): Promise<Accepted> {
     this.promptCalls += 1;
     const current = this.required(sessionId);
-    this.#idle.set(sessionId, new Promise<void>((resolve) => {
-      this.#resolveIdle.set(sessionId, resolve);
-    }));
+    const idle = new Promise<void>((resolve) => this.#resolveIdle.set(sessionId, resolve));
+    this.#idle.set(sessionId, idle);
     this.#snapshots.set(sessionId, { ...current, status: "running", messages: [...current.messages, { role: "user", text: input }] });
     this.#emit(sessionId, "run.started", false);
     const settle = () => {
+      if (this.#idle.get(sessionId) !== idle || !this.#resolveIdle.has(sessionId)) return;
       const running = this.required(sessionId);
       this.#snapshots.set(sessionId, {
         ...running,

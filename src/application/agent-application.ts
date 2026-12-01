@@ -158,6 +158,7 @@ export class AgentApplication implements AgentSessionHost {
   readonly #onError: (error: Error) => void;
   readonly #sessions = new Set<SessionId>();
   readonly #rootSessions = new Map<SessionId, RootSessionMetadata>();
+  readonly #deletingSessions = new Set<SessionId>();
   readonly #unsubscribers = new Map<SessionId, () => void>();
   readonly #sessionTails = new Map<SessionId, Promise<void>>();
   #automation: AutomationControl | undefined;
@@ -245,7 +246,18 @@ export class AgentApplication implements AgentSessionHost {
       case "session.delete": {
         exactPayload(command.payload, [], command.type);
         const sessionId = requiredSessionId(command);
-        return this.#serializeSession(sessionId, async () => this.#deleteRootSession(sessionId));
+        if (this.#deletingSessions.has(sessionId)) {
+          throw new CommandError("session_busy", `Session is already being deleted: ${sessionId}`);
+        }
+        // Reserve deletion before queueing it. A child finishing during
+        // cancellation must not wait to deliver its result on the parent's queue.
+        this.#deletingSessions.add(sessionId);
+        try {
+          return await this.#serializeSession(sessionId, async () => this.#deleteRootSession(sessionId));
+        } finally {
+          this.#deletingSessions.delete(sessionId);
+          if (this.#sessions.has(sessionId)) await this.#agents?.sessionAvailable(sessionId);
+        }
       }
       case "session.prompt": {
         const payload = exactPayload(command.payload, ["text", "mode"], command.type);
@@ -656,7 +668,7 @@ export class AgentApplication implements AgentSessionHost {
   }
 
   hasAgentSession(sessionId: string): boolean {
-    return this.#sessions.has(sessionId);
+    return this.#sessions.has(sessionId) && !this.#deletingSessions.has(sessionId);
   }
 
   async startAgentPrompt(sessionId: string, text: string): Promise<void> {
