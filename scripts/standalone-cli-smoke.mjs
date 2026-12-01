@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+import { javascriptDaemonBuildId } from "../dist/service/daemon-build-id.js";
 
 assert.ok(process.argv[2], "Usage: node scripts/standalone-cli-smoke.mjs STANDALONE_BINARY");
 const source = resolve(process.argv[2]);
@@ -45,9 +48,9 @@ const server = createServer((request, response) => {
   });
 });
 
-function run(args, input) {
+function run(args, input, env) {
   return new Promise((resolveOutput, reject) => {
-    const child = execFile(executable, ["--home", home, ...args], { cwd: root, timeout: timeoutMs }, (error, stdout, stderr) => {
+    const child = execFile(executable, ["--home", home, ...args], { cwd: root, timeout: timeoutMs, env }, (error, stdout, stderr) => {
       if (fixtureError) reject(fixtureError);
       else if (error) reject(new Error(`${args.join(" ")} failed\n${stderr.trim() || error.message}`, { cause: error }));
       else resolveOutput(stdout);
@@ -55,6 +58,29 @@ function run(args, input) {
     child.stdin.on("error", reject);
     child.stdin.end(input);
   });
+}
+
+async function verifyServiceBuild() {
+  const tools = join(root, "system-tools");
+  const config = join(root, "service-config");
+  await mkdir(tools);
+  await writeFile(join(tools, "systemctl"), `#!/bin/sh
+case "$2" in
+  is-active) printf 'active\\n' ;;
+  is-enabled) printf 'enabled\\n' ;;
+  daemon-reload|restart) ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+  await writeFile(join(tools, "loginctl"), "#!/bin/sh\nprintf 'yes\\n'\n", { mode: 0o700 });
+  await run(["service", "start"], undefined, { ...process.env, PATH: tools, XDG_CONFIG_HOME: config });
+  const units = join(config, "systemd", "user");
+  const [name, ...otherUnits] = await readdir(units);
+  assert.ok(name && otherUnits.length === 0, "The standalone executable wrote one isolated user unit");
+  const build = await javascriptDaemonBuildId(fileURLToPath(new URL("../dist", import.meta.url)));
+  assert.ok(build, "The checkout provides a complete dist build");
+  const unit = await readFile(join(units, name), "utf8");
+  assert.equal(unit.split("\n", 1)[0], `# pSpore JavaScript build ${build}`);
 }
 
 let daemon;
@@ -76,6 +102,8 @@ try {
   assert.match(config, /^Model: standalone-fixture$/m);
   assert.match(config, /^API key: configured \(hidden\)/m);
   assert.ok(!config.includes(key), "The CLI does not print the fixture credential");
+  await verifyServiceBuild();
+  console.log("    Isolated user unit matches the compiled JavaScript build: OK");
 
   daemon = spawn(executable, ["--home", home, "daemon"], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
   daemonExit = once(daemon, "close").catch((error) => { daemonFailure = error; });

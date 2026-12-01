@@ -42,7 +42,7 @@ fi
 mkdir -p "$DIST_DIR"
 rm -f "$DIST_DIR/$BINARY_NAME" \
   "$DIST_DIR/$BINARY_NAME.sha256" \
-  "$DIST_DIR/pspore-bundle.cjs" "$DIST_DIR/pspore.blob" "$DIST_DIR/sea-config.json"
+  "$DIST_DIR/pspore-bundle.cjs" "$DIST_DIR/pspore.blob" "$DIST_DIR/sea-config.json" "$DIST_DIR/daemon-build-id.txt"
 
 # ─── Bundle with esbuild ──────────────────────────────────────────
 echo "--- Bundling CLI with esbuild (CJS for SEA)"
@@ -68,15 +68,25 @@ npx --yes esbuild dist/cli/main.js \
 
 # ─── Generate SEA blob ────────────────────────────────────────────
 echo "--- Generating Node SEA blob"
-cat > "$DIST_DIR/sea-config.json" <<SEACFG
-{
-  "main": "$DIST_DIR/pspore-bundle.cjs",
-  "output": "$DIST_DIR/pspore.blob",
-  "disableExperimentalSEAWarning": true,
-  "useSnapshot": false,
-  "useCodeCache": true
-}
-SEACFG
+node --input-type=module - "$DIST_DIR" <<'JS'
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { javascriptDaemonBuildId, SEA_DAEMON_BUILD_ASSET } from "./dist/service/daemon-build-id.js";
+
+const output = process.argv[2];
+const build = await javascriptDaemonBuildId("dist");
+if (!build) throw new Error("Could not determine the build identity of dist");
+const identity = join(output, "daemon-build-id.txt");
+await writeFile(identity, build);
+await writeFile(join(output, "sea-config.json"), JSON.stringify({
+  main: join(output, "pspore-bundle.cjs"),
+  output: join(output, "pspore.blob"),
+  disableExperimentalSEAWarning: true,
+  useSnapshot: false,
+  useCodeCache: true,
+  assets: { [SEA_DAEMON_BUILD_ASSET]: identity },
+}));
+JS
 
 node --experimental-sea-config "$DIST_DIR/sea-config.json"
 
@@ -109,6 +119,6 @@ node "$REPO_ROOT/scripts/standalone-cli-smoke.mjs" "$DIST_DIR/$BINARY_NAME"
   sha256sum "$BINARY_NAME" > "$BINARY_NAME.sha256"
 )
 
-rm -f "$DIST_DIR/pspore-bundle.cjs" "$DIST_DIR/pspore.blob" "$DIST_DIR/sea-config.json"
+rm -f "$DIST_DIR/pspore-bundle.cjs" "$DIST_DIR/pspore.blob" "$DIST_DIR/sea-config.json" "$DIST_DIR/daemon-build-id.txt"
 
 echo "--- Binary ready: $DIST_DIR/$BINARY_NAME ($(du -h "$DIST_DIR/$BINARY_NAME" | cut -f1))"

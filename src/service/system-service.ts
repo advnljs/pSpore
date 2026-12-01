@@ -1,15 +1,18 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { access, mkdir, readFile, readdir, unlink } from "node:fs/promises";
+import { access, mkdir, readFile, unlink } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import { atomicWriteFile } from "../storage/atomic.js";
 import { ProtocolClient } from "../protocol/client.js";
+import { javascriptDaemonBuildId, SEA_DAEMON_BUILD_ASSET } from "./daemon-build-id.js";
 import type { UserServiceStart } from "./user-service.js";
 
 const execFileAsync = promisify(execFile);
+const quotedWord = String.raw`"/(?:[^"\\%\x00-\x1f\x7f]|\\["\\]|%%)+"`;
+const launchPrefix = new RegExp(`^${quotedWord}(?: (${quotedWord}))?$`, "u");
 
 export interface SystemServiceLaunchSpec {
   executable: string;
@@ -79,12 +82,12 @@ export class SystemServiceManager {
   }
 
   async ensureRunning(spec: SystemServiceLaunchSpec, start: UserServiceStart = "automatic"): Promise<SystemServiceEnsureResult> {
-    const build = await daemonBuildId(spec);
+    const build = await daemonBuildId(this.#home, spec);
     const content = renderSystemdUserUnit(this.#home, spec, build);
     const current = await readInstalledUnit(this.unitPath);
     const wasActive = await this.#isSystemctlState("is-active");
     const reuse = start === "automatic" && wasActive && build !== undefined && current !== undefined &&
-      current !== content && withoutRuntimePath(current) === withoutRuntimePath(content) && await this.#healthyActiveDaemon();
+      current !== content && sameDaemonUnit(this.#home, current, content) && await this.#healthyActiveDaemon();
     const unitChanged = !reuse && await this.#writeUnit(content, current);
     if (unitChanged) await this.#systemctl("daemon-reload");
 
@@ -117,7 +120,7 @@ export class SystemServiceManager {
   }
 
   async install(spec: SystemServiceLaunchSpec): Promise<boolean> {
-    const content = renderSystemdUserUnit(this.#home, spec, await daemonBuildId(spec));
+    const content = renderSystemdUserUnit(this.#home, spec, await daemonBuildId(this.#home, spec));
     return this.#writeUnit(content, await readInstalledUnit(this.unitPath));
   }
 
@@ -280,38 +283,53 @@ export function renderSystemdUserUnit(home: string, spec: SystemServiceLaunchSpe
   ].join("\n");
 }
 
-/** An npm and desktop installation can share a unit if their built modules match. */
-async function daemonBuildId(spec: SystemServiceLaunchSpec): Promise<string | undefined> {
-  const [entry, homeFlag, home, command] = spec.args;
-  if (spec.args.length !== 4 || !entry || !isAbsolute(entry) || !entry.endsWith("/dist/cli/main.js") ||
-      homeFlag !== "--home" || !home || command !== "daemon") return undefined;
+async function daemonBuildId(home: string, spec: SystemServiceLaunchSpec): Promise<string | undefined> {
+  const [homeFlag, launchHome, command] = spec.args.slice(-3);
+  if (homeFlag !== "--home" || launchHome !== home || command !== "daemon") return undefined;
+  if (spec.args.length === 3) {
+    if (process.platform !== "linux" || spec.executable !== process.execPath || Object.keys(spec.environment ?? {}).length > 0) return undefined;
+    try {
+      // Keep node:sea out of the ordinary Node and Electron loader paths.
+      const { isSea, getAsset } = await import("node:sea");
+      if (!isSea()) return undefined;
+      const build = getAsset(SEA_DAEMON_BUILD_ASSET, "utf8");
+      return build.length === 64 && /^[0-9a-f]+$/.test(build) ? build : undefined;
+    } catch {
+      // An older standalone executable lacks the asset and cannot prove compatibility.
+      return undefined;
+    }
+  }
+  const [entry] = spec.args;
+  if (spec.args.length !== 4 || !entry || !isAbsolute(entry) || !entry.endsWith("/dist/cli/main.js")) return undefined;
   const runAsNode = spec.environment?.["ELECTRON_RUN_AS_NODE"];
   if (runAsNode !== undefined && runAsNode !== "1") return undefined;
-  const dist = dirname(dirname(entry));
-  try {
-    const modules = (await readdir(dist, { recursive: true }))
-      .filter((path) => !path.startsWith("bundled-skills/") && /\.(?:js|cjs)$/.test(path)).sort();
-    // version.js is part of the identity. npm and the desktop ZIP ship the
-    // same JS; source maps, documents and platform-native helpers can differ.
-    if (!modules.includes("version.js") || !modules.includes("daemon/daemon.js")) return undefined;
-    const digest = createHash("sha256");
-    for (const path of modules) {
-      const bytes = await readFile(join(dist, path));
-      digest.update(JSON.stringify([path, bytes.length])).update(bytes);
-    }
-    return digest.digest("hex");
-  } catch {
-    // An older package, SEA executable, or unreadable build is installed as
-    // before, with no cross-runtime reuse based on an assumed identity.
-    return undefined;
-  }
+  return javascriptDaemonBuildId(dirname(dirname(entry)));
 }
 
-function withoutRuntimePath(unit: string): string {
-  // Generated units quote executable and JS entry independently. Keep all
-  // subsequent ExecStart arguments and the rest of the unit byte-for-byte.
-  return unit.replace(/^ExecStart="(?:[^"\\]|\\.)+" "(?:[^"\\]|\\.)+" /m, "ExecStart=<runtime> <entry> ")
-    .replace(/^Environment="ELECTRON_RUN_AS_NODE=1"\n/m, "");
+function sameDaemonUnit(home: string, current: string, desired: string): boolean {
+  const expected = normalizedDaemonUnit(home, desired);
+  return expected !== undefined && normalizedDaemonUnit(home, current) === expected;
+}
+
+function normalizedDaemonUnit(home: string, unit: string): string | undefined {
+  const args = ["--home", home, "daemon"].map(systemdQuote).join(" ");
+  const lines = unit.split("\n");
+  const commandIndex = lines.findIndex((line) => line.startsWith("ExecStart="));
+  const command = lines[commandIndex];
+  if (!command?.endsWith(` ${args}`)) return undefined;
+  const launch = launchPrefix.exec(command.slice("ExecStart=".length, -(args.length + 1)));
+  const entry = launch?.[1];
+  if (!launch || (entry !== undefined && !entry.endsWith('/dist/cli/main.js"'))) return undefined;
+  const nodeMode = 'Environment="ELECTRON_RUN_AS_NODE=1"';
+  const homeEnvironment = `Environment=${systemdQuote(`PSPORE_HOME=${home}`)}`;
+  const nodeModeIndex = lines.indexOf(nodeMode);
+  if ((nodeModeIndex !== -1 &&
+      (entry === undefined || lines[nodeModeIndex - 1] !== homeEnvironment || nodeModeIndex !== lines.lastIndexOf(nodeMode))) ||
+      lines.some((line) => line.startsWith("Environment=") && line !== homeEnvironment && line !== nodeMode)) return undefined;
+  // Keep the build identity, daemon arguments, and every non-launch directive.
+  lines[commandIndex] = `ExecStart=<runtime> ${args}`;
+  if (nodeModeIndex !== -1) lines.splice(nodeModeIndex, 1);
+  return lines.join("\n");
 }
 
 async function readInstalledUnit(path: string): Promise<string | undefined> {

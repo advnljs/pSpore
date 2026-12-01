@@ -149,9 +149,17 @@ test("automatic Linux callers reuse a healthy service only for the same applicat
 
     assert.equal((await manager.ensureRunning(desktopSpec)).unitChanged, true);
     const original = await readFile(manager.unitPath, "utf8");
-    assert.match(original, /^# pSpore JavaScript build [a-f0-9]{64}$/m);
+    const originalBuild = /^# pSpore JavaScript build ([a-f0-9]{64})$/m.exec(original)?.[1];
+    assert.ok(originalBuild);
     assert.equal((await manager.ensureRunning(cliSpec)).unitChanged, false);
     assert.equal(await readFile(manager.unitPath, "utf8"), original);
+    assert.equal(restarts(), 0);
+
+    const seaSpec = { executable: '/opt/portable "build" 100%/pspore', args: ["--home", home, "daemon"], workingDirectory: workspace };
+    const originalSea = renderSystemdUserUnit(home, seaSpec, originalBuild);
+    await writeFile(manager.unitPath, originalSea);
+    assert.equal((await manager.ensureRunning(desktopSpec)).unitChanged, false, "desktop attaches to the running standalone build");
+    assert.equal(await readFile(manager.unitPath, "utf8"), originalSea);
     assert.equal(restarts(), 0);
 
     // Explicit installation can switch the healthy service to the requested runtime.
@@ -179,6 +187,40 @@ test("automatic Linux callers reuse a healthy service only for the same applicat
     await writeFile(join(root, "npm/dist/daemon/daemon.js"), "// rebuilt at the same version\n");
     assert.equal((await manager.ensureRunning(cliSpec)).unitChanged, true);
     assert.equal(restarts(), 6);
+
+    const built = await readFile(manager.unitPath, "utf8");
+    const build = /^# pSpore JavaScript build ([a-f0-9]{64})$/m.exec(built)?.[1];
+    assert.ok(build);
+    assert.notEqual(build, originalBuild, "changed compiled bytes produce another identity at the same version");
+    const seaUnit = renderSystemdUserUnit(home, seaSpec, build);
+    await writeFile(manager.unitPath, seaUnit);
+    assert.equal((await manager.ensureRunning(cliSpec)).unitChanged, false, "npm attaches to the running standalone build");
+    assert.equal(await readFile(manager.unitPath, "utf8"), seaUnit);
+    assert.equal(restarts(), 6);
+
+    const invalidUnits = [
+      renderSystemdUserUnit(home, seaSpec),
+      renderSystemdUserUnit(home, seaSpec, "invalid"),
+      originalSea,
+      renderSystemdUserUnit(home, { ...seaSpec, args: ["--home", join(root, "other-home"), "daemon"] }, build),
+      renderSystemdUserUnit(home, { ...seaSpec, args: [...seaSpec.args, "--extra"] }, build),
+      renderSystemdUserUnit(home, { ...seaSpec, args: [join(root, "not-the-cli.js"), ...seaSpec.args] }, build),
+      renderSystemdUserUnit(home, { ...seaSpec, environment: { ELECTRON_RUN_AS_NODE: "1" } }, build),
+      renderSystemdUserUnit(home, { ...seaSpec, environment: { EXTRA_SETTING: "on" } }, build),
+      seaUnit.replace("RestartSec=2", "RestartSec=3"),
+    ];
+    for (const invalid of invalidUnits) {
+      await writeFile(manager.unitPath, invalid);
+      assert.equal((await manager.ensureRunning(cliSpec)).unitChanged, true);
+    }
+    assert.equal(restarts(), 6 + invalidUnits.length);
+
+    await writeFile(manager.unitPath, seaUnit);
+    assert.equal((await manager.ensureRunning(cliSpec, "start")).unitChanged, true, "explicit start selects the requested runtime");
+    assert.equal(restarts(), 7 + invalidUnits.length);
+
+    await manager.install({ ...seaSpec, executable: process.execPath });
+    assert.doesNotMatch(await readFile(manager.unitPath, "utf8"), /# pSpore JavaScript build/, "a normal Node process cannot claim an embedded identity");
   } finally {
     await gateway.stop();
     await rm(root, { recursive: true, force: true });
