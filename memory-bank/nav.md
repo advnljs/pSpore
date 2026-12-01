@@ -153,7 +153,8 @@
 | `scripts/check-native-startup.sh` | 打包必须通过的 ELF 架构 / GLIBC ≤2.17 检查 |
 | `scripts/native-startup-smoke.mjs` | Xvfb 下延迟五秒的原生首帧、参数、重复点击、交接、Esc 取消和失败验证 |
 | `scripts/package-desktop.sh` | 按当前原生 `x64|arm64` 使用 electron-builder 生成全量/overlay zip，并调用 `build-cli-binary.sh` 生成同架构 CLI |
-| `scripts/build-cli-binary.sh` | esbuild bundle + 当前原生 Node SEA 注入，产出 `release-dist/pspore-<version>-linux-<arch>` 并自检；拒绝跨架构复制 Node |
+| `scripts/build-cli-binary.sh` | esbuild bundle + 当前原生 Node SEA 注入，产出 `release-dist/linux-<arch>-pspore-<version>` 并自检；拒绝跨架构复制 Node |
+| `scripts/standalone-cli-smoke.mjs` | 把生成的 Linux 二进制复制到空临时目录，使用回环模型检查 config、daemon、status 与 prompt |
 | `scripts/linux/create-desktop-shortcut.sh` | 全量 zip 内快捷方式安装器：生成稳定 XDG launcher、Desktop Entry 与私有启动日志 |
 | `scripts/linux/apply-overlay-upgrade.sh` | overlay updater：校验 manifest/运行时/payload，在安装根目录整体替换 Chromium 之外的全部应用文件、输出 `[ NN%] …` 进度、保留回滚、重指向已有桌面快捷方式并重启匹配服务 |
 | `scripts/linux/overlay-upgrade-gui.sh` | overlay 图形界面升级（打包为「图形界面升级.sh」）：zenity/kdialog 选目录 + 进度条，无对话框工具时回落终端 |

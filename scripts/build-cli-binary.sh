@@ -46,6 +46,16 @@ rm -f "$DIST_DIR/$BINARY_NAME" \
 
 # ─── Bundle with esbuild ──────────────────────────────────────────
 echo "--- Bundling CLI with esbuild (CJS for SEA)"
+# Node's CommonJS SEA gives the injected script the executable's filename.
+# Let esbuild replace import.meta in both eager and lazy modules as it bundles.
+SEA_IMPORT_META=$(cat <<'JS'
+const __psporeSeaUrl = require("node:url").pathToFileURL(__filename).href;
+const __psporeSeaImportMeta = {
+  url: __psporeSeaUrl,
+  resolve: (specifier) => new URL(specifier, __psporeSeaUrl).href,
+};
+JS
+)
 npx --yes esbuild dist/cli/main.js \
   --bundle \
   --platform=node \
@@ -53,12 +63,8 @@ npx --yes esbuild dist/cli/main.js \
   --format=cjs \
   --outfile="$DIST_DIR/pspore-bundle.cjs" \
   --external:electron \
-  --banner:js="const _orig_fUTP=require('url').fileURLToPath;require('url').fileURLToPath=function(p){if(p==null)return process.execPath;return _orig_fUTP(p)};"
-
-# Patch empty import_meta objects so import_meta.url works in SEA context
-echo "--- Patching import_meta for SEA compatibility"
-sed -i 's/var import_meta\([0-9]*\) = {};/var import_meta\1 = {url:require("url").pathToFileURL(process.execPath).href,resolve:function(s){return new(require("url").URL)(s,this.url).href}};/g' \
-  "$DIST_DIR/pspore-bundle.cjs"
+  --define:import.meta=__psporeSeaImportMeta \
+  --banner:js="$SEA_IMPORT_META"
 
 # ─── Generate SEA blob ────────────────────────────────────────────
 echo "--- Generating Node SEA blob"
@@ -96,6 +102,7 @@ HOUT=$("$DIST_DIR/$BINARY_NAME" --help 2>&1) || {
   exit 1
 }
 echo "    --help: OK ($(echo "$HOUT" | wc -l) lines)"
+node "$REPO_ROOT/scripts/standalone-cli-smoke.mjs" "$DIST_DIR/$BINARY_NAME"
 
 (
   cd "$DIST_DIR"

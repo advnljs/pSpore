@@ -36,6 +36,7 @@ on:
       - "package.json"
       - "package-lock.json"
       - "scripts/build-cli-binary.sh"
+      - "scripts/standalone-cli-smoke.mjs"
       - "scripts/build-native-startup.sh"
       - "scripts/native-startup-smoke.mjs"
       - "scripts/package-desktop.sh"

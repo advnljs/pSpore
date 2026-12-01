@@ -1,5 +1,10 @@
 # Module: Storage and Daemon
 
+## 2026-12-01 Linux 独立 CLI 资源定位
+
+- Node 24 的 CommonJS SEA 将注入脚本的 `__filename` 设为二进制路径。打包时使用 esbuild 的 `define` 替换全部 `import.meta`，包括延迟加载的 Pi 模块。Pi 的包环境检查依赖 `import.meta.url`，旧打包正则漏掉延迟加载的赋值，导致 `config set`、`config key` 和 `daemon` 初始化失败。
+- SEA 打包自检复制成品到空临时目录并配置回环模型，确认凭据保持隐藏、Daemon 就绪、CLI 收到对应的实际流式回复。
+
 ## Windows 运行时
 
 `src/service/on-demand-service.ts` 通过现有 v1 协议检查、复用、重启和停止同一 home 的后台进程。启动命令直接来自当前安装。私有传输发现文件及 `daemon.log` 位于 `run/`。Windows NTFS ACL 由随包的 Win32 原生程序核验，密钥通过 Node 生成，数据仅在认证本地通道交换。Windows 原子写入同目录重命名并刷新文件。
