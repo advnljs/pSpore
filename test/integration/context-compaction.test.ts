@@ -12,14 +12,18 @@ import type { EventEnvelope } from "../../src/protocol/schema.js";
 import { atomicWriteJson } from "../../src/storage/atomic.js";
 import { loadConfig } from "../../src/storage/home.js";
 import { articleApi, waitFor } from "../fixtures/article-api.js";
+import { interceptTranscriptSync, syncGate } from "../fixtures/transcript-sync.js";
 
-test("real daemon/UDS bounds tool results, compacts and drains queues, restores history, and aborts a later compaction", { timeout: 30_000 }, async () => {
+test("real daemon/UDS bounds tool results, compacts and drains queues, restores history, and aborts a later compaction", { timeout: 30_000 }, async (t) => {
   const home = await mkdtemp(join(tmpdir(), "pspore-context-wire-"));
   const api = await articleApi();
   let daemon: PsporeDaemon | undefined;
   let bridge: DaemonBridge | undefined;
   let store = new DesktopStore();
   const events: EventEnvelope[] = [];
+  const summarySyncEntered = syncGate();
+  const releaseSummarySync = syncGate();
+  let syncCount = 0;
   try {
     const paths = await api.configure(home);
     const config = await loadConfig(home);
@@ -75,8 +79,18 @@ test("real daemon/UDS bounds tool results, compacts and drains queues, restores 
       revision: daemon!.kernel.snapshot().sessions["main"]!.queueRevision! });
     await waitFor(() => bridge!.bootstrap().snapshot?.sessions["main"]?.queue.followUp.length === 1, "bootstrap catches queue cancellation");
     assert.deepEqual(bridge!.bootstrap().snapshot?.sessions["main"]?.queue, { steering: ["prioritize this steering message"], followUp: ["queued follow-up"] });
+    await interceptTranscriptSync(t, daemon!.kernel.snapshot().sessions["main"]?.sessionFile, async () => {
+      if (++syncCount !== 1) return;
+      summarySyncEntered.resolve();
+      await releaseSummarySync.promise;
+    });
     reply(summary, "Summary: original request remains. Read completed once; BEGIN-RAW-EVIDENCE and END-RAW-EVIDENCE confirmed. Do not repeat it.");
-    const continuation = await api.next();
+    const continuing = api.next();
+    assert.equal(await Promise.race([summarySyncEntered.promise.then(() => "sync"), continuing.then(() => "model")]), "sync");
+    assert.equal(store.snapshot().kernel.sessions["main"]?.compaction?.status, "running");
+    assert.ok(events.every((event) => event.type !== "compaction.completed"));
+    releaseSummarySync.resolve();
+    const continuation = await continuing;
     assert.match(JSON.stringify(api.requests.at(-1)), /prioritize this steering message/);
     assert.ok(JSON.stringify(api.requests.at(-1)).length < 50_000);
     reply(continuation, "Original task and steering complete.");
@@ -88,6 +102,7 @@ test("real daemon/UDS bounds tool results, compacts and drains queues, restores 
     assert.equal(events.filter((event) => event.type === "run.settled").length, 1);
     assert.equal(events.filter((event) => event.type === "tool.started").length, 1);
     assert.equal(events.filter((event) => event.type === "runtime.error").length, 0);
+    assert.equal(syncCount, 4, "one summary and three completed prompt groups");
     const session = store.snapshot().kernel.sessions["main"];
     assert.ok(session);
     assert.equal(session.compaction?.status, "succeeded");
@@ -133,6 +148,7 @@ test("real daemon/UDS bounds tool results, compacts and drains queues, restores 
     assert.equal(bridge!.bootstrap().connection.attempt, 0);
     assert.deepEqual(api.errors, []);
   } finally {
+    releaseSummarySync.resolve();
     await bridge?.stop();
     await daemon?.stop();
     await api.close();

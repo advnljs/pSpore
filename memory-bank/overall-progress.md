@@ -1,16 +1,22 @@
 # Overall Progress
 
+## 2026-12-01 17:55 CST — 会话完成前异步同步 JSONL 候选
+
+- Pi adapter 在同会话交接、最终回合结束和压缩成功前同步既有 JSONL。流式文本可提前呈现，其他会话可以独立完成，同步错误通过原事件和命令返回。未调整版本、协议或恢复与尾行处理。
+- Linux `npm run check` 通过，402 项通过，11 项按平台跳过。回归覆盖交接与最后同步期间的排队、另一会话、注入 `EIO` 和手动/自动压缩。对 5 个真实 CLI 回合用 `strace -f -yy -tt -T -e trace=fsync,fdatasync` 追踪，基线对会话 JSONL 同步 0 次，候选 5 次均成功，单次系统调用样本为 0.362–2.539 ms。这一结果只观察到 Linux 系统调用，未执行 Windows 设备断电验证。
+- 另在 Linux 用带超窗口用量的模拟流触发 Pi 自身的 `overflow` 压缩，验证压缩完成及 CLI 成功都等待同一次同步，且没有额外模型调用。
+
+## 2026-12-01 17:54 CST — Windows 原生会话恢复回归接入 CI
+
+- `.github/workflows/build-windows.yml` 在 Windows 打包前运行七项 Pi JSONL 恢复契约。三种末行分别在追加消息后再打开一次，同时覆盖零字节文件、无效头、根目录外文件以及使用全新 adapter 恢复。用 Node 读写真实文件，模型响应来自内存夹具。TAP 日志通过现有 `pspore-windows-smoke` 工件归档。Windows 不运行本文件中无条件断言 Unix `0600` 的两项测试。
+- 从独立 worktree 提取并解析新增步骤，在 pSpore 专用 Linux ARM64 VM 的 ext4 上用 Node 24.22.2 与 PowerShell 7.6.10 原样执行，七项通过。选择器要求至少七项通过，并实测加入第八项仍通过。零命中时 Node 将测试文件本身计为一个通过，工作流因此返回失败；无效文件路径也以非零退出。原生 Windows 运行结果等待 CI。
+
 ## 2026-12-01 17:49 CST — 正式后台长测、Win10 重连与断电样本
 
 - Linux ARM64 0.1.54 公开独立 CLI 及 systemd 用户服务完成 20 分钟复跑。第 2 行退出首个客户端，服务进程和实例始终相同，生成 121 行，单调计时 1,200,000 ms。新 CLI 输出预期回复，模型复读和本地历史的 SHA-256 均为 `aae1d98a22574ccd5af09622b0639931856c036c7d0856d5ffac989424fae41d`。采样 RSS 为 172.05–185.06 MiB。实测卸载后系统服务及端点清理成功。证据在 `.cache/win10-gui/evidence/0.1.54/sustained-service/run-02/`。
 - Win10 22H2 原生 CLI 0.1.54 验证首问、连续追问、重叠排队、模型出错返回非零，以及关闭旧客户端后在同一后台重连。332 个生产文件取自正式 ZIP，复用的依赖和两个运行时逐文件核对相同。测试记录 `win10-native-cli/cli-fresh-queue-reconnect.json`。Windows 用户计划任务长测单独记录。
 - 宿主重启后，一份 Win10 合成会话有 8 条完整记录和 40,295 字节零尾。原件已留存，测试账号借助有 18 条记录的先前快照继续其他场景。将同样的末尾输入交给 Linux 0.1.54 正式服务，或只移去合法末行的最后一个换行，均复现第一次恢复后追加的记录在再次重启时消失；正常对照保留全部上下文。证据在 `.cache/win10-gui/evidence/0.1.54/session-after-power/official-054-{clean,nul,unterminated}.json`。
 - Linux 文件系统上用正式 Windows 全量包和升级包比较同版本重复执行。旧版临时输出 19,462 个文件；候选 `7723401` 仍验证包内每个预期文件的摘要，观测到的目标目录写操作为零。该项计数与 Win10 计时分开记录。
-
-## 2026-12-01 17:54 CST — Windows 原生会话恢复回归接入 CI
-
-- `.github/workflows/build-windows.yml` 在 Windows 打包前运行七项 Pi JSONL 恢复契约。三种末行分别在追加消息后再打开一次，同时覆盖零字节文件、无效头、根目录外文件以及使用全新 adapter 恢复。用 Node 读写真实文件，模型响应来自内存夹具。TAP 日志通过现有 `pspore-windows-smoke` 工件归档。Windows 不运行本文件中无条件断言 Unix `0600` 的两项测试。
-- 从独立 worktree 提取并解析新增步骤，在 pSpore 专用 Linux ARM64 VM 的 ext4 上用 Node 24.22.2 与 PowerShell 7.6.10 原样执行，七项通过。选择器要求至少七项通过，并实测加入第八项仍通过。零命中时 Node 将测试文件本身计为一个通过，工作流因此返回失败；无效文件路径也以非零退出。原生 Windows 运行结果等待 CI。
 
 ## 2026-12-01 17:38 CST — Windows 同版本覆盖升级只读检查
 

@@ -1,4 +1,4 @@
-import { mkdir, realpath, writeFile } from "node:fs/promises";
+import { mkdir, open, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -111,6 +111,8 @@ interface SessionRecord {
    * tells the user's own Stop apart from a real error.
    */
   compactionStopRequested: boolean;
+  compactionSyncError: Error | undefined;
+  syncedLeafId: string | null;
   lastError: string | undefined;
   /**
    * Pi's message objects carry no identity — only persisted branch entries do —
@@ -252,10 +254,17 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             // Start with that queued user input, rather than replying to the
             // already-completed original request again.
             const session = record.runtime.session;
-            if (!session.pendingMessageCount) break;
+            if (!session.pendingMessageCount) {
+              await this.#syncSession(record);
+              // A follow-up can be accepted while this task waits for the disk.
+              if (record.abortRequested || !session.pendingMessageCount) break;
+            }
             const queue = this.#clearQueue(record);
             const nextInput = queue.steering.shift() ?? queue.followUp.shift();
-            if (nextInput === undefined) break;
+            if (nextInput === undefined) {
+              await this.#syncSession(record);
+              break;
+            }
             record.startingPromptId = nextInput.commandId;
             await this.#restoreQueue(record, queue);
             if (record.abortRequested) break;
@@ -412,12 +421,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
 
   async compact(sessionId: SessionId, instructions?: string): Promise<void> {
     await this.abort(sessionId, "manual compaction");
-    const session = this.#record(sessionId).runtime.session;
-    if (instructions === undefined) {
-      await session.compact();
-    } else {
-      await session.compact(instructions);
-    }
+    await this.#compact(this.#record(sessionId), instructions);
   }
 
   snapshot(sessionId: SessionId): SessionMetadata {
@@ -618,6 +622,8 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       queueRevision: 0,
       compaction: undefined,
       compactionStopRequested: false,
+      compactionSyncError: undefined,
+      syncedLeafId: null,
       lastError: undefined,
       streaming: undefined,
       itemSequence: 0,
@@ -654,7 +660,8 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       const contextFiles = spec.contextFiles ? [...spec.contextFiles] : [];
       const skillPaths = [...await this.#createSkillPaths(spec.sessionId)].sort();
       const resolvedSkills = [...await this.#createSkills(spec.sessionId)];
-      const extensionFactories = policyExtension ? [policyExtension] : [];
+      const extensionFactories = [this.#transcriptExtension(spec.sessionId, sessionManager)];
+      if (policyExtension) extensionFactories.push(policyExtension);
       const services = await createAgentSessionServices({
         cwd,
         agentDir,
@@ -681,7 +688,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             ? { skillsOverride: (base: LoadSkillsResult) => withResolvedSkills(base, resolvedSkills) }
             : {}),
           ...(spec.systemPrompt ? { systemPrompt: spec.systemPrompt } : {}),
-          ...(extensionFactories.length > 0 ? { extensionFactories } : {}),
+          extensionFactories,
           ...(contextFiles.length > 0
             ? {
                 agentsFilesOverride: () => ({
@@ -714,6 +721,71 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       });
       return { ...result, services, diagnostics: services.diagnostics };
     };
+  }
+
+  #transcriptExtension(sessionId: SessionId, sessionManager: SessionManager): InlineExtension {
+    const boundRecord = () => {
+      const record = this.#sessions.get(sessionId);
+      return record?.runtime.session.sessionManager === sessionManager ? record : undefined;
+    };
+    return {
+      name: "pspore-transcript",
+      hidden: true,
+      factory: (pi) => {
+        // Pi waits for extensions before notifying synchronous session subscribers.
+        // CLI clients already waiting for A can finish as soon as user B is published.
+        pi.on("message_start", async ({ message }) => {
+          const record = boundRecord();
+          if (!record?.respondedToPrompts || record.abortRequested || message.role !== "user") return;
+          try {
+            await this.#syncSession(record);
+          } catch (error) {
+            this.#emit(record, "runtime.error", { message: toError(error).message }, false, record.activePromptIds);
+          }
+        });
+        pi.on("session_compact", async () => {
+          const record = boundRecord();
+          if (!record) return;
+          try {
+            await this.#syncSession(record);
+          } catch (error) {
+            // Pi reports exceptions from extension handlers and continues. The
+            // adapter must carry this failure into its completion event and RPC.
+            record.compactionSyncError = toError(error);
+          }
+        });
+        pi.on("agent_settled", async () => {
+          const record = boundRecord();
+          if (!record?.runStarted || record.activeTask || record.abortRequested) return;
+          try {
+            await this.#syncSession(record);
+          } catch (error) {
+            record.lastError = toError(error).message;
+          }
+        });
+      },
+    };
+  }
+
+  async #syncSession(record: SessionRecord): Promise<void> {
+    const manager = record.runtime.session.sessionManager;
+    const leafId = manager.getLeafId();
+    if (leafId === null || leafId === record.syncedLeafId) return;
+    try {
+      const sessionFile = manager.getSessionFile();
+      if (!sessionFile) throw new Error("Missing session transcript path");
+      // Use an existing file with write access for FlushFileBuffers on Windows.
+      const file = await open(sessionFile, "r+");
+      try {
+        await file.sync();
+      } finally {
+        await file.close();
+      }
+      record.syncedLeafId = leafId;
+    } catch (error) {
+      const code = isNodeError(error) && error.code ? ` (${error.code})` : "";
+      throw new Error(`Could not sync the session transcript${code}`, { cause: error });
+    }
   }
 
   #policyExtension(spec: AgentSessionSpec): InlineExtension | undefined {
@@ -767,6 +839,8 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     record.queue = { steering: [], followUp: [] };
     record.queueRevision += 1;
     record.compaction = undefined;
+    record.compactionSyncError = undefined;
+    record.syncedLeafId = session.sessionManager.getLeafId();
     record.streaming = undefined;
     record.firstUserText = undefined;
     record.livePrompts = { steering: [], followUp: [] };
@@ -808,7 +882,11 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         this.#articlePreviews.clearSession(record.spec.sessionId);
         // The adapter's logical task also includes automatic compaction and
         // continuation. Publish settled only when that entire task finishes.
-        if (!record.activeTask) this.#emitPromptEnd(record, "run.settled", {});
+        if (!record.activeTask) {
+          record.runStarted = false;
+          if (record.lastError) this.#emitPromptEnd(record, "runtime.error", { message: record.lastError });
+          else this.#emitPromptEnd(record, "run.settled", {});
+        }
         break;
       case "message_start": {
         if (asRecord(event.message)["customType"] === CONTEXT_RESUME_MESSAGE) break;
@@ -894,6 +972,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         break;
       case "compaction_start":
         record.compactionStopRequested = false;
+        record.compactionSyncError = undefined;
         record.compaction = {
           id: this.#idFactory(),
           status: "running",
@@ -910,7 +989,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         break;
       case "compaction_end": {
         const aborted = event.aborted || (record.compactionStopRequested && !event.result);
-        const errorMessage = aborted ? undefined : event.errorMessage;
+        const errorMessage = aborted ? undefined : record.compactionSyncError?.message ?? event.errorMessage;
         record.compactionStopRequested = false;
         record.compaction = {
           id: record.compaction?.id ?? this.#idFactory(),
@@ -918,7 +997,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
           completedAt: this.#clock().toISOString(),
           reason: record.thresholdCompaction && event.reason === "manual" ? "token_threshold" : event.reason,
           status: aborted ? "aborted" : errorMessage || !event.result ? "failed" : "succeeded",
-          ...(event.result ? { tokensBefore: event.result.tokensBefore, tokensAfter: event.result.estimatedTokensAfter } : {}),
+          ...(event.result && !errorMessage ? { tokensBefore: event.result.tokensBefore, tokensAfter: event.result.estimatedTokensAfter } : {}),
           ...(errorMessage ? { error: errorMessage } : {}),
         };
         this.#emit(
@@ -929,7 +1008,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             aborted,
             willRetry: event.willRetry,
             ...(errorMessage ? { errorMessage } : {}),
-            ...(event.result ? { tokensBefore: event.result.tokensBefore, tokensAfter: event.result.estimatedTokensAfter } : {}),
+            ...(event.result && !errorMessage ? { tokensBefore: event.result.tokensBefore, tokensAfter: event.result.estimatedTokensAfter } : {}),
           },
           false,
         );
@@ -1076,6 +1155,11 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     return this.#contextUsage(record).tokens >= this.#compactionThreshold(record);
   }
 
+  async #compact(record: SessionRecord, instructions?: string): Promise<void> {
+    await record.runtime.session.compact(instructions);
+    if (record.compactionSyncError) throw record.compactionSyncError;
+  }
+
   async #compactAtConfiguredThreshold(record: SessionRecord): Promise<void> {
     if (!this.#needsThresholdCompaction(record)) return;
     const session = record.runtime.session;
@@ -1099,7 +1183,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     if (!entries.slice(start, cut.firstKeptEntryIndex).some((entry) => entry.type !== "compaction" && sessionEntryToContextMessages(entry).length > 0)) return;
     record.thresholdCompaction = true;
     try {
-      await record.runtime.session.compact();
+      await this.#compact(record);
     } finally {
       record.thresholdCompaction = false;
     }

@@ -89,7 +89,7 @@ pSpore 是 Linux 本地单用户 Agent。Daemon 是会话、任务、审批和�
 ## 主要组件
 
 - `Kernel`：串行归并 domain events，产生 effects；不做 I/O。
-- `PiRuntimeAdapter`：唯一 Pi SDK 边界，管理 `AgentSessionRuntime`、事件映射和 JSONL session。
+- `PiRuntimeAdapter`：唯一 Pi SDK 边界，管理 `AgentSessionRuntime`、事件映射和 JSONL session。Pi 负责追加记录，adapter 在回合完成与压缩成功前异步同步同一文件，不占用 Kernel 串行提交队列。
 - `Gateway/Protocol`：TUI 与 Electron main process 共享 UDS 命令、事件和快照 schema；renderer 只经窄化 IPC bridge 访问。
 - `Policy/Shell`：capability、risk、approval、audit、login shell、PTY 和进程生命周期。
 - `Memory/Search`：pinned files、exact search、BM25、session index 和 artifact references。

@@ -18,6 +18,7 @@ import { atomicWriteJson } from "../../src/storage/atomic.js";
 import { writeEndpoint } from "../../src/storage/daemon-lock.js";
 import { initializePsporeHome, loadConfig, type PsporePaths } from "../../src/storage/home.js";
 import { articleApi, finishCompletion, textChunk, waitFor } from "../fixtures/article-api.js";
+import { interceptTranscriptSync, syncGate } from "../fixtures/transcript-sync.js";
 
 const cli = fileURLToPath(new URL("../../src/cli/main.ts", import.meta.url));
 const tsx = import.meta.resolve("tsx");
@@ -145,6 +146,135 @@ test("separate CLI clients in the same session print only their own replies, inc
   finishCompletion(fourthResponse);
   assert.deepEqual(await fourth.done, { code: 0, stdout: "second same-text answer\n", stderr: "" });
   assert.deepEqual(api.errors, []);
+});
+
+test("CLI completion waits for the transcript, including handoff and a prompt queued during the last sync", { timeout: 30_000 }, async (t) => {
+  const { home, api, daemon, observer } = await fixture(t);
+  const other = await observer.command<{ sessionId: string }>("session.create", { title: "Independent session" });
+  const first = startPrompt(t, home, "first question");
+  const firstResponse = await api.next();
+  const entered = Array.from({ length: 3 }, syncGate);
+  const released = Array.from({ length: 3 }, syncGate);
+  let syncCount = 0;
+  await interceptTranscriptSync(t, daemon.kernel.snapshot().sessions["main"]?.sessionFile, async () => {
+    const index = syncCount++;
+    entered[index]?.resolve();
+    await released[index]?.promise;
+  });
+  try {
+    textChunk(firstResponse, "first answer");
+    await waitFor(() => first.stdout() === "first answer", "streamed first answer");
+    assert.equal(syncCount, 0, "streaming does not sync the transcript");
+    const second = startPrompt(t, home, "queued during generation");
+    await waitFor(() => daemon.kernel.snapshot().sessions["main"]?.queue.followUp.length === 1, "queued second prompt");
+    finishCompletion(firstResponse);
+    assert.equal(await Promise.race([entered[0]!.promise.then(() => "sync"), first.done.then(() => "exit")]), "sync");
+    assert.equal(first.child.exitCode, null);
+    assert.equal(api.requests.length, 1, "the second request has not reached the model");
+
+    const independent = startPrompt(t, home, "independent question", other.sessionId);
+    reply(await api.next(), "independent answer");
+    assert.deepEqual(await independent.done, { code: 0, stdout: "independent answer\n", stderr: "" });
+    assert.equal(first.child.exitCode, null);
+
+    released[0]!.resolve();
+    const secondResponse = await api.next();
+    assert.deepEqual(await first.done, { code: 0, stdout: "first answer\n", stderr: "" });
+    reply(secondResponse, "second answer");
+    assert.equal(await Promise.race([entered[1]!.promise.then(() => "sync"), second.done.then(() => "exit")]), "sync");
+
+    const third = startPrompt(t, home, "queued during final sync");
+    await waitFor(() => daemon.kernel.snapshot().sessions["main"]?.queue.followUp.length === 1, "queued third prompt during sync");
+    released[1]!.resolve();
+    const thirdResponse = await api.next();
+    assert.deepEqual(await second.done, { code: 0, stdout: "second answer\n", stderr: "" });
+    reply(thirdResponse, "third answer");
+    assert.equal(await Promise.race([entered[2]!.promise.then(() => "sync"), third.done.then(() => "exit")]), "sync");
+    released[2]!.resolve();
+    assert.deepEqual(await third.done, { code: 0, stdout: "third answer\n", stderr: "" });
+    assert.equal(syncCount, 3);
+    assert.equal(api.requests.length, 4);
+  } finally {
+    released.forEach((gate) => gate.resolve());
+  }
+});
+
+test("CLI reports failed transcript sync for the correct prompt and does not repeat model requests", { timeout: 30_000 }, async (t) => {
+  const { home, api, daemon } = await fixture(t);
+  const first = startPrompt(t, home, "sync error before the handoff");
+  const firstResponse = await api.next();
+  let syncCount = 0;
+  await interceptTranscriptSync(t, daemon.kernel.snapshot().sessions["main"]?.sessionFile, () => {
+    if (++syncCount !== 2) throw Object.assign(new Error("injected sync I/O error"), { code: "EIO" });
+  });
+  const second = startPrompt(t, home, "the next prompt should succeed");
+  await waitFor(() => daemon.kernel.snapshot().sessions["main"]?.queue.followUp.length === 1, "queued second prompt");
+  reply(firstResponse, "first answer");
+  const secondResponse = await api.next();
+  const handoffError = await first.done;
+  assert.equal(handoffError.code, 1);
+  assert.equal(handoffError.stdout, "first answer");
+  assert.match(handoffError.stderr, /sync.*session transcript.*EIO/i);
+  reply(secondResponse, "second answer");
+  assert.deepEqual(await second.done, { code: 0, stdout: "second answer\n", stderr: "" });
+
+  const last = startPrompt(t, home, "sync error at normal settlement");
+  reply(await api.next(), "last answer");
+  const finalError = await last.done;
+  assert.equal(finalError.code, 1);
+  assert.equal(finalError.stdout, "last answer");
+  assert.match(finalError.stderr, /sync.*session transcript.*EIO/i);
+  assert.equal(daemon.kernel.snapshot().sessions["main"]?.status, "failed");
+  assert.equal(api.requests.length, 3);
+  assert.equal(syncCount, 3);
+});
+
+test("a manual summary whose transcript sync fails is not reported as saved", { timeout: 30_000 }, async (t) => {
+  const { home, api, daemon, observer } = await fixture(t, async (paths) => {
+    const config = await loadConfig(paths.home);
+    config.context.autoCompaction = { enabled: true, triggerTokens: 100_000, reserveTokens: 1_024, keepRecentTokens: 10 };
+    await atomicWriteJson(paths.config, config);
+  });
+  const history = [
+    ["Summarize project status and upcoming changes.", "The demo project is on track. Next step: confirm owners and dates. ".repeat(35)],
+    ["Review the approved project milestones and follow-up decisions with the owners of each deliverable.", "Done."],
+  ] as const;
+  for (const [question, answer] of history) {
+    const prompt = startPrompt(t, home, question);
+    reply(await api.next(), answer);
+    assert.equal((await prompt.done).code, 0);
+  }
+
+  const entered = syncGate();
+  const release = syncGate();
+  let syncCount = 0;
+  await interceptTranscriptSync(t, daemon.kernel.snapshot().sessions["main"]?.sessionFile, async () => {
+    syncCount += 1;
+    entered.resolve();
+    await release.promise;
+    throw Object.assign(new Error("injected sync I/O error"), { code: "EIO" });
+  });
+  const events: EventEnvelope[] = [];
+  observer.subscribe((event) => events.push(event));
+  try {
+    const compaction = observer.command("session.compact", {}, { sessionId: "main" })
+      .then(() => "success", (error: unknown) => String(error));
+    const summary = await Promise.race([api.next(), compaction]);
+    assert.ok(typeof summary !== "string", typeof summary === "string" ? summary : undefined);
+    reply(summary, "Summary of the demo project.");
+    assert.equal(await Promise.race([entered.promise.then(() => "sync"), compaction]), "sync");
+    assert.equal(daemon.kernel.snapshot().sessions["main"]?.compaction?.status, "running");
+    assert.ok(events.every((event) => event.type !== "compaction.completed"));
+
+    release.resolve();
+    assert.match(await compaction, /sync.*session transcript.*EIO/i);
+    await waitFor(() => events.some((event) => event.type === "compaction.completed"), "compaction failure broadcast");
+    assert.equal(daemon.kernel.snapshot().sessions["main"]?.compaction?.status, "failed");
+    assert.equal(api.requests.length, 3);
+    assert.equal(syncCount, 1);
+  } finally {
+    release.resolve();
+  }
 });
 
 test("CLI exits with an error if the daemon disconnects after accepting a prompt", { timeout: 30_000 }, async (t) => {
@@ -341,8 +471,8 @@ function reply(response: ServerResponse, text: string): void {
   finishCompletion(response);
 }
 
-function startPrompt(t: TestContext, home: string, text: string) {
-  const child = spawn(process.execPath, ["--import", tsx, cli, "--home", home, "prompt", text], {
+function startPrompt(t: TestContext, home: string, text: string, sessionId = "main") {
+  const child = spawn(process.execPath, ["--import", tsx, cli, "--home", home, "prompt", "--session", sessionId, text], {
     stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
   });
   let stdout = "";
