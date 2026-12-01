@@ -1,5 +1,65 @@
 # Overall Progress
 
+## 2026-12-01 17:11 CST — GitHub 0.1.54 正式发布及 ARM64 成品实装
+
+- GitHub `v0.1.54` 于 17:07:52 CST 公开。匿名核对 16 项附件和 8 份校验文件。Windows 完整包 237,231,003 字节，SHA-256 `334eebd388651dc2bfa2937daf57267e5dc1ae2f772e4273f0a3697db6b61da7`；升级包 53,417,011 字节，SHA-256 `c32e4c5265419143a8b6242070e1fa6e3522d098910838015de41b7490ca544a`。两个包的 19,462 个应用文件逐字相同。原生 Windows runner 全新解包并覆盖升级后均启动 CLI 和 1920×1080 GUI，二者连接同一后台。原始证据在 `.cache/win10-gui/evidence/0.1.54/github/`。
+- Linux ARM64 独立从公开附件下载独立 CLI 和桌面 ZIP，校验值分别为 `7b243504f9b18e2253a593690811de91d67257deae456d1af78bf9a323a6c669` 和 `97884692a415486579fb0ec224ccd5cf904ec2a521112c1850cbcfdf35e86e27`。先用旧预览复现服务失败，再用正式 0.1.54 恢复同一 home，配置、会话目录和主会话历史哈希保持一致。实际模型回复正确，正式 GUI 与 CLI 共用同一后台。测试服务已卸载。证据在 `.cache/win10-gui/evidence/0.1.54/linux-arm64-public/`。
+
+## 2026-12-01 17:08 CST — 断开后持续运行、原生候选及 Win10 三端连通
+
+- Linux 修复候选的独立 CLI 实际生成 121 行，耗时 1,200.004 秒。第 2 行后关闭原客户端，不同进程重新连接后打印自己的回复；模型上下文和本地历史均与完整文本的 SHA-256 一致。采样期间后台实例保持一致。相同基线旧 JS CLI 完成了后台输出但误显本轮提示。证据分别在 `.cache/win10-gui/evidence/0.1.53/sustained-linux-{8bf4346-sea,acc9b35-js}/report.json`。0.1.54 原生 CLI 的 UTF-16LE/BOM 与换行编辑、命令双流及退出码、真实子进程取消、定时触发以及异常重启账本五项也通过，隔离服务已卸载，进程退出码为 0。详见 `.cache/win10-gui/evidence/0.1.54/supplement-linux-5057cfe-second/`。
+- 真实 Win10 22H2 的 0.1.53 工作区、普通命令行与 160×45 TUI 使用相同后台；已用 1920×1080 的桌面鼠标从 A 切 B 再切回 A，桌面和 TUI 显示同一回复。独立的长流在第 2 行后关闭首个客户端、第 31 行时仍由相同后台继续。P1 排队项目正在实测。原始报告及桌面实拍在 `.cache/win10-gui/evidence/0.1.53/native-complex/`。实体机等其返回内网后再测。
+- 0.1.54 的 Windows 原生 CI 和两种 Linux 构建均已通过。整包、升级包及清单在本地复核了 19,462 个应用文件，331 个生产 dist 文件与 Git 原文相同。GitHub 注解 tag `3552b8c3` 指向 `5057cfe8`。npm 发布请求收到 HTTP 202、进程退出 0；此时公开 registry 对照仍在等待新版本传播。
+
+## 2026-12-01 16:53 CST — Linux 桌面、终端与命令行的复杂场景对照
+
+- 冻结的 0.1.53 ARM64 原生预览桌面配合同一提交的生产 JS CLI/TUI 完成 P0–P5。P3 实测其他会话通知和点击跳转，P4 实际运行两个只读子任务，三次批准后聚合结果，输入/输出/合计用量分别是 78/222/300。P5 停止并重启真实用户服务，离线草稿保留，离线按 Enter 未发请求，重连后只提交一次。两个会话 ID、父会话中的子任务结果、文件哈希均保留。两个已完成子任务不再出现在活动项中。1920×1080 桌面与原来打开的 160×45 xterm 均成功重连。完整证据 `.cache/win10-gui/evidence/0.1.53/linux-complex-independent/run-06/run.json`。其中七次基线 CLI 标准输出显示了用户输入，后台模型和持久记录中的实际回复正确。
+- Linux 独立复验修订 `2af1604` 修复桌面包内 Electron-as-Node 写错 systemd 启动模式。先复现 0.1.53 的同一单元失败，再恢复服务。旧配置、会话目录、主对话和保护文件的哈希一致，普通 Node CLI 与桌面包内 CLI 各准确打印自己的回复，已打开的终端和 GUI 共用同一个正常后台。证据 `.cache/win10-gui/evidence/0.1.54/linux-native-2af1604-independent/run-02/`。
+- 0.1.54 候选 `5057cfe8` 已推送 GitHub main。Linux 完整检查 410 项，399 通过、11 跳过；按固定 Git 提交生成的 npm 归档 853,076 字节，647 个安装文件逐字节对应，SHA-256 `d665393ec5b52d4461d55ea60ec1d89643a0d05bfa9ee940183901dd4ca57cbe`。两个 CLI 入口和隔离后台通过。此时公开最新版本仍为 0.1.53。
+- 基线标准 Node 后台在首个客户端关闭后完成了精确 1,200 秒、121 行输出，模型读回的上下文与持久文本均为 SHA-256 `aae1d98a22574ccd5af09622b0639931856c036c7d0856d5ffac989424fae41d`。新开 CLI 把用户指令当回复打印，严格整体验收因此失败。证据 `.cache/win10-gui/evidence/0.1.53/sustained-linux-acc9b35-js/report.json`。独立原生候选还复验了 P1 全部 320 行追问、P2 批准/拒绝、P4 聚合输出，四次正常返回自己的完整答案。
+- 实体机测试接入包经真实 Win10 自带的 Windows PowerShell 5.1.19041.1682 静态解析，1,593 个 token，零语法错误。虚拟机只解析了脚本；实体机动态验证等待对方开启回环映射并提供主机公钥指纹。
+
+## 2026-12-01 16:42 CST — 0.1.53 正式发行与复杂场景首轮
+
+- GitHub `v0.1.53` 于 16:31:33 CST 正式公开，注解 tag `a28bb34a` 指向 `acc9b35`。独立核对 16 项附件、8 份校验文件及两个正式 Windows ZIP 的 19,462 个应用文件。完整包 SHA-256 `9a6b580a742ae6691fa4ebf2080bbb28b1a815820dee5e4b9a196ba412e84845`，升级包 `a7b1f44408adafbd8885b4855ce8ba964bb63477f1ee50c7432187c531ef84fc`。正式原生 Windows 和双 Linux 构建全部通过。npm `latest` 于 16:30:48 CST 更新为 0.1.53，公开归档 847,918 字节与冻结归档逐字节一致，SHA-256 `e547ea26e19c9f55f4357d135966eb3b55f2d3c25099f45f43377dfa291ec377`。Linux 从公开包全新安装与真实终端复验通过；Win10 公开包实装已启动。
+- Linux ARM64 的 1920×1080 GUI、160×45 TUI、CLI 确认共用一个后台。正式 P1/P2 实际完成两次读取、两条取消、一条保留、320 行回复及手动压缩；批准后验文件哈希、拒绝后原文件不变。该基线 CLI 把两条追问误显为用户输入，持久记录均为正确回复。独立原生 SEA 的 `config set/key` 和 `daemon` 另在干净目录复现崩溃，P0–P2 使用同版本标准 Node CLI 配合原生桌面。补充 Linux 服务验证通过五项：Unicode/BOM/换行编辑与检索、命令双流与退出码、取消真实子进程与运行账本、实际定时触发、异常重启将原 run 记作 `unknown`。证据在 `.cache/win10-gui/evidence/0.1.53/{linux-complex-independent/run-06,supplement-linux-acc9b35}/`。
+- 开发候选 `8bf4346` 在打包时用 esbuild 解析 `import.meta`，修复独立 Linux CLI 深层模块访问 URL 时失败。新 SEA 空目录配置、前台 daemon、状态、实际回环回复和 `doctor` 已验证；旧二进制在同测试失败。单独的 20 分钟对照已启动。物理 Win10 专用临时 SSH 套件已交付，约定由目标机上的隧道把两端的 `127.0.0.1:22222` 对接，现场验证和计时等待实际映射。
+
+## 2026-12-01 16:27 CST — Win10 通知交互验收完成，0.1.53 已提交发布
+
+- 在 Win10 真实标题栏最小化后，原生 `IsIconic` 为真，弹卡时工作区保持最小化，两窗口均未抢前台。鼠标点击后工作区恢复并显示 A 的正确回复。前台看 A 时，分别用 B 的普通回复和显式 Agent 通知弹卡，Windows 前台始终是工作区；点击两张卡后都进入 B。正看 A 的普通 A 回复保持安静。逐项证据、原始 1920×1080 图、模型及 Win32 事件在 `.cache/win10-gui/evidence/0.1.53/native-notifications/run-notes.md`。
+- 不兼容运行时、错误安装目录、载荷损坏三种 Windows 0.1.52 升级负例均真实拒绝操作，未改设置、会话、标记文件或备份。单字节损坏原生复验明示 `Upgrade payload hash mismatch: README-Windows.txt`。此前与 npm、解包并行时在 WMI 占用核验阶段已安全退出，恢复低负载后同一检查 23.733 秒完成。
+- GitHub 的 0.1.53 注解 tag 指向 `acc9b35`，CI 复跑通过并派发正式发布 `46606546073`。npm CLI 对冻结归档收到 HTTP 202、`+ p-spore@0.1.53` 并退出 0。公开 tag、公开归档和真实安装分别以其完成时的记录为准。
+
+## 2026-12-01 16:20 CST — 0.1.52 公开 npm 双平台全新安装通过
+
+- Windows 10 22H2 普通用户用空 cache、空 prefix 和独立 home 从官方 registry 安装 `p-spore@0.1.52`，registry SHA-512 与冻结候选一致。安装返回 0（28 分 49.818 秒，软件模拟及首次依赖下载）。两个新 npm `.cmd` 入口均返回正确版本，NTFS 辅助程序 SHA 相符。两次启动后台取得不同实例标识，重启后同一会话仍在。最终停止服务，清理隔离目录，验证器退出 0。原始记录 `.cache/win10-gui/evidence/0.1.52/npm-native-registry/win10-npm-acceptance.json`。Linux 的独立公开包安装、TUI、审批与重连已于 15:44 通过。
+
+## 2026-12-01 16:18 CST — Win10 桌面跨会话提醒与 CLI 中断隔离
+
+- Win10 普通用户在生产 0.1.53 桌面点击原生标题栏最小化，Windows 任务栏仍有窗口，A 的普通回复弹出 `Reply ready`。工作区处于前台且正在看 A 时，独立的 B 回合调用 Agent 通知，真实卡片标示 B，弹出后仍显示 A。用鼠标点击打开，随后稳定截图显示活动会话为 B 及其真实回复。证据 `.cache/win10-gui/evidence/0.1.53/native-notifications/`。点击后 4 秒截图仍显示 A，后续稳定帧才确认切换。另验最小化后点击恢复以及 B 的普通完成提醒。
+- Linux 初版 CLI 修订上实测，排队 B 的 Ctrl-C 中断了正在运行的 A，B 自己却继续执行；阈值压缩中止后曾有 CLI 报错退出但待发文本随后仍执行。修订 `ef0842e` 在相同独立测试中，B 的 Ctrl-C 只移除 B 并返回 130，A 完整完成。会话级停止则如实报告 A 中止，B 继续等自己，恢复后 B 和 C 都各自收到正确内容。Linux 完整检查 409 项，398 通过、11 跳过。原始失败和复验分别在 `.cache/win10-gui/evidence/0.1.53/cli-review-aa20cc9/` 与 `cli-retest-ef0842e/`。修订等待 Win10 及正式发布。
+
+## 2026-12-01 16:04 CST — Windows 新装与命令行修订的独立复验
+
+- 普通 Win10 22H2 x64 账户在短 Unicode 路径完成 0.1.53 全新解包，Windows 自行校验完整 ZIP 的 SHA-256。23 分 52.902 秒是 2 核、3 GiB 软件模拟机与 npm 安装并行时展开归档的时间。正常程序启动和桌面通知另测。证据 `.cache/win10-gui/evidence/0.1.53/native-notifications/baseline-install.json`。
+- 命令行修订提交 `aa20cc9` 的 Linux 完整检查共 404 项，393 通过，11 跳过。全新 CLI 遇到实际 0.1.53 旧后台会在提交前提示重启，两次会话列表均为空；旧 GUI/TUI 保持原握手格式。独立从该提交的 `dist/` 归档启动，相同五项黑盒全部通过，18.001 秒校准中 121 行在关闭原客户端后保存完整。证据 `.cache/win10-gui/build/cli-review/aa20cc9-{cli,calibration}.json`。同会话并发取消的额外检查进行中。
+
+## 2026-12-01 15:58 CST — 命令行追问显示错误的对照复验
+
+- 在 Linux 用模型回环、独立命令行进程和全新 home 测试五个场景。0.1.53 首问正确；快速追问、已有流式回合、排队追问和模型返回 HTTP 400 均错误返回 0。排队调用还在自身应答产生前打印了上一条用户输入。原始 `.cache/win10-gui/evidence/0.1.53/shared-complex-qa/cli-fresh-and-queue-baseline.json` 逐条保存了标准输出和退出码。
+- 独立取样开发中的修订，在相同 Linux 环境复跑上述五项全部通过。另用 18 秒夹具校准：首个客户端在第 2 行之后退出，独立进程重新连接，模型上下文和存盘的 121 行输出 SHA 均相同，新进程正确打印自己的回复。证据分别在 `.cache/win10-gui/build/cli-review/candidate-8c09a30c{,-sustained-preflight}.json`。20 分钟长程与 Win10 验证另行记录。这一修订尚未发布。
+
+## 2026-12-01 15:44 CST — npm 0.1.52 已公开，匿名下载核验通过
+
+- npm registry 将 `p-spore@0.1.52` 的发布时间记为 15:40:53.536 CST。随后公开 `latest` 和版本接口均返回 0.1.52。Linux 使用空缓存执行 `npm pack p-spore@latest`，宿主独立从普通 registry 地址下载，同一归档共 845,274 字节，两处下载均与冻结包逐字节相同，SHA-256 `1934f401f60f550e2acc1b14c677cfc2ec94676b5a89c3923b58f9714ba3a6e1`。校验记录在 `.cache/win10-gui/evidence/0.1.52/npm-registry-integrity.json`。
+- Linux 又把下载归档装进仓库外的全新 prefix，核对已装 647 个文件、两个命令入口、隔离后台、160×45 真实终端中的流式回复、一次性批准及断开后重新连接。结束后核对端点已清理。证据在 `.cache/win10-gui/build/qa-contracts/c914433/linux-registry-*`。Windows 普通用户也已用 npm 查到公开包的正式 SHA-512，安装执行中。
+
+## 2026-12-01 15:36 CST — Win10 原地升级、旧快捷方式与旧会话
+
+- 真实 Win10 22H2 x64 软件模拟机的普通账户将公开 0.1.51 升至本机冻结 0.1.52。应用升级耗时 27 分 02.792 秒，CMD 返回 0；这是软件模拟环境复制和校验 19,462 个文件的用时。旧快捷方式、5 项用户数据与邻接样例的 SHA 保持一致，76 个运行时文件逐项一致。
+- 两个 CLI 入口均报告 0.1.52。沿用旧会话标识与原消息，实际模型收到上下文并成功返回新版回复。通过旧版创建的 `.lnk` 打开普通 1920×1080 工作区，桌面进入 ONLINE，旧消息和新回复均可见。证据在 `.cache/win10-gui/evidence/0.1.52/native-upgrade/`。匿名下载正式 Windows 两包后，19,462 个应用文件相互逐字节相同；正式包和本机包的内容差别只涉及文本换行和对应清单哈希。
+
 ## 2026-12-01 15:22 CST — GitHub 正式多平台发行 0.1.52
 
 [GitHub Release v0.1.52](https://github.com/advnljs/pSpore/releases/tag/v0.1.52) 于 15:21:44 CST 发布，共 16 项资产。Windows 完整包 237,225,463 字节，SHA-256 `9d81614fae757f8d408f20eaa8a97d1daf72ee9d5738a8178a2cc48f1b6a6538`，升级包 53,411,491 字节，SHA-256 `bdfd1f783092702ee048bf1b870f957073f4bfdf82bb19b3efc986e24c11d61c`。原生 Windows 运行器走包内中文入口升级后重新启动了 GUI 和 CLI，三平台正式构建通过。Win10 软件模拟机的旧版原地升级与 npm 的独立实装另行记录。
