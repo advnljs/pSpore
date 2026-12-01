@@ -20,7 +20,7 @@ turn that off).
 Use this script when you want the full x86_64 package built and verified on
 your own machine before the tag exists. It builds and validates the Linux
 x86_64 release candidate, creates an immutable version tag, and pushes it.
-GitHub Actions then publishes x64 and ARM64 assets.
+GitHub Actions then publishes Linux x64, Linux ARM64, and Windows x64 assets.
 
 Examples:
   $0 0.1.0
@@ -67,7 +67,7 @@ if [[ -n "$(git status --porcelain)" ]]; then
 fi
 
 TAG="v${VERSION}"
-BINARY_NAME="pspore-${VERSION}-linux-x64"
+BINARY_NAME="linux-x64-pspore-${VERSION}"
 PACKAGE_VERSION="$(node -p "require('./package.json').version")"
 
 if [[ "$PACKAGE_VERSION" != "$VERSION" ]]; then
@@ -91,10 +91,10 @@ echo "--- npm run check"
 npm run check
 
 rm -rf "$DIST_DIR"
-FULL_ZIP_NAME="pspore-desktop-${VERSION}-linux-x64.zip"
-OVERLAY_ZIP_NAME="pspore-desktop-${VERSION}-linux-x64-overlay.zip"
+FULL_ZIP_NAME="linux-x64-pspore-desktop-${VERSION}.zip"
+OVERLAY_ZIP_NAME="linux-x64-pspore-desktop-${VERSION}-overlay.zip"
 echo "--- Building Electron desktop zips and standalone CLI"
-bash "$REPO_ROOT/scripts/package-desktop.sh" "$VERSION"
+bash "$REPO_ROOT/scripts/package-desktop.sh" "$VERSION" x64
 
 REQUIRED_ASSETS=(
   "$DIST_DIR/$BINARY_NAME"
@@ -110,14 +110,18 @@ for asset in "${REQUIRED_ASSETS[@]}"; do
     exit 1
   fi
 done
-if [[ ! -x "$DIST_DIR/pspore-desktop-${VERSION}-linux-x64/pspore-desktop" ]]; then
+if [[ ! -x "$DIST_DIR/${FULL_ZIP_NAME%.zip}/pspore-desktop" ]]; then
   echo "Error: runnable desktop package is missing"
   exit 1
 fi
+(
+  cd "$DIST_DIR"
+  sha256sum --check --strict "$BINARY_NAME.sha256" "$FULL_ZIP_NAME.sha256" "$OVERLAY_ZIP_NAME.sha256"
+)
 
 # ─── Immutable tag; GitHub Actions publishes the release ─────────
 echo "--- Tagging ${TAG}"
 git tag -a "$TAG" -m "Release ${TAG}"
 git push origin "$TAG"
-echo "==> Tag ${TAG} pushed. GitHub Actions is building immutable x64 and ARM64 Release assets."
+echo "==> Tag ${TAG} pushed. GitHub Actions is building immutable Linux x64, Linux ARM64, and Windows x64 Release assets."
 echo "    Track: gh run list --workflow 'Release desktop' --branch ${TAG}"

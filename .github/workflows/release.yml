@@ -130,17 +130,17 @@ jobs:
       - name: Verify native startup before Electron
         env:
           VERSION: ${{ needs.validate-release.outputs.version }}
-        run: xvfb-run -a -s "-screen 0 1920x1080x24" node scripts/native-startup-smoke.mjs "release-dist/pspore-desktop-${VERSION}-linux-x64/resources/native/pspore-startup"
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" node scripts/native-startup-smoke.mjs "release-dist/linux-x64-pspore-desktop-${VERSION}/resources/native/pspore-startup"
 
       - name: Verify x64 artifacts and checksums
         env:
           VERSION: ${{ needs.validate-release.outputs.version }}
         run: |
           set -euo pipefail
-          CLI="release-dist/pspore-${VERSION}-linux-x64"
-          APP="release-dist/pspore-desktop-${VERSION}-linux-x64/pspore-desktop"
-          FULL_ZIP="release-dist/pspore-desktop-${VERSION}-linux-x64.zip"
-          OVERLAY_ZIP="release-dist/pspore-desktop-${VERSION}-linux-x64-overlay.zip"
+          CLI="release-dist/linux-x64-pspore-${VERSION}"
+          APP="release-dist/linux-x64-pspore-desktop-${VERSION}/pspore-desktop"
+          FULL_ZIP="release-dist/linux-x64-pspore-desktop-${VERSION}.zip"
+          OVERLAY_ZIP="release-dist/linux-x64-pspore-desktop-${VERSION}-overlay.zip"
           test -x "$CLI"
           test -x "$APP"
           test -f "$FULL_ZIP"
@@ -156,9 +156,9 @@ jobs:
           "$CLI" --help >/dev/null
           (
             cd release-dist
-            sha256sum --check "pspore-${VERSION}-linux-x64.sha256"
-            sha256sum --check "pspore-desktop-${VERSION}-linux-x64.zip.sha256"
-            sha256sum --check "pspore-desktop-${VERSION}-linux-x64-overlay.zip.sha256"
+            sha256sum --check "linux-x64-pspore-${VERSION}.sha256"
+            sha256sum --check "linux-x64-pspore-desktop-${VERSION}.zip.sha256"
+            sha256sum --check "linux-x64-pspore-desktop-${VERSION}-overlay.zip.sha256"
           )
 
       - name: Upload x64 assets to the draft release
@@ -169,12 +169,12 @@ jobs:
           set -euo pipefail
           cd release-dist
           gh release upload "${GITHUB_REF_NAME}" \
-            "pspore-desktop-${VERSION}-linux-x64.zip#x86_64 - Full desktop package" \
-            "pspore-desktop-${VERSION}-linux-x64.zip.sha256#x86_64 - Full desktop SHA-256" \
-            "pspore-desktop-${VERSION}-linux-x64-overlay.zip#x86_64 - Overlay upgrade" \
-            "pspore-desktop-${VERSION}-linux-x64-overlay.zip.sha256#x86_64 - Overlay SHA-256" \
-            "pspore-${VERSION}-linux-x64#x86_64 - Standalone CLI" \
-            "pspore-${VERSION}-linux-x64.sha256#x86_64 - CLI SHA-256" \
+            "linux-x64-pspore-desktop-${VERSION}.zip#x86_64 - Full desktop package" \
+            "linux-x64-pspore-desktop-${VERSION}.zip.sha256#x86_64 - Full desktop SHA-256" \
+            "linux-x64-pspore-desktop-${VERSION}-overlay.zip#x86_64 - Overlay upgrade" \
+            "linux-x64-pspore-desktop-${VERSION}-overlay.zip.sha256#x86_64 - Overlay SHA-256" \
+            "linux-x64-pspore-${VERSION}#x86_64 - Standalone CLI" \
+            "linux-x64-pspore-${VERSION}.sha256#x86_64 - CLI SHA-256" \
             --clobber
 
   package-arm64:
@@ -193,7 +193,7 @@ jobs:
       release_tag: ${{ github.ref_name }}
 
   package-windows:
-    name: Build Windows x64 desktop preview
+    name: Build Windows x64 desktop and overlay release assets
     needs: validate-release
     uses: ./.github/workflows/build-windows.yml
     permissions:
@@ -235,48 +235,64 @@ jobs:
           TAG="v${VERSION}"
           # Every asset must be present and match its own checksum before any of
           # this becomes visible; the draft is what makes that possible.
-          for ARCH in arm64 x64; do
-            CLI="pspore-${VERSION}-linux-${ARCH}"
-            FULL_ZIP="pspore-desktop-${VERSION}-linux-${ARCH}.zip"
-            OVERLAY_ZIP="pspore-desktop-${VERSION}-linux-${ARCH}-overlay.zip"
-            for FILE in "$CLI" "$CLI.sha256" "$FULL_ZIP" "$FULL_ZIP.sha256" "$OVERLAY_ZIP" "$OVERLAY_ZIP.sha256"; do
-              test -f "release-dist/${FILE}"
+          ASSETS=(
+            "linux-arm64-pspore-${VERSION}"
+            "linux-arm64-pspore-desktop-${VERSION}.zip"
+            "linux-arm64-pspore-desktop-${VERSION}-overlay.zip"
+            "linux-x64-pspore-${VERSION}"
+            "linux-x64-pspore-desktop-${VERSION}.zip"
+            "linux-x64-pspore-desktop-${VERSION}-overlay.zip"
+            "windows-x64-pspore-desktop-${VERSION}.zip"
+            "windows-x64-pspore-desktop-${VERSION}-overlay.zip"
+          )
+          (
+            cd release-dist
+            shopt -s nullglob dotglob
+            FILES=(*)
+            if (( ${#FILES[@]} != ${#ASSETS[@]} * 2 )); then
+              echo "Expected ${#ASSETS[@]} assets and ${#ASSETS[@]} SHA-256 files. Found ${#FILES[@]} files."
+              exit 1
+            fi
+            for ASSET in "${ASSETS[@]}"; do
+              test -f "$ASSET"
+              read -r DIGEST CHECKSUM_TARGET < "${ASSET}.sha256"
+              if [[ ! "$DIGEST" =~ ^[a-f0-9]{64}$ || "$CHECKSUM_TARGET" != "$ASSET" ]]; then
+                echo "Invalid checksum entry for $ASSET."
+                exit 1
+              fi
+              sha256sum --check --strict "${ASSET}.sha256"
+              if [[ "$ASSET" == *.zip ]]; then
+                unzip -tq "$ASSET"
+              fi
             done
-            (
-              cd release-dist
-              sha256sum --check "${CLI}.sha256"
-              sha256sum --check "${FULL_ZIP}.sha256"
-              sha256sum --check "${OVERLAY_ZIP}.sha256"
-            )
-          done
-          WINDOWS_ZIP="pspore-desktop-${VERSION}-win32-x64.zip"
-          (cd release-dist && sha256sum --check "${WINDOWS_ZIP}.sha256")
-          unzip -tq "release-dist/${WINDOWS_ZIP}"
-          file "release-dist/pspore-${VERSION}-linux-x64" | grep -F "x86-64"
-          file "release-dist/pspore-${VERSION}-linux-arm64" | grep -F "ARM aarch64"
+          )
+          file "release-dist/linux-x64-pspore-${VERSION}" | grep -F "x86-64"
+          file "release-dist/linux-arm64-pspore-${VERSION}" | grep -F "ARM aarch64"
 
           NOTES="$(printf '%s\n' \
             "pSpore ${TAG} for Linux ARM64, Linux x86_64 and Windows 10 x64 (preview)." \
             "" \
             "### ARM64 / Kylin V10" \
             "" \
-            "- Full install: \`pspore-desktop-${VERSION}-linux-arm64.zip\`" \
-            "- Overlay upgrade: \`pspore-desktop-${VERSION}-linux-arm64-overlay.zip\`" \
-            "- Standalone CLI: \`pspore-${VERSION}-linux-arm64\`" \
+            "- Full install: \`linux-arm64-pspore-desktop-${VERSION}.zip\`" \
+            "- Overlay upgrade: \`linux-arm64-pspore-desktop-${VERSION}-overlay.zip\`" \
+            "- Standalone CLI: \`linux-arm64-pspore-${VERSION}\`" \
             "" \
             "Built natively on AArch64 against an Ubuntu 20.04 / glibc 2.31 userspace baseline." \
             "" \
             "### x86_64" \
             "" \
-            "- Full install: \`pspore-desktop-${VERSION}-linux-x64.zip\`" \
-            "- Overlay upgrade: \`pspore-desktop-${VERSION}-linux-x64-overlay.zip\`" \
-            "- Standalone CLI: \`pspore-${VERSION}-linux-x64\`" \
+            "- Full install: \`linux-x64-pspore-desktop-${VERSION}.zip\`" \
+            "- Overlay upgrade: \`linux-x64-pspore-desktop-${VERSION}-overlay.zip\`" \
+            "- Standalone CLI: \`linux-x64-pspore-${VERSION}\`" \
             "" \
             "### Windows 10 x64 preview" \
             "" \
-            "- Portable desktop: \`pspore-desktop-${VERSION}-win32-x64.zip\`" \
+            "- Portable desktop: \`windows-x64-pspore-desktop-${VERSION}.zip\`" \
+            "- Overlay upgrade: \`windows-x64-pspore-desktop-${VERSION}-overlay.zip\`" \
             "- Extract to a short writable folder such as \`D:\\Apps\`; the ZIP includes its own pSpore folder. Some Windows 10 extractors stop at 260 characters." \
             "- Extract the ZIP, open \`pSpore.exe\`, or run \`Create Desktop Shortcut.cmd\` to add a desktop shortcut." \
+            "- For an upgrade, exit pSpore from the tray, stop the Agent, and open \`Upgrade pSpore.cmd\` from the extracted overlay to select the installation." \
             "" \
             "### Linux install and upgrade" \
             "" \
@@ -285,7 +301,7 @@ jobs:
             "Extract it, then run \`./覆盖升级.sh /path/to/existing-install\`; incompatible Electron versions or architectures are rejected before changes." \
             "" \
             "A separately labeled SHA-256 file is provided for every asset." \
-            "The npm CLI remains p-spore; these Release assets include the Electron desktop client.")"
+            "The CLI and TUI are also available through the p-spore package on npm.")"
 
           if [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != "true" ]]; then
             echo "Refusing to overwrite immutable GitHub Release ${TAG}; bump the SemVer version first."

@@ -1,5 +1,7 @@
 # Module: Electron Desktop
 
+Windows 升级包位于独立的 `upgrade` 目录。两个 CMD 入口选择原安装并调用其中的 Node。`scripts/windows/apply-overlay.mjs` 校验两套运行时的 SHA-256 和清单中每个程序文件，将新文件放到安装目录同一卷的暂存区。退出占用该安装的进程后才交换文件。安装目录中的事务记录用于恢复，备份位于 `.pspore-backup-*`。从升级包运行 `覆盖升级.cmd --rollback "原安装目录"` 可还原。正常用户数据位于独立 home，更新时继续沿用。回归用例由 `node --test scripts/windows/overlay.test.mjs` 执行。
+
 Windows 便携包构建时，`scripts/windows/package.mjs` 使用仓库锁定的 esbuild，将随包两份 TypeBox 各自的公开入口一起打包，共用的模块写入独立文件。各份库仍有自己的注册表，原有包路径、入口和声明文件保留。`scripts/windows/smoke.mjs` 使用成品中的两份库分别注册格式，并通过解释执行与编译执行验证同一规则。此步骤用于随包的独立 Node 减少 NTFS 上零散模块读取。
 
 ## 2026-12-01 冷启动工作区与草稿

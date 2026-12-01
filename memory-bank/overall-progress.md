@@ -1,5 +1,11 @@
 # Overall Progress
 
+## 2026-12-01 14:46 CST — 0.1.52 的 Windows 升级包和发行命名
+
+- 构建出 `windows-x64-pspore-desktop-0.1.52.zip`（233,235,427 字节）和 `windows-x64-pspore-desktop-0.1.52-overlay.zip`（55,056,212 字节）。逐一比对 19,462 个应用文件、两份运行时 SHA-256 以及中英文入口，均与清单吻合。这里记录的是本机构建，正式下载摘要由原生 Windows 发行工作流产生。
+- 更新器通过 6 项回归。独立文件测试使用真实 0.1.49 应用与 0.1.51 的载荷，升级、重复执行、回滚后逐一核验对应的应用文件和运行时。Windows 的实际进程占用与普通桌面升级另外验收。
+- Linux ARM64 按新格式实际构建两个 ZIP、独立 CLI 和三份校验文件。ZIP 内容、安装目录名、AArch64 可执行文件及 `--help` 已验证。发行工作流要求 8 个下载资产各有一份同名校验文件，共 16 个附件。
+
 ## 2026-12-01 14:00 CST — 多平台 GitHub Release 0.1.51
 
 正式 [v0.1.51](https://github.com/advnljs/pSpore/releases/tag/v0.1.51) 指向 `15a670b`，14 个附件包含 Windows x64、Linux x64 与 Linux ARM64。正式 tag 的原生 Windows Server 2022 运行器启动新进程，工作区显示 1.312 秒，从外部观察到后台就绪 2.449 秒。该测试使用独立用户数据，未重新启动操作系统。Win10 的 0.1.51 普通预览已恢复 ONLINE。14:00 公开 npm 的 `latest` 为 0.1.47，后续三个冻结包等待 npm 官方网页发布确认和 registry 实装。

@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       release_tag:
-        description: Attach the verified Windows ZIP to this draft release
+        description: Attach the verified Windows desktop and overlay ZIPs to this draft release
         type: string
         default: ""
 
@@ -21,6 +21,9 @@ jobs:
 
       - name: Check Windows shortcut launchers before building
         run: node scripts/windows/smoke.mjs --shortcut-only --output release-dist/windows-smoke
+
+      - name: Check Windows overlay validation and rollback before building
+        run: node --test scripts/windows/overlay.test.mjs
 
       - name: Check native Windows paths, storage, IPC, and tools
         run: |
@@ -45,16 +48,26 @@ jobs:
             test/integration/windows-shell.test.ts `
             test/integration/search-service.test.ts
 
-      - name: Build and verify the Windows portable ZIP
+      - name: Build and verify both Windows ZIPs
+        id: package
         run: |
           npm run package:windows
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $zip = Get-Item release-dist/pspore-desktop-*-win32-x64.zip
-          $expected = ((Get-Content "$($zip.FullName).sha256") -split '\s+')[0]
-          if ((Get-FileHash -Path $zip.FullName).Hash -ne $expected) { throw 'Windows ZIP SHA-256 mismatch' }
+          $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          $base = "windows-x64-pspore-desktop-$version"
+          python scripts/windows/verify-archives.py "release-dist/$base.zip" "release-dist/$base-overlay.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $root = Join-Path $env:RUNNER_TEMP 'pSpore Windows 测试'
-          [System.IO.Compression.ZipFile]::ExtractToDirectory($zip.FullName, $root)
+          foreach ($name in @("$base.zip", "$base-overlay.zip")) {
+            $zip = Get-Item -LiteralPath "release-dist/$name"
+            $checksum = (Get-Content -Raw -LiteralPath "$($zip.FullName).sha256").TrimEnd()
+            $actual = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($checksum -cne "$actual  $name") { throw "SHA-256 mismatch for $name" }
+            [System.IO.Compression.ZipFile]::ExtractToDirectory($zip.FullName, $root)
+          }
           "PSPORE_WINDOWS_TEST_DIR=$(Join-Path $root 'pSpore')" >> $env:GITHUB_ENV
+          "PSPORE_WINDOWS_OVERLAY_DIR=$(Join-Path $root 'upgrade')" >> $env:GITHUB_ENV
+          "version=$version" >> $env:GITHUB_OUTPUT
 
       - name: Run the extracted desktop and CLI with the embedded Node
         run: |
@@ -62,6 +75,32 @@ jobs:
           & (Join-Path $env:PSPORE_WINDOWS_TEST_DIR 'windows-smoke.cmd') --cli-only --output "$evidence"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & (Join-Path $env:PSPORE_WINDOWS_TEST_DIR 'windows-smoke.cmd') --output "$evidence"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Apply the Windows overlay and verify the upgraded installation
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          $target = $env:PSPORE_WINDOWS_TEST_DIR
+          $upgrade = $env:PSPORE_WINDOWS_OVERLAY_DIR
+          $node = Join-Path $target 'resources/node/node.exe'
+          $manifest = Get-Content -Raw -LiteralPath (Join-Path $upgrade 'overlay-manifest.json') | ConvertFrom-Json
+          if ($manifest.appVersion -cne $env:VERSION -or $manifest.platform -cne 'win32' -or $manifest.arch -cne 'x64' -or -not $manifest.files) {
+            throw 'Invalid Windows overlay manifest'
+          }
+          $runtimePaths = @($node, (Join-Path $target 'pSpore.exe'))
+          $before = Get-FileHash -LiteralPath $runtimePaths
+          # A harmless change exercises replacement even though the package versions match.
+          $readme = Join-Path $target 'README-Windows.txt'
+          $original = (Get-FileHash -LiteralPath $readme).Hash
+          Add-Content -LiteralPath $readme -Value 'Windows overlay smoke marker'
+          & $node (Join-Path $upgrade 'apply-overlay.mjs') $target
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash -LiteralPath $readme).Hash -cne $original) { throw 'Overlay did not restore the packaged README' }
+          $after = Get-FileHash -LiteralPath $runtimePaths
+          if (Compare-Object $before $after -Property Path, Hash) { throw 'Overlay changed an embedded runtime' }
+          $evidence = Join-Path $env:GITHUB_WORKSPACE 'release-dist/windows-smoke/overlay'
+          & (Join-Path $target 'windows-smoke.cmd') --output $evidence
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify committed JavaScript matches the build
@@ -77,23 +116,31 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+          VERSION: ${{ steps.package.outputs.version }}
         run: |
-          $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
-          if ($env:GITHUB_REF_TYPE -ne 'tag' -or $env:RELEASE_TAG -ne $env:GITHUB_REF_NAME -or $env:RELEASE_TAG -cne "v$version") { throw 'Release tag mismatch' }
+          if ($env:GITHUB_REF_TYPE -ne 'tag' -or $env:RELEASE_TAG -ne $env:GITHUB_REF_NAME -or $env:RELEASE_TAG -cne "v$env:VERSION") { throw 'Release tag mismatch' }
           $draft = gh release view $env:RELEASE_TAG --json isDraft --jq .isDraft
           if ($LASTEXITCODE -ne 0 -or $draft -cne 'true') { throw 'Expected a draft release' }
-          $zip = "release-dist/pspore-desktop-$version-win32-x64.zip"
-          gh release upload $env:RELEASE_TAG "$zip#Windows 10 x64 - Portable desktop preview" "${zip}.sha256#Windows 10 x64 - SHA-256"
+          $base = "release-dist/windows-x64-pspore-desktop-$env:VERSION"
+          gh release upload $env:RELEASE_TAG `
+            "$base.zip#Windows 10 x64 - Portable desktop preview" `
+            "$base.zip.sha256#Windows 10 x64 - Full desktop SHA-256" `
+            "$base-overlay.zip#Windows 10 x64 - Overlay upgrade" `
+            "$base-overlay.zip.sha256#Windows 10 x64 - Overlay SHA-256"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Upload the Windows ZIP and checksum
+      - name: Upload the Windows desktop and overlay ZIPs and checksums
         if: inputs.release_tag == ''
         uses: actions/upload-artifact@v4
         with:
-          name: pspore-portable-windows-x64
+          name: windows-x64-pspore-${{ steps.package.outputs.version }}
           path: |
-            release-dist/pspore-desktop-*-win32-x64.zip
-            release-dist/pspore-desktop-*-win32-x64.zip.sha256
+            release-dist/windows-x64-pspore-desktop-${{ steps.package.outputs.version }}.zip
+            release-dist/windows-x64-pspore-desktop-${{ steps.package.outputs.version }}.zip.sha256
+            release-dist/windows-x64-pspore-desktop-${{ steps.package.outputs.version }}-overlay.zip
+            release-dist/windows-x64-pspore-desktop-${{ steps.package.outputs.version }}-overlay.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
 
       - name: Upload Windows acceptance evidence
         if: always()

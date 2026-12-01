@@ -63,9 +63,10 @@ test("ARM packaging runs natively against a glibc 2.31 baseline without touching
   assert.match(smokeHarness, /external output:/);
 });
 
-test("release publishes a draft only after both architectures verify, without build artifacts", async () => {
+test("release publishes a draft only after all platforms verify, without build artifacts", async () => {
   const workflow = await readFile(new URL("../../.github/workflows/release.yml", import.meta.url), "utf8");
   const arm = await readFile(new URL("../../.github/workflows/package-arm64.yml", import.meta.url), "utf8");
+  const windows = await readFile(new URL("../../.github/workflows/build-windows.yml", import.meta.url), "utf8");
 
   assert.match(workflow, /uses: \.\/\.github\/workflows\/package-arm64\.yml/);
   assert.match(workflow, /expected_version: \$\{\{ needs\.validate-release\.outputs\.version \}\}/);
@@ -86,7 +87,11 @@ test("release publishes a draft only after both architectures verify, without bu
     /if: inputs\.release_tag == ''\n        continue-on-error: true\n        uses: actions\/upload-artifact/,
   );
 
-  assert.match(workflow, /pspore-desktop-\$\{VERSION\}-linux-\$\{ARCH\}-overlay\.zip/);
+  for (const target of ["linux-x64", "linux-arm64", "windows-x64"]) {
+    assert.ok(workflow.includes(`${target}-pspore-desktop-\${VERSION}-overlay.zip`), `release must verify the ${target} overlay`);
+  }
+  assert.match(windows, /verify-archives\.py[\s\S]*apply-overlay\.mjs[\s\S]*gh release upload/);
+  assert.match(windows, /\$base-overlay\.zip\.sha256#Windows 10 x64 - Overlay SHA-256/);
   assert.match(workflow, /x86_64 - Full desktop package/);
   // Each architecture labels its own assets at upload time, because `gh release
   // edit` cannot attach labels and re-uploading 800 MB just to add them would
@@ -96,5 +101,5 @@ test("release publishes a draft only after both architectures verify, without bu
   assert.match(workflow, /### x86_64/);
   // Nothing is visible until every checksum has been checked against the bytes
   // that will publish, which is what undrafting then makes public.
-  assert.match(workflow, /needs:[\s\S]*package-x64[\s\S]*package-arm64[\s\S]*sha256sum --check[\s\S]*gh release edit "\$TAG"[\s\S]*--draft=false/);
+  assert.match(workflow, /needs:[\s\S]*package-x64[\s\S]*package-arm64[\s\S]*package-windows[\s\S]*sha256sum --check[\s\S]*gh release edit "\$TAG"[\s\S]*--draft=false/);
 });

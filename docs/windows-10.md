@@ -6,6 +6,8 @@ Extract the portable ZIP to a short directory where your account can write, such
 
 ## Ownership and interfaces
 
+Windows desktop downloads begin with `windows-x64-pspore-desktop-`. For an existing portable installation, extract the matching `-overlay.zip` in a separate directory. Quit pSpore from the tray, close its CLI and TUI clients, and run `.\pspore.cmd service stop` in the installed folder. Open `Upgrade pSpore.cmd` in the extracted `upgrade` directory and select the folder containing `pSpore.exe`. The installer uses the existing console Node runtime. It checks the Electron and Node executable hashes and the application payload before replacing the managed files. The existing shortcut still points to the installed executable. Use the full ZIP when the runtime hashes do not match.
+
 | Caller | Boundary | Windows implementation | Existing Linux implementation |
 | --- | --- | --- | --- |
 | GUI, TUI, CLI | Per-home daemon lifecycle and launch specification | Start on demand with the packaged Node executable, poll the authenticated v1 handshake for readiness, shut down through the protocol, keep running across client exits | systemd user service, journal and linger |
@@ -13,7 +15,7 @@ Extract the portable ZIP to a short directory where your account can write, such
 | Storage | Private home, exclusive instance, durable replace | User-restricted NTFS data, kernel-owned instance guard, sync file and rename within its directory | POSIX permissions, PID/start-time guard and directory fsync |
 | Agent and scheduler | Shared tool gate and ShellService | Embedded Node for structured operations. Select an available interpreter before an explicit shell operation, PowerShell first, then cmd. An exit code, timeout, cancellation or access denial ends that attempt | Existing login shell, process groups and util-linux PTY |
 | Desktop main | Open an existing local item or reveal it | Electron shell / Explorer and typed paths | xdg-open and FileManager1 |
-| Packager | Windows x64 portable ZIP | Official pinned Electron and console Node, Windows-native dependencies from the lockfile, launchers and checksums | Existing Linux ZIPs, SEA and overlay |
+| Packager | Windows x64 full and overlay ZIPs | The full archive includes pinned Electron and Node. The overlay carries the matching application files, updater and compatibility manifest. Both have SHA-256 checksums. | Linux full and overlay ZIPs and standalone CLI |
 
 The kernel, event reducer, model sessions, job scheduler, approvals, documents, memory and desktop renderer share their existing contracts. The npm package and portable ZIP ship the same reproducibly built x64 private-storage verifier. Node checks its SHA-256 and starts it by absolute path. The native verifier uses Win32 APIs to validate the current user SID, owners, DACLs, fixed NTFS volumes and reparse points. It applies the protected DACL during directory creation. A missing, blocked, invalid or timed-out verifier fails the operation. Explicit shell requests keep their interpreter's syntax, and each request runs at most once.
 

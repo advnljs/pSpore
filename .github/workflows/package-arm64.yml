@@ -220,19 +220,21 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Verify native startup before Electron
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
         run: |
           runuser -u pspore-builder -- env HOME=/home/pspore-builder PATH="$PATH" \
             dbus-run-session -- xvfb-run -a -s "-screen 0 1920x1080x24" \
-            node scripts/native-startup-smoke.mjs release-dist/pspore-desktop-$(node -p "require('./package.json').version")-linux-arm64/resources/native/pspore-startup
+            node scripts/native-startup-smoke.mjs "release-dist/linux-arm64-pspore-desktop-${VERSION}/resources/native/pspore-startup"
 
       - name: Verify ARM64 artifacts and checksums
         env:
           VERSION: ${{ steps.package.outputs.version }}
         run: |
-          CLI="release-dist/pspore-${VERSION}-linux-arm64"
-          APP="release-dist/pspore-desktop-${VERSION}-linux-arm64/pspore-desktop"
-          FULL_ZIP="release-dist/pspore-desktop-${VERSION}-linux-arm64.zip"
-          OVERLAY_ZIP="release-dist/pspore-desktop-${VERSION}-linux-arm64-overlay.zip"
+          CLI="release-dist/linux-arm64-pspore-${VERSION}"
+          APP="release-dist/linux-arm64-pspore-desktop-${VERSION}/pspore-desktop"
+          FULL_ZIP="release-dist/linux-arm64-pspore-desktop-${VERSION}.zip"
+          OVERLAY_ZIP="release-dist/linux-arm64-pspore-desktop-${VERSION}-overlay.zip"
           test -x "$CLI"
           test -x "$APP"
           test -f "$FULL_ZIP"
@@ -249,9 +251,9 @@ jobs:
           "$CLI" --help >/dev/null
           (
             cd release-dist
-            sha256sum --check "pspore-${VERSION}-linux-arm64.sha256"
-            sha256sum --check "pspore-desktop-${VERSION}-linux-arm64.zip.sha256"
-            sha256sum --check "pspore-desktop-${VERSION}-linux-arm64-overlay.zip.sha256"
+            sha256sum --check "linux-arm64-pspore-${VERSION}.sha256"
+            sha256sum --check "linux-arm64-pspore-desktop-${VERSION}.zip.sha256"
+            sha256sum --check "linux-arm64-pspore-desktop-${VERSION}-overlay.zip.sha256"
           )
 
       # `gh` is preinstalled on the runner, not inside the container this job
@@ -285,12 +287,12 @@ jobs:
           # `--repo` keeps gh from resolving the repository through git, whose
           # ownership of this checkout differs from the user running this step.
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" \
-            "pspore-desktop-${VERSION}-linux-arm64.zip#ARM64 / Kylin V10 - Full desktop package" \
-            "pspore-desktop-${VERSION}-linux-arm64.zip.sha256#ARM64 / Kylin V10 - Full desktop SHA-256" \
-            "pspore-desktop-${VERSION}-linux-arm64-overlay.zip#ARM64 / Kylin V10 - Overlay upgrade" \
-            "pspore-desktop-${VERSION}-linux-arm64-overlay.zip.sha256#ARM64 / Kylin V10 - Overlay SHA-256" \
-            "pspore-${VERSION}-linux-arm64#ARM64 / Kylin V10 - Standalone CLI" \
-            "pspore-${VERSION}-linux-arm64.sha256#ARM64 / Kylin V10 - CLI SHA-256" \
+            "linux-arm64-pspore-desktop-${VERSION}.zip#ARM64 / Kylin V10 - Full desktop package" \
+            "linux-arm64-pspore-desktop-${VERSION}.zip.sha256#ARM64 / Kylin V10 - Full desktop SHA-256" \
+            "linux-arm64-pspore-desktop-${VERSION}-overlay.zip#ARM64 / Kylin V10 - Overlay upgrade" \
+            "linux-arm64-pspore-desktop-${VERSION}-overlay.zip.sha256#ARM64 / Kylin V10 - Overlay SHA-256" \
+            "linux-arm64-pspore-${VERSION}#ARM64 / Kylin V10 - Standalone CLI" \
+            "linux-arm64-pspore-${VERSION}.sha256#ARM64 / Kylin V10 - CLI SHA-256" \
             --clobber
 
       # A preview download for whoever wants this commit's ARM64 build. The run's
@@ -302,14 +304,14 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ inputs.artifact_name || format('pspore-{0}-linux-arm64-glibc-2.31', steps.package.outputs.version) }}
+          name: ${{ inputs.artifact_name || format('linux-arm64-pspore-{0}', steps.package.outputs.version) }}
           path: |
-            release-dist/pspore-${{ steps.package.outputs.version }}-linux-arm64
-            release-dist/pspore-${{ steps.package.outputs.version }}-linux-arm64.sha256
-            release-dist/pspore-desktop-${{ steps.package.outputs.version }}-linux-arm64.zip
-            release-dist/pspore-desktop-${{ steps.package.outputs.version }}-linux-arm64.zip.sha256
-            release-dist/pspore-desktop-${{ steps.package.outputs.version }}-linux-arm64-overlay.zip
-            release-dist/pspore-desktop-${{ steps.package.outputs.version }}-linux-arm64-overlay.zip.sha256
+            release-dist/linux-arm64-pspore-${{ steps.package.outputs.version }}
+            release-dist/linux-arm64-pspore-${{ steps.package.outputs.version }}.sha256
+            release-dist/linux-arm64-pspore-desktop-${{ steps.package.outputs.version }}.zip
+            release-dist/linux-arm64-pspore-desktop-${{ steps.package.outputs.version }}.zip.sha256
+            release-dist/linux-arm64-pspore-desktop-${{ steps.package.outputs.version }}-overlay.zip
+            release-dist/linux-arm64-pspore-desktop-${{ steps.package.outputs.version }}-overlay.zip.sha256
           if-no-files-found: error
           retention-days: ${{ inputs.retention_days || 2 }}
           compression-level: 0

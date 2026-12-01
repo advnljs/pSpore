@@ -8,6 +8,7 @@ import { pipeline } from "node:stream/promises";
 
 import { build } from "esbuild";
 import { readPrivateStorageAssets } from "./private-storage-assets.mjs";
+import { OVERLAY_ENTRIES } from "./overlay-layout.mjs";
 
 const root = resolve(import.meta.dirname, "../..");
 const output = join(root, "release-dist");
@@ -27,7 +28,7 @@ if (metadata.devDependencies.electron !== runtimes.electron.version) {
 if (process.argv[2] && process.argv[2] !== PSPORE_VERSION) throw new Error("Package version does not match the requested version.");
 await readPrivateStorageAssets(join(root, "dist", "platform", "private-storage"));
 
-const name = `pspore-desktop-${PSPORE_VERSION}-win32-x64`;
+const name = `windows-x64-pspore-desktop-${PSPORE_VERSION}`;
 const electronAsset = `electron-v${runtimes.electron.version}-win32-x64.zip`;
 const nodeFolder = `node-v${runtimes.node.version}-win-x64`;
 const nodeAsset = `${nodeFolder}.zip`;
@@ -132,6 +133,61 @@ async function prepareDependencies(app, directory) {
     } else if (entry.name.endsWith(".map")) await rm(file);
     else if (entry.name.endsWith(".node")) await assertWindowsX64(file);
   }
+}
+
+function archiveDirectory(directory, archive) {
+  if (process.platform === "win32") {
+    const args = ["-NoProfile", "-NonInteractive", "-File", join(import.meta.dirname, "create-archive.ps1"), directory, archive];
+    try {
+      run("pwsh.exe", args, dirname(directory));
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      run("powershell.exe", args, dirname(directory));
+    }
+  } else {
+    run("tar", ["-a", "-cf", archive, "-C", dirname(directory), basename(directory)], dirname(directory));
+  }
+}
+
+async function hashPayload(directory, prefix, files) {
+  const entries = await readdir(directory, { withFileTypes: true });
+  entries.sort((a, b) => Buffer.from(a.name).compare(Buffer.from(b.name)));
+  for (const entry of entries) {
+    const path = join(directory, entry.name);
+    const relative = prefix + entry.name;
+    if (entry.isDirectory()) await hashPayload(path, relative + "/", files);
+    else if (entry.isFile()) files[relative] = createHash("sha256").update(await readFile(path)).digest("hex");
+    else throw new Error(`Unsupported Windows upgrade payload entry: ${relative}`);
+  }
+}
+
+async function prepareOverlay(bundle, directory) {
+  const payload = join(directory, "payload");
+  const runtimeSha256 = {
+    "pSpore.exe": await sha256(join(bundle, "pSpore.exe")),
+    "resources/node/node.exe": await sha256(join(bundle, "resources/node/node.exe")),
+  };
+  // The full ZIP is closed. Move its exact app files without copying or reinstalling dependencies.
+  for (const entry of OVERLAY_ENTRIES) {
+    const destination = join(payload, entry);
+    await mkdir(dirname(destination), { recursive: true });
+    await rename(join(bundle, entry), destination);
+  }
+  const files = Object.create(null);
+  await hashPayload(payload, "", files);
+  const manifest = {
+    schemaVersion: 1, platform: "win32", arch: "x64", appVersion: PSPORE_VERSION,
+    electronVersion: runtimes.electron.version, nodeVersion: runtimes.node.version, runtimeSha256, files,
+  };
+  await writeFile(join(directory, "overlay-manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+  for (const script of ["apply-overlay.mjs", "overlay-layout.mjs"]) {
+    await copyFile(join(import.meta.dirname, script), join(directory, script));
+  }
+  const template = await readFile(join(import.meta.dirname, "apply-overlay.cmd"), "utf8");
+  const marker = "__PSPORE_EMBEDDED_NODE_SHA256__";
+  if (!template.includes(marker)) throw new Error("Missing Node runtime hash placeholder in the upgrade launcher.");
+  const launcher = template.replace(marker, runtimeSha256["resources/node/node.exe"]).replace(/\r?\n/g, "\r\n");
+  for (const label of ["覆盖升级.cmd", "Upgrade pSpore.cmd"]) await writeFile(join(directory, label), launcher);
 }
 
 await mkdir(output, { recursive: true });
@@ -242,6 +298,8 @@ try {
     "Desktop: open pSpore.exe.",
     "Desktop shortcut: double-click Create Desktop Shortcut.cmd or 创建桌面快捷方式.cmd.",
     "After moving the extracted folder, run it again to update the pSpore shortcut.",
+    "For a later compatible release, extract its windows-x64 desktop overlay ZIP separately.",
+    "Exit pSpore from the tray, stop the Agent, then open Upgrade pSpore.cmd and select this installation.",
     "Terminal: run .\\pspore.cmd tui or .\\pspore.cmd --help from this folder.",
     "Desktop and terminal share the same background Agent and user data.",
     "Check the Agent with .\\pspore.cmd status and stop it with .\\pspore.cmd service stop.",
@@ -257,24 +315,19 @@ try {
     "",
   ].join("\r\n"));
 
-  const archive = `${name}.zip`;
-  const stagedZip = join(outputStaging, archive);
-  if (process.platform === "win32") {
-    const args = ["-NoProfile", "-NonInteractive", "-File", join(import.meta.dirname, "create-archive.ps1"), bundle, stagedZip];
-    try {
-      run("pwsh.exe", args, staging);
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
-      run("powershell.exe", args, staging);
-    }
-  } else {
-    run("tar", ["-a", "-cf", stagedZip, "-C", staging, bundleDirectory], staging);
+  const fullArchive = `${name}.zip`;
+  const overlayArchive = `${name}-overlay.zip`;
+  archiveDirectory(bundle, join(outputStaging, fullArchive));
+  const overlay = join(staging, "upgrade");
+  await prepareOverlay(bundle, overlay);
+  archiveDirectory(overlay, join(outputStaging, overlayArchive));
+  for (const archive of [fullArchive, overlayArchive]) {
+    const checksum = await sha256(join(outputStaging, archive));
+    await writeFile(join(outputStaging, `${archive}.sha256`), `${checksum}  ${archive}\n`);
+    await rename(join(outputStaging, archive), join(output, archive));
+    await rename(join(outputStaging, `${archive}.sha256`), join(output, `${archive}.sha256`));
+    console.log(`Created ${join(output, archive)}\nSHA-256 ${checksum}`);
   }
-  const checksum = await sha256(stagedZip);
-  await writeFile(join(outputStaging, `${archive}.sha256`), `${checksum}  ${archive}\n`);
-  await rename(stagedZip, join(output, archive));
-  await rename(join(outputStaging, `${archive}.sha256`), join(output, `${archive}.sha256`));
-  console.log(`Created ${join(output, archive)}\nSHA-256 ${checksum}`);
 } finally {
   await rm(staging, { recursive: true, force: true, maxRetries: 4 });
   await rm(outputStaging, { recursive: true, force: true, maxRetries: 4 });

@@ -33,7 +33,7 @@ fi
 if [[ -z "$VERSION" ]]; then
   VERSION="$(node -p "require('./package.json').version")"
 fi
-BINARY_NAME="pspore-${VERSION}-linux-${ARCH}"
+BINARY_NAME="linux-${ARCH}-pspore-${VERSION}"
 if [[ ! -f "$REPO_ROOT/dist/cli/main.js" ]]; then
   echo "Error: dist/cli/main.js is missing. Run 'npm run build' first."
   exit 1

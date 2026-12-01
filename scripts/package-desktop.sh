@@ -34,8 +34,9 @@ fi
 
 VERSION="$(node -p "require('./package.json').version")"
 ELECTRON_VERSION="$(node -p "require('./package.json').devDependencies.electron")"
-FULL_NAME="pspore-desktop-${VERSION}-linux-${ARCH}"
-OVERLAY_NAME="pspore-desktop-${VERSION}-linux-${ARCH}-overlay"
+FULL_NAME="linux-${ARCH}-pspore-desktop-${VERSION}"
+OVERLAY_NAME="${FULL_NAME}-overlay"
+CLI_NAME="linux-${ARCH}-pspore-${VERSION}"
 FULL_ZIP="$DIST_DIR/${FULL_NAME}.zip"
 OVERLAY_ZIP="$DIST_DIR/${OVERLAY_NAME}.zip"
 if [[ "$ARCH" == "x64" ]]; then
@@ -118,7 +119,7 @@ pSpore Desktop ${VERSION}
    （名称取决于桌面环境）；固定入口在覆盖升级后仍可使用
 
 升级
-请使用较小的 overlay 压缩包 pspore-desktop-${VERSION}-linux-${ARCH}-overlay.zip。
+请使用较小的 overlay 压缩包 ${OVERLAY_NAME}.zip。
 解压后双击其中的「图形界面升级.sh」选择本安装目录并查看进度条，
 或在终端运行「覆盖升级.sh /path/to/安装目录」。升级脚本会校验
 Electron/架构与 payload，保留可回滚备份，并重启匹配的后台服务。
@@ -332,5 +333,5 @@ bash "$REPO_ROOT/scripts/build-cli-binary.sh" "$VERSION" "$ARCH"
 echo "==> Full package: $FULL_ZIP ($(du -h "$FULL_ZIP" | cut -f1))"
 echo "==> Overlay package: $OVERLAY_ZIP ($(du -h "$OVERLAY_ZIP" | cut -f1))"
 echo "==> Runnable app dir: $DIST_DIR/$FULL_NAME"
-echo "==> CLI binary: $DIST_DIR/pspore-${VERSION}-linux-${ARCH}"
-echo "==> CLI checksum: $DIST_DIR/pspore-${VERSION}-linux-${ARCH}.sha256"
+echo "==> CLI binary: $DIST_DIR/$CLI_NAME"
+echo "==> CLI checksum: $DIST_DIR/$CLI_NAME.sha256"

@@ -1,5 +1,7 @@
 # Project Navigation
 
+0.1.52 起的公开下载示例为 `windows-x64-pspore-desktop-0.1.52.zip`、`windows-x64-pspore-desktop-0.1.52-overlay.zip` 和 `linux-arm64-pspore-0.1.52`。Windows 升级清单由 `scripts/windows/package.mjs` 生成，允许替换的文件和目录见 `scripts/windows/overlay-layout.mjs`。用 `python scripts/windows/verify-archives.py FULL.zip OVERLAY.zip` 比对归档，使用升级包内的双语 CMD 入口应用到原安装目录。
+
 `.github/workflows/build-windows.yml` 构建并实际启动 Windows 便携包，普通 Windows 检查和正式 tag 发布复用。Windows 用户从 ZIP 根目录双击 `创建桌面快捷方式.cmd` 或 `Create Desktop Shortcut.cmd`。随包的 Node 执行 `resources/desktop-shortcut.mjs`，通过 Windows 自带的 PowerShell 和 Shell API 定位桌面并创建快捷方式。
 
 [多平台发布页](https://github.com/advnljs/pSpore/releases/latest) 提供 Windows 10 x64 便携 ZIP、Linux x64/ARM64 桌面和 CLI 以及各自的校验文件。
