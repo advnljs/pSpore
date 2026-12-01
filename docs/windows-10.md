@@ -2,7 +2,7 @@
 
 The first target is Windows 10 22H2 x64, build 19045, with an ordinary desktop account. The PC viewport for acceptance is 1920 × 1080.
 
-Extract the portable ZIP to a short directory where your account can write, such as `D:\Apps`. The archive creates its own `pSpore` folder. Some Windows 10 extractors stop at a total path length of 260 characters. If extraction reports a missing path, select a shorter destination and extract the complete archive there before running the app.
+Extract the portable ZIP into a new directory where your account can write. The archive creates its own `pSpore` folder. From 0.1.58, the Windows build checks the path lengths under File Explorer’s default `Downloads\<ZIP name>` destination for both packages. If your Downloads folder is redirected to a deeper location or Windows reports `0x80010135`, select a short, empty destination such as `D:\pSporeNew` and extract again.
 
 If File Explorer’s **Extract All** is slow on an older PC, Windows 10 22H2 also includes `tar.exe`. For a fresh installation, open Command Prompt in the folder containing the download. Choose a new, empty destination on a drive you have and replace `VERSION` with the downloaded version number.
 
