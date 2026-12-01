@@ -2,15 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import {
-  StdioClientTransport,
-  getDefaultEnvironment,
-} from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { RequestOptions } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 
 import { appendJsonLine, atomicWriteFile } from "../storage/atomic.js";
 import { PSPORE_VERSION } from "../version.js";
@@ -185,7 +178,7 @@ export class McpManager {
     } catch (error) {
       const original = toError(error);
       const normalized = new Error(this.#redact(original.message));
-      if (!signal?.aborted && isConnectionFailure(original)) this.#markFailure(entry, normalized);
+      if (await isConnectionFailure(original, signal)) this.#markFailure(entry, normalized);
       throw normalized;
     }
     const next = this.#validateTools(entry, remote);
@@ -206,7 +199,7 @@ export class McpManager {
     } catch (error) {
       const original = toError(error);
       const normalized = new Error(this.#redact(original.message));
-      if (!signal?.aborted && isConnectionFailure(original)) this.#markFailure(entry, normalized);
+      if (await isConnectionFailure(original, signal)) this.#markFailure(entry, normalized);
       throw normalized;
     }
     this.#scheduleIdle(entry);
@@ -247,7 +240,7 @@ export class McpManager {
       const original = toError(error);
       const normalized = new Error(this.#redact(original.message));
       outcome = signal?.aborted ? "aborted" : "failed";
-      if (connectionAcquired && !signal?.aborted && isConnectionFailure(original) && entry.status !== "backoff") {
+      if (connectionAcquired && await isConnectionFailure(original, signal) && entry.status !== "backoff") {
         this.#markFailure(entry, normalized);
       }
       throw normalized;
@@ -537,6 +530,13 @@ export function normalizeMcpToolName(serverId: string, toolName: string): string
 }
 
 async function createSdkConnection(config: McpServerConfig, context: McpConnectionFactoryContext): Promise<McpConnection> {
+  // Listing configured servers does not use the SDK. Load it when a server is contacted.
+  const [{ Client }, { StdioClientTransport, getDefaultEnvironment }, { StreamableHTTPClientTransport }] = await Promise.all([
+    import("@modelcontextprotocol/sdk/client/index.js"),
+    import("@modelcontextprotocol/sdk/client/stdio.js"),
+    import("@modelcontextprotocol/sdk/client/streamableHttp.js"),
+  ]);
+  throwIfAborted(context.signal);
   const client = new Client(
     { name: "pspore", version: PSPORE_VERSION },
     { enforceStrictCapabilities: true },
@@ -548,7 +548,7 @@ async function createSdkConnection(config: McpServerConfig, context: McpConnecti
         command: config.transport.command,
         args: [...config.transport.args],
         ...(config.transport.cwd === undefined ? {} : { cwd: config.transport.cwd }),
-        env: resolveStdioEnvironment(config, context.environment),
+        env: resolveStdioEnvironment(config, context.environment, getDefaultEnvironment()),
         stderr: "ignore",
         maxBufferSize: 1_048_576,
       })
@@ -595,9 +595,9 @@ async function createSdkConnection(config: McpServerConfig, context: McpConnecti
 function resolveStdioEnvironment(
   config: McpServerConfig,
   environment: Readonly<Record<string, string | undefined>>,
+  resolved: Record<string, string>,
 ): Record<string, string> {
   if (config.transport.type !== "stdio") throw new Error("Expected stdio MCP config");
-  const resolved = getDefaultEnvironment();
   for (const [target, source] of Object.entries(config.transport.envRefs)) {
     const value = environment[source];
     if (value === undefined) throw new Error(`MCP ${config.id} is missing environment reference ${source}`);
@@ -646,8 +646,11 @@ function findTool(tools: ReadonlyMap<string, McpToolDescriptor>, name: string): 
   return tools.get(name) ?? [...tools.values()].find((tool) => tool.normalizedName === name);
 }
 
-function isConnectionFailure(error: Error): boolean {
-  return !(error instanceof McpError) || error.code === ErrorCode.ConnectionClosed || error.code === ErrorCode.RequestTimeout;
+async function isConnectionFailure(error: Error, signal: AbortSignal | undefined): Promise<boolean> {
+  if (signal?.aborted) return false;
+  const { ErrorCode, McpError } = await import("@modelcontextprotocol/sdk/types.js");
+  return !signal?.aborted &&
+    (!(error instanceof McpError) || error.code === ErrorCode.ConnectionClosed || error.code === ErrorCode.RequestTimeout);
 }
 
 function bounded(value: string, maximum: number): string {

@@ -33,6 +33,9 @@ describe("MCP lazy adapter", () => {
     managers.push(manager);
 
     assert.equal(manager.listServers()[0]?.status, "idle");
+    await assert.rejects(manager.discover("unconfigured"), /unknown MCP server/i);
+    await assert.rejects(manager.discover("fixture", AbortSignal.abort(new Error("cancelled before connecting"))),
+      /cancelled before connecting/);
     await assert.rejects(access(marker));
     assert.deepEqual(createMcpTools(() => manager).map((tool) => tool.name), ["mcp_discover", "mcp_call"]);
 
@@ -78,6 +81,31 @@ describe("MCP lazy adapter", () => {
     await waitFor(async () => (await readFile(marker, "utf8")).trim().split("\n").length > startsBeforeReconnect);
     await manager.stop();
     assert.equal(manager.listServers()[0]?.status, "stopped");
+  });
+
+  test("blocks an untrusted stdio server and backs off a real connection that closes during startup", async () => {
+    const root = await temporaryRoot();
+    const marker = join(root, "server-starts.log");
+    const manager = await McpManager.create({
+      configs: [
+        { ...stdioConfig(), trust: "sandboxed" },
+        {
+          ...stdioConfig(), id: "exiting",
+          transport: { type: "stdio", command: process.execPath, args: ["-e", "process.exit(17)"], envRefs: {} },
+        },
+      ],
+      artifactRoot: join(root, "artifacts"),
+      auditPath: join(root, "audit", "mcp.jsonl"),
+      environment: { TEST_MCP_MARKER: marker },
+    });
+    managers.push(manager);
+
+    await assert.rejects(manager.discover("fixture"), /requires a sandbox executor/);
+    await assert.rejects(access(marker));
+    await assert.rejects(manager.discover("exiting"), /connection closed/i);
+    assert.deepEqual(manager.listServers().map(({ serverId, status }) => [serverId, status]), [
+      ["exiting", "backoff"], ["fixture", "untrusted"],
+    ]);
   });
 
   test("backs off failed connections exponentially and redacts referenced secrets", async () => {
