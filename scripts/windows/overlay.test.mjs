@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, win32 } from "node:path";
 import test from "node:test";
@@ -75,6 +75,12 @@ async function version(target) {
 
 async function backupNames(target) {
   return (await readdir(target)).filter(name => name.startsWith(".pspore-backup-")).sort();
+}
+
+async function markDirectory(target) {
+  const old = new Date("2000-01-01T00:00:00Z");
+  await utimes(target, old, old);
+  return (await stat(target)).mtimeMs;
 }
 
 async function assertUnmanaged(target, runtimes) {
@@ -153,12 +159,78 @@ test("rejects corrupted payload, occupied installation and in-tree user data bef
   await assertUnmanaged(target, runtimes);
 });
 
-test("verifies a same-version payload even if there is already a valid installed copy", async t => {
+test("an identical installed version needs no staging and preserves an unregistered partial backup", async t => {
+  const { target, overlay, runtimes } = await fixture(t);
+  await updateInstallation(overlay, target, false, idle);
+  const partial = ".pspore-backup-abc123/new/resources/app/partial.js";
+  await put(target, partial, "unregistered interrupted copy");
+  const backups = await backupNames(target);
+  const modified = await markDirectory(target);
+
+  assert.equal(await updateInstallation(overlay, target, false, idle), undefined);
+  // Creating a temporary backup and deleting it also changes the parent time.
+  assert.equal((await stat(target)).mtimeMs, modified, "the updater must not create a staging directory");
+  assert.deepEqual(await backupNames(target), backups);
+  assert.equal(await readFile(join(target, partial), "utf8"), "unregistered interrupted copy");
+  await assertUnmanaged(target, runtimes);
+});
+
+test("a same-version payload still rejects corrupt, missing and extra source entries", async t => {
   const { target, overlay, runtimes } = await fixture(t);
   await updateInstallation(overlay, target, false, idle);
   const backups = await backupNames(target);
-  await put(overlay, "payload/pspore.cmd", "changed bytes");
+  const modified = await markDirectory(target);
+  const file = "pspore.cmd";
+  const original = appFiles(newVersion)[file];
+  await put(overlay, `payload/${file}`, "x".repeat(original.length));
   await assert.rejects(updateInstallation(overlay, target, false, idle), /payload hash mismatch/);
+  await rm(join(overlay, "payload", file));
+  await assert.rejects(updateInstallation(overlay, target, false, idle), /missing from the payload/);
+  await put(overlay, `payload/${file}`, original);
+  const extra = join(overlay, "payload", "resources", "app", "unexpected");
+  await mkdir(extra);
+  await assert.rejects(updateInstallation(overlay, target, false, idle), /unexpected or unsafe item/i);
+  await rm(extra, { recursive: true });
+  await writeFile(extra, "not in the manifest");
+  await assert.rejects(updateInstallation(overlay, target, false, idle), /unexpected or unsafe item/i);
+
+  assert.equal((await stat(target)).mtimeMs, modified);
+  assert.equal(await version(target), newVersion);
+  assert.deepEqual(await backupNames(target), backups);
+  await assertUnmanaged(target, runtimes);
+});
+
+test("repairs missing, modified or extra managed files even when the package version is unchanged", async t => {
+  const { target, overlay, runtimes } = await fixture(t);
+  await updateInstallation(overlay, target, false, idle);
+  const changed = "resources/app/dist/desktop/main.js";
+  const extra = "resources/test/extra.txt";
+  await rm(join(target, omitted));
+  await put(target, changed, "modified installed file");
+  await put(target, extra, "extra managed file");
+  const backup = await updateInstallation(overlay, target, false, idle);
+
+  assert.equal(await version(target), newVersion);
+  assert.equal(await readFile(join(target, omitted), "utf8"), appFiles(newVersion)[omitted]);
+  assert.equal(await readFile(join(target, changed), "utf8"), appFiles(newVersion)[changed]);
+  await assert.rejects(stat(join(target, extra)), { code: "ENOENT" });
+  assert.equal(await readFile(join(backup, "old", changed), "utf8"), "modified installed file");
+  assert.equal(await readFile(join(backup, "old", extra), "utf8"), "extra managed file");
+  await assertUnmanaged(target, runtimes);
+});
+
+test("rejects a same-version manifest whose correctly hashed payload declares a different version", async t => {
+  const { target, overlay, manifest, runtimes } = await fixture(t);
+  await updateInstallation(overlay, target, false, idle);
+  const backups = await backupNames(target);
+  const metadata = "resources/app/package.json";
+  const differentVersion = appFiles(oldVersion)[metadata];
+  await put(overlay, `payload/${metadata}`, differentVersion);
+  await put(overlay, "overlay-manifest.json", JSON.stringify({
+    ...manifest, files: { ...manifest.files, [metadata]: sha256(differentVersion) },
+  }));
+
+  await assert.rejects(updateInstallation(overlay, target, false, idle), /application version does not match/);
   assert.equal(await version(target), newVersion);
   assert.deepEqual(await backupNames(target), backups);
   await assertUnmanaged(target, runtimes);

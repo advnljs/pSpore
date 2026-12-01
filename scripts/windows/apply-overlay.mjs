@@ -50,8 +50,18 @@ async function readJson(path) {
 
 async function digest(path) {
   if (!await statEntry(path, "file")) throw new Error(`Required file is missing: ${path}`);
+  return hashFile(path);
+}
+
+async function hashFile(path, destination) {
   const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  const input = createReadStream(path);
+  if (destination === undefined) {
+    for await (const chunk of input) hash.update(chunk);
+  } else {
+    input.on("data", chunk => hash.update(chunk));
+    await pipeline(input, createWriteStream(destination, { flags: "wx" }));
+  }
   return hash.digest("hex");
 }
 
@@ -125,31 +135,28 @@ async function readManifest(root) {
   return { ...manifest, files, directories };
 }
 
-async function stageFiles(source, stage, manifest) {
+// Stage the same bytes that are hashed when a replacement is needed.
+async function verifyPayload(source, manifest, stage) {
   if (!await statEntry(source, "directory")) throw new Error("The upgrade payload directory is missing.");
-  let copied = 0;
+  let checked = 0;
   async function walk(parent, prefix) {
     for (const entry of await readdir(parent, { withFileTypes: true })) {
       const from = join(parent, entry.name);
       const path = `${prefix}${entry.name}`;
-      const to = join(stage, path);
+      const to = stage === undefined ? undefined : join(stage, path);
       if (entry.isDirectory() && manifest.directories.has(path)) {
-        await mkdir(to);
+        if (to !== undefined) await mkdir(to);
         await walk(from, `${path}/`);
       } else if (entry.isFile() && manifest.files.has(path)) {
-        const hash = createHash("sha256");
-        const input = createReadStream(from);
-        input.on("data", chunk => hash.update(chunk));
-        await pipeline(input, createWriteStream(to, { flags: "wx" }));
-        if (hash.digest("hex") !== manifest.files.get(path)) throw new Error(`Upgrade payload hash mismatch: ${path}`);
-        copied++;
+        if (await hashFile(from, to) !== manifest.files.get(path)) throw new Error(`Upgrade payload hash mismatch: ${path}`);
+        checked++;
       } else {
         throw new Error(`Unexpected or unsafe item in the upgrade payload: ${path}`);
       }
     }
   }
   await walk(source, "");
-  if (copied !== manifest.files.size) throw new Error("Files listed in the upgrade manifest are missing from the payload.");
+  if (checked !== manifest.files.size) throw new Error("Files listed in the upgrade manifest are missing from the payload.");
 }
 
 async function appPackage(root) {
@@ -161,6 +168,13 @@ async function appPackage(root) {
     throw new Error(`A complete pSpore portable application was not found at ${root}`);
   }
   return metadata;
+}
+
+async function verifyAppVersion(root, version, electronVersion) {
+  const metadata = await appPackage(root);
+  if (metadata.version !== version || metadata.devDependencies?.electron !== electronVersion) {
+    throw new Error("The application version does not match the upgrade metadata.");
+  }
 }
 
 async function verifyRuntime(target, manifest) {
@@ -377,6 +391,17 @@ export async function updateInstallation(packageRoot, target, rollback, checkIdl
   if (!rollback && compareVersions(manifest.appVersion, installed.version) < 0) {
     throw new Error("This package is older than the installed version. Use --rollback to restore a previous upgrade backup.");
   }
+  const payload = join(packageRoot, "payload");
+  if (!rollback && installed.version === manifest.appVersion) {
+    say("Checking the installed application…", "正在校验已安装的应用…");
+    if (await installedMatches(target, manifest)) {
+      say("Checking the upgrade files…", "正在校验升级文件…");
+      await verifyPayload(payload, manifest);
+      await verifyAppVersion(payload, manifest.appVersion, manifest.electronVersion);
+      say(`pSpore ${installed.version} is already up to date.`, `pSpore ${installed.version} 已是最新版。`);
+      return;
+    }
+  }
   const source = rollback ? await latestBackup(target, installed.version) : undefined;
   const backup = await mkdtemp(join(target, backupPrefix));
   const after = join(backup, "new");
@@ -400,17 +425,9 @@ export async function updateInstallation(packageRoot, target, rollback, checkIdl
         await cp(previous, join(after, unit.path), { recursive: treeEntries.has(unit.path), force: false, errorOnExist: true, verbatimSymlinks: true });
       }
     } else {
-      await stageFiles(join(packageRoot, "payload"), after, manifest);
+      await verifyPayload(payload, manifest, after);
     }
-    const next = await appPackage(after);
-    if (next.version !== nextVersion || next.devDependencies?.electron !== manifest.electronVersion) {
-      throw new Error("The staged application version does not match the upgrade metadata.");
-    }
-    if (!rollback && nextVersion === installed.version && await installedMatches(target, manifest)) {
-      await rm(backup, { recursive: true, force: true });
-      say(`pSpore ${nextVersion} is already up to date.`, `pSpore ${nextVersion} 已是最新版。`);
-      return;
-    }
+    await verifyAppVersion(after, nextVersion, manifest.electronVersion);
     const units = [];
     for (const path of OVERLAY_ENTRIES) {
       const kind = entryKind(path);

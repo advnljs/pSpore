@@ -8,6 +8,8 @@ Extract the portable ZIP to a short directory where your account can write, such
 
 Windows desktop downloads begin with `windows-x64-pspore-desktop-`. For an existing portable installation, extract the matching `-overlay.zip` in a separate directory. Quit pSpore from the tray, close its CLI and TUI clients, and run `.\pspore.cmd service stop` in the installed folder. Open `Upgrade pSpore.cmd` in the extracted `upgrade` directory and select the folder containing `pSpore.exe`. The installer uses the existing console Node runtime. It checks the Electron and Node executable hashes and the application payload before replacing the managed files. The existing shortcut still points to the installed executable. Use the full ZIP when the runtime hashes do not match.
 
+When the same version is already installed and all managed files and directories match, the updater verifies the extracted payload and finishes without creating a staging directory or backup. A changed or extra managed file still takes the normal repair path and is preserved in the backup.
+
 | Caller | Boundary | Windows implementation | Existing Linux implementation |
 | --- | --- | --- | --- |
 | GUI, TUI, CLI | Per-home daemon lifecycle and launch specification | Start on demand with the packaged Node executable, poll the authenticated v1 handshake for readiness, shut down through the protocol, keep running across client exits | systemd user service, journal and linger |
