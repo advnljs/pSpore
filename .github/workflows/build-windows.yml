@@ -31,7 +31,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run typecheck
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --test scripts/windows/app-dependencies.test.mjs
+          node --test scripts/windows/app-dependencies.test.mjs scripts/windows/explorer-paths.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --import tsx --test `
             test/unit/local-links.test.ts `

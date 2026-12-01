@@ -1,11 +1,13 @@
 // Run with the extracted portable package's resources/node/node.exe.
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { promises as fs } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 
 assert.equal(process.platform, "win32");
 assert.equal(process.arch, "x64");
@@ -71,6 +73,42 @@ async function checkTypeBox(root) {
   return modules.size;
 }
 
+async function checkSdkExports() {
+  // Evaluate ESM and CommonJS exports with the bundled Node resolving from Pi.
+  const script = `
+    import assert from "node:assert/strict";
+    import { createRequire } from "node:module";
+    const require = createRequire(import.meta.url);
+    const entries = {
+      "@mistralai/mistralai": "Mistral",
+      "@mistralai/mistralai/models/operations": "getChatCompletionFieldOptionsCountsV1ObservabilityChatCompletionFieldsFieldNameOptionsCountsPostRequestToJSON",
+      "@smithy/core/config": "loadConfig",
+      "@smithy/core/endpoints": "resolveEndpoint",
+      "@aws-sdk/core/client": "getRecursionDetectionPlugin",
+      "@aws-sdk/nested-clients/cognito-identity": "GetCredentialsForIdentityCommand",
+    };
+    for (const [specifier, member] of Object.entries(entries)) {
+      assert.equal(typeof (await import(specifier))[member], "function", specifier + " ESM " + member);
+      assert.equal(typeof require(specifier)[member], "function", specifier + " CommonJS " + member);
+    }
+    const operation = "@mistralai/mistralai/models/operations/getchatcompletionfieldoptionscountsv1observabilitychatcompletionfieldsfieldnameoptionscountspost";
+    const explicit = operation + ".js";
+    const member = entries["@mistralai/mistralai/models/operations"];
+    const namespace = await import(explicit);
+    assert.equal(typeof namespace[member], "function");
+    assert.equal(namespace, await import(operation));
+    assert.equal(import.meta.resolve(explicit), import.meta.resolve(operation));
+    assert.equal(typeof require(explicit)[member], "function");
+    assert.equal(require(explicit), require(operation));
+    assert.equal(require.resolve(explicit), require.resolve(operation));
+    console.log(JSON.stringify({ publicEntries: Object.keys(entries), mistralAliasesShareModule: true }));
+  `;
+  const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: pi, timeout: 20_000, windowsHide: true,
+  });
+  return JSON.parse(stdout);
+}
+
 async function checkProvider() {
   const require = requireFrom(pi);
   for (const dependency of ["@anthropic-ai/sdk", "@mistralai/mistralai"]) {
@@ -118,6 +156,7 @@ console.log(JSON.stringify({
   embeddedNode: process.version,
   pdfAssetsRead: await checkPdf(),
   typeBoxPublicExports: { app: await checkTypeBox(app), pi: await checkTypeBox(pi) },
+  sdkExports: await checkSdkExports(),
   providerStreamingReply: await checkProvider(),
   loadedNative: ["canvas", "clipboard", "app TUI console", "Pi TUI console"],
 }, null, 2));
