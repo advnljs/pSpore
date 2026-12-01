@@ -4,9 +4,12 @@ import test from "node:test";
 import { fileManagerShowItemsArgs, launchCommand, openerFailure } from "../../src/desktop/system-open.js";
 
 test("file manager reveal selects the path and escapes quotes in the URI", () => {
-  const args = fileManagerShowItemsArgs("/tmp/a'b file.txt");
+  const windows = process.platform === "win32";
+  const target = windows ? "C:\\tmp\\a'b file.txt" : "/tmp/a'b file.txt";
+  const expectedUri = windows ? "file:///C:/tmp/a\\'b%20file.txt" : "file:///tmp/a\\'b%20file.txt";
+  const args = fileManagerShowItemsArgs(target);
   assert.equal(args[0], "call");
-  assert.equal(args.at(-2), "['file:///tmp/a\\'b%20file.txt']");
+  assert.equal(args.at(-2), `['${expectedUri}']`);
   assert.equal(args.at(-1), "");
   assert.ok(args.includes("org.freedesktop.FileManager1.ShowItems"));
 });

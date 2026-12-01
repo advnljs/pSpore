@@ -1,5 +1,11 @@
 # Overall Progress
 
+## 2026-12-01 10:30 CST — 多平台源码、仓库首页与安装包复核
+
+- 默认分支 `main` 已快进至 `8cfd696`。已在公开 GitHub API 核对中英文 README、包元数据的 Git 对象和仓库简介，保留原话题并新增 `windows`、`cross-platform`。两个 README 均列出 Linux x86_64、Linux ARM64 和 Windows 10 x64 预览版的下载与启动方式。
+- 由 `8cfd696` 冻结的 npm 0.1.48 候选为 836,719 字节、643 个文件，SHA-256 `990350e2f5d4ff3f4ffe8f117fc3ead86c4653521b728b0a041d52ec69c60ed9`。与原候选相比，仅两个 README 和包描述有变化。Linux 完整检查通过 376 项、跳过 11 项，全新安装的 643 个文件均与 tarball 一致，两个 CLI 入口、隔离 Daemon、160×45 真实终端验收通过。
+- Windows Server 2022 runner 首轮的 67 个原生测试中，63 项通过、3 项跳过，1 项文件管理器 URL 断言把盘符固定成 POSIX 根。修订测试夹具以显式的 Windows 或 POSIX 绝对路径验算完整 URI，保留引号与空格校验。3 项本地单测通过，Node 的两种平台路径规则另行核对。[首次 Windows 运行](https://github.com/advnljs/pSpore/actions/runs/46561335769)
+
 ## 2026-12-01 10:22 CST — Windows 10 x64 预览版公开发布
 
 - GitHub 上已发布 `windows-v0.1.48` 预览，带注释的 tag 指向普通用户 Win10 来宾中验收过的 `85d151f892c551ed38b0d77fc066faa8747b036b`。使用独立 Windows tag，各公开附件在草稿阶段先比对大小与 SHA-256，发布后匿名重新下载全文件。[GitHub Release](https://github.com/advnljs/pSpore/releases/tag/windows-v0.1.48)
