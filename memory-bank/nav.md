@@ -3,6 +3,7 @@
 ## 2026-12-01 Windows 便携包体积与解压
 
 - `scripts/windows/app-dependencies.mjs` 在 Windows 暂存树选择运行时文件，`scripts/windows/app-dependencies.test.mjs` 检查声明、导出条件、独立 worker、许可和 PDF 资源。
+- `scripts/windows/explorer-paths.mjs` 在同一 npm 包内缩短超长叶路径，保留原有包边界与公共导出，并在压缩前核对完整包和覆盖包的文件及目录长度。`scripts/windows/explorer-paths.test.mjs` 覆盖 Node 的别名、相对引用和目录入口。标准 `C:\Users\<用户>\Downloads` 默认同名目录的构建预算为完整包用户名 20 字符、覆盖包 16 字符。
 - `scripts/windows/package-runtime-probe.mjs` 由实际完整 ZIP 内的 `resources/node/node.exe` 启动。两份合成 PDF 在 `scripts/windows/fixtures/`，Windows runner 的 `dependency-runtime.log` 和 `archive-extraction.json` 与原有桌面截图一起归档。
 
 - Windows 的四份 Chromium 语言文件在 `scripts/windows/overlay-layout.mjs` 定义，`scripts/windows/electron-locale-probe.mjs` 用实际 Chromium 输入框的校验提示核对中英文及其他语言回退。

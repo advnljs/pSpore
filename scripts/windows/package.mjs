@@ -7,6 +7,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 
 import { optimizeAppDependencies } from "./app-dependencies.mjs";
+import { assertExplorerPaths, downloadsPrefix, shortenDependencyPaths } from "./explorer-paths.mjs";
 import { readPrivateStorageAssets } from "./private-storage-assets.mjs";
 import { OVERLAY_ENTRIES, WINDOWS_LOCALE_PACKS } from "./overlay-layout.mjs";
 
@@ -229,6 +230,8 @@ try {
   await prepareDependencies(app, "node_modules");
   const optimized = await optimizeAppDependencies(app, lock.packages);
   console.log(`Windows dependencies: removed ${optimized.removed} files and added ${optimized.bundleFiles} shared TypeBox chunks`);
+  const shortened = await shortenDependencyPaths(app, lock.packages, `${downloadsPrefix(`${name}-overlay`)}upgrade/payload/resources/app/`);
+  console.log(`Windows dependencies: shortened ${shortened} paths for Explorer extraction`);
   await writeFile(join(app, "package.json"), `${JSON.stringify({ ...metadata, main: "dist/desktop/main.js" }, null, 2)}\n`);
   await copyFile(join(import.meta.dirname, "desktop-shortcut.mjs"), join(resource, "desktop-shortcut.mjs"));
   await copyFile(join(import.meta.dirname, "shortcut-shell-link.cs"), join(resource, "shortcut-shell-link.cs"));
@@ -300,9 +303,11 @@ try {
 
   const fullArchive = `${name}.zip`;
   const overlayArchive = `${name}-overlay.zip`;
+  await assertExplorerPaths(bundle, `${downloadsPrefix(name)}${bundleDirectory}/`);
   archiveDirectory(bundle, join(outputStaging, fullArchive));
   const overlay = join(staging, "upgrade");
   await prepareOverlay(bundle, overlay);
+  await assertExplorerPaths(overlay, `${downloadsPrefix(`${name}-overlay`)}upgrade/`);
   archiveDirectory(overlay, join(outputStaging, overlayArchive));
   for (const archive of [fullArchive, overlayArchive]) {
     const checksum = await sha256(join(outputStaging, archive));
