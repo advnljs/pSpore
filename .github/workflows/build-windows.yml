@@ -68,6 +68,22 @@ jobs:
             throw 'Expected at least seven Pi session recovery tests to pass'
           }
 
+      - name: Check native Windows Pi transcript persistence
+        run: |
+          $pattern = @(
+            'CLI completion waits for the transcript'
+            'CLI reports failed transcript sync for the correct prompt'
+            'a manual summary whose transcript sync fails is not reported as saved'
+          ) -join '|'
+          $report = 'release-dist/windows-smoke/pi-transcript-persistence.log'
+          node --import tsx --test --test-reporter=tap --test-name-pattern $pattern test/integration/cli-prompt.test.ts |
+            Tee-Object -FilePath $report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $summary = Get-Content -Raw -LiteralPath $report
+          if ($summary -notmatch '(?m)^# pass (\d+)\r?$' -or [int]$Matches[1] -lt 3) {
+            throw 'Expected at least three Pi transcript persistence tests to pass'
+          }
+
       - name: Build and verify both Windows ZIPs
         id: package
         run: |
