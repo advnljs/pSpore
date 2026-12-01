@@ -204,6 +204,7 @@ async function verifyEarlyDraft() {
           target.focus();
           const contents = target.webContents;
           contents.focus();
+          await waitForRenderer(target, "getComputedStyle(document.querySelector('#composer-input')).visibility === 'visible'", 5_000);
           assert.ok(await contents.executeJavaScript("(" + focusComposer + ")()"),
             "The visible composer must accept a draft while Send is disabled");
           await contents.insertText(draft);

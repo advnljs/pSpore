@@ -1,5 +1,9 @@
 # Overall Progress
 
+## 2026-12-01 15:22 CST — GitHub 正式多平台发行 0.1.52
+
+[GitHub Release v0.1.52](https://github.com/advnljs/pSpore/releases/tag/v0.1.52) 于 15:21:44 CST 发布，共 16 项资产。Windows 完整包 237,225,463 字节，SHA-256 `9d81614fae757f8d408f20eaa8a97d1daf72ee9d5738a8178a2cc48f1b6a6538`，升级包 53,411,491 字节，SHA-256 `bdfd1f783092702ee048bf1b870f957073f4bfdf82bb19b3efc986e24c11d61c`。原生 Windows 运行器走包内中文入口升级后重新启动了 GUI 和 CLI，三平台正式构建通过。Win10 软件模拟机的旧版原地升级与 npm 的独立实装另行记录。
+
 ## 2026-12-01 15:18 CST — Linux 桌面通知与 Windows 实机反馈
 
 - 0.1.53 通知修订已在 Linux 以 1920×1080 工作区、真实本地 Daemon 和回环流式模型完成 17 项 Electron 检查。最小化时收到普通回复的提醒，前台收到其他会话的提醒，显示时未切换会话，点击后打开正确会话。完整 Linux 检查共 400 项，389 项通过，11 项跳过，0 项失败。
