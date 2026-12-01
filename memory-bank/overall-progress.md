@@ -1,5 +1,12 @@
 # Overall Progress
 
+## 2026-12-01 10:22 CST — Windows 10 x64 预览版公开发布
+
+- GitHub 上已发布 `windows-v0.1.48` 预览，带注释的 tag 指向普通用户 Win10 来宾中验收过的 `85d151f892c551ed38b0d77fc066faa8747b036b`。使用独立 Windows tag，各公开附件在草稿阶段先比对大小与 SHA-256，发布后匿名重新下载全文件。[GitHub Release](https://github.com/advnljs/pSpore/releases/tag/windows-v0.1.48)
+- 便携 ZIP 为 232,949,605 字节，SHA-256 `76fc9cb7b1c6e2b87c6e2cd88076749ec57d2240b10f2df5edb7c4738204c70c`，单独的校验文件内容匹配。原始公开下载记录保存在本机 `.cache/win10-gui/evidence/85d151f-installed/release/public.json`。
+- 最终 Win10 普通用户、无光盘的冷启动样本，首张可读启动卡在双击后 18.985–21.520 秒出现，248.980–259.911 秒之间进入 ONLINE。可信就绪的 Agent 与两个 CLI 别名报告同一实例。标准 1920×1080 烟测完成全部 23 项，Windows 自带命令与桌面共享会话、程序内退格和私有测试环境清理均有原生证据。
+- 公开 npm registry 在 Windows Release 发布时为 `latest=0.1.47`，`0.1.48` 返回 404。npm 的同步发布和 registry 实装独立记录。
+
 ## 2026-11-30 23:20 CST — 共享 Electron 启动页静态化
 
 - 同一 Win10 x64 软件模拟器、`f4ebfce` 与 home 先后对照默认动效与系统减少动态效果。Node 子进程创建后约 18–20 秒，默认组累计 GPU 进程 22.53 CPU 秒、Agent 1.88；静态组各 Electron 子进程 0.61–2.81、Agent 18.33。静态轮缓存较热，数据反映该等待阶段的 CPU 分配，无法单独量化 CSS 对总体启动耗时的影响。原始记录为本机 `.cache/win10-gui/evidence/f4ebfce-installed/{cold,static}-native-watch.txt`。

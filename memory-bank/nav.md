@@ -1,5 +1,7 @@
 # Project Navigation
 
+[Windows 10 x64 预览版下载](https://github.com/advnljs/pSpore/releases/tag/windows-v0.1.48) 提供 0.1.48 便携 ZIP 与独立校验文件。
+
 ## 本机 Windows 10 图形验证
 
 本地忽略目录 `.cache/win10-gui/` 包含 `Start.command`、`Open.command`、`Stop.command` 和中文使用说明。在本机通过 `127.0.0.1:18760` 访问 noVNC。停止脚本确认正常退出后，可删除整个目录。该机器使用既有 Colima 作为运行环境。项目设计与跨平台构建入口见 `docs/windows-10.md`。
