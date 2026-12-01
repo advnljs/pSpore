@@ -2,9 +2,14 @@
 
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 from zipfile import ZipFile
+
+
+LOCALE_FILES = {f"locales/{locale}.pak" for locale in ("en-US", "en-GB", "zh-CN", "zh-TW")}
+CHROMIUM_ASSETS = {"icudtl.dat", "LICENSE", "LICENSES.chromium.html"}
 
 
 def file_index(archive, root):
@@ -32,13 +37,16 @@ def check(condition, message):
         raise ValueError(message)
 
 
-def verify(full_zip, overlay_zip):
+def verify(full_zip, overlay_zip, electron_zip=None):
     with ZipFile(full_zip) as full, ZipFile(overlay_zip) as overlay:
         installed = file_index(full, "pSpore")
         contents = file_index(overlay, "upgrade")
         manifest = json.loads(overlay.read(contents["overlay-manifest.json"]))
         metadata = json.loads(full.read(installed["resources/app/package.json"]))
         version = metadata["version"]
+        semver = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:[-+].+)?", version)
+        check(semver is not None, "Invalid app version")
+        slim_locales = tuple(map(int, semver.groups())) >= (0, 1, 57)
         stem = f"windows-x64-pspore-desktop-{version}"
         check(full_zip.name == stem + ".zip" and overlay_zip.name == stem + "-overlay.zip", "Asset name mismatch")
         check((manifest["schemaVersion"], manifest["platform"], manifest["arch"], manifest["appVersion"]) ==
@@ -54,6 +62,18 @@ def verify(full_zip, overlay_zip):
         expected = {name for name in installed if
                     (name.startswith("resources/") and not name.startswith("resources/node/")) or
                     ("/" not in name and (name.endswith(".cmd") or name in {"LICENSE-pSpore.txt", "README-Windows.txt"}))}
+        if slim_locales:
+            check({name for name in installed if name.startswith("locales/")} == LOCALE_FILES,
+                  "Full ZIP must contain exactly the four English and Chinese Chromium locale files")
+            expected.update(LOCALE_FILES)
+        for name in CHROMIUM_ASSETS:
+            check(name in installed and installed[name].file_size > 0, f"Missing Chromium asset: {name}")
+        if electron_zip is not None:
+            with ZipFile(electron_zip) as electron:
+                assets = CHROMIUM_ASSETS | (LOCALE_FILES if slim_locales else set())
+                for name in sorted(assets):
+                    check(digest(full, installed[name]) == digest(electron, name),
+                          f"Chromium asset differs from the original Electron ZIP: {name}")
         payload = {name.removeprefix("payload/") for name in contents if name.startswith("payload/")}
         check(set(manifest["files"]) == payload == expected, "Full ZIP, upgrade payload and manifest paths differ")
         helpers = set(contents) - {"payload/" + name for name in payload}
@@ -71,6 +91,6 @@ def verify(full_zip, overlay_zip):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        raise SystemExit("Usage: verify-archives.py FULL.zip OVERLAY.zip")
-    verify(Path(sys.argv[1]), Path(sys.argv[2]))
+    if len(sys.argv) not in (3, 4):
+        raise SystemExit("Usage: verify-archives.py FULL.zip OVERLAY.zip [ELECTRON.zip]")
+    verify(*map(Path, sys.argv[1:]))

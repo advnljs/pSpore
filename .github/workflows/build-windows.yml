@@ -91,9 +91,11 @@ jobs:
         run: |
           npm run package:windows
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          $metadata = Get-Content -Raw package.json | ConvertFrom-Json
+          $version = $metadata.version
           $base = "windows-x64-pspore-desktop-$version"
-          python scripts/windows/verify-archives.py "release-dist/$base.zip" "release-dist/$base-overlay.zip"
+          $electron = ".cache/windows-runtimes/electron-v$($metadata.devDependencies.electron)-win32-x64.zip"
+          python scripts/windows/verify-archives.py "release-dist/$base.zip" "release-dist/$base-overlay.zip" $electron
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $root = Join-Path $env:RUNNER_TEMP 'pSpore Windows 测试'
           $extractions = foreach ($name in @("$base.zip", "$base-overlay.zip")) {
@@ -117,6 +119,9 @@ jobs:
           $node = Join-Path $env:PSPORE_WINDOWS_TEST_DIR 'resources/node/node.exe'
           & $node scripts/windows/package-runtime-probe.mjs $env:PSPORE_WINDOWS_TEST_DIR |
             Tee-Object -FilePath (Join-Path $evidence 'dependency-runtime.log')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $node scripts/windows/electron-locale-probe.mjs $env:PSPORE_WINDOWS_TEST_DIR |
+            Tee-Object -FilePath (Join-Path $evidence 'electron-locales.log')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & (Join-Path $env:PSPORE_WINDOWS_TEST_DIR 'windows-smoke.cmd') --cli-only --output "$evidence"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
