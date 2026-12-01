@@ -1,5 +1,9 @@
 # Overall Progress
 
+## 2026-12-01 — Win10 中文快捷方式字段诊断
+
+同一个 Win10 账户分三组实测。全 ASCII 的路径和目标写入、保存、回读成功；传统 WScript.Shell 在写入中文目标时返回 E_INVALIDARG，可能留下文件大小非零但目标为空的链接；链接和目标都是中文时保存也失败。随包 Node 改用 Windows PowerShell 调用明确的 IShellLinkW 和 IPersistFile 写入和识别 pSpore 的快捷方式。正常 GUI 独立启动；两个语言的快捷方式入口复用同一个 Node 程序。原生验收同时覆盖实际生成文件、目标、图标、安装目录变动和同名冲突。
+
 ## 2026-12-01 — Windows 原生压缩与目录深度验证
 
 .NET 完成 0.1.49 原生 ZIP，校验与中文路径解压通过。Windows CI 的桌面实测已完成工作区加载、后台握手、1920 × 1080 布局；随后快捷方式验收发现已有创建命令返回 0，但 Windows Shell 读出的目标字段为空，正式 tag 未创建。独立 Win10 默认解压器在总长 260 字符时报告找不到路径；发布说明补充选择较短的可写目录（如 D 盘的 Apps）。[Windows 原生检查](https://github.com/advnljs/pSpore/actions/runs/46571193523)

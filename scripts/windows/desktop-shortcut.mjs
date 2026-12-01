@@ -7,12 +7,17 @@ const smokeDesktop = process.env.PSPORE_WINDOWS_SHORTCUT_SMOKE_DESKTOP;
 const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
 const powershell = join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 const description = "pSpore Portable Desktop";
+const shellLinkSource = join(import.meta.dirname, "shortcut-shell-link.cs");
+const loadShellLink = `
+  Add-Type -TypeDefinition ([IO.File]::ReadAllText($env:PSPORE_SHORTCUT_SHELL_LINK_SOURCE))
+`;
 
 function runShell(command, environment = {}) {
   // Only fixed PowerShell code is evaluated. File paths and COM values travel
   // as data in the child environment and keep their original Unicode spelling.
   const script = `
     $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
     [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
     try {
       ${command}
@@ -22,8 +27,12 @@ function runShell(command, environment = {}) {
     }
   `;
   const result = spawnSync(powershell, [
-    "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64"),
-  ], { env: { ...process.env, ...environment }, encoding: "utf8", windowsHide: true });
+    "-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64"),
+  ], {
+    env: { ...process.env, PSPORE_SHORTCUT_SHELL_LINK_SOURCE: shellLinkSource, ...environment },
+    encoding: "utf8",
+    windowsHide: true,
+  });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(result.stderr.trim() || `Windows Shell exited with ${result.signal ?? result.status}`);
   return result.stdout.trim();
@@ -33,8 +42,8 @@ function isPSporeShortcut(shortcut) {
   if (!lstatSync(shortcut, { throwIfNoEntry: false })?.isFile()) return false;
   try {
     return runShell(`
-      $link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:PSPORE_SHORTCUT_FILE)
-      [Console]::WriteLine($link.Description)
+      ${loadShellLink}
+      [Console]::WriteLine([PSpore.WindowsShortcut.ShellLink]::ReadDescription($env:PSPORE_SHORTCUT_FILE))
     `, { PSPORE_SHORTCUT_FILE: shortcut }) === description;
   } catch {
     // An unreadable link or ordinary file must be preserved.
@@ -48,12 +57,9 @@ function createShortcut(desktop, bundle, target, icon) {
   try {
     const staged = join(staging, "pSpore.lnk");
     runShell(`
-      $link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:PSPORE_SHORTCUT_FILE)
-      $link.TargetPath = $env:PSPORE_SHORTCUT_TARGET
-      $link.WorkingDirectory = $env:PSPORE_SHORTCUT_WORKING_DIRECTORY
-      $link.IconLocation = $env:PSPORE_SHORTCUT_ICON + ',0'
-      $link.Description = $env:PSPORE_SHORTCUT_DESCRIPTION
-      $link.Save()
+      ${loadShellLink}
+      [PSpore.WindowsShortcut.ShellLink]::Write($env:PSPORE_SHORTCUT_FILE, $env:PSPORE_SHORTCUT_TARGET,
+        $env:PSPORE_SHORTCUT_WORKING_DIRECTORY, $env:PSPORE_SHORTCUT_ICON, $env:PSPORE_SHORTCUT_DESCRIPTION, '')
     `, {
       PSPORE_SHORTCUT_FILE: staged,
       PSPORE_SHORTCUT_TARGET: target,

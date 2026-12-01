@@ -161,6 +161,7 @@ try {
   await prepareDependencies(app, "node_modules");
   await writeFile(join(app, "package.json"), `${JSON.stringify({ ...metadata, main: "dist/desktop/main.js" }, null, 2)}\n`);
   await copyFile(join(import.meta.dirname, "desktop-shortcut.mjs"), join(resource, "desktop-shortcut.mjs"));
+  await copyFile(join(import.meta.dirname, "shortcut-shell-link.cs"), join(resource, "shortcut-shell-link.cs"));
   await copyFile(join(import.meta.dirname, "pspore.ico"), join(resource, "pSpore.ico"));
   await rm(join(app, "package-lock.json"));
   await rm(join(app, "node_modules", ".package-lock.json"), { force: true });
