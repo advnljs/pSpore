@@ -6,6 +6,7 @@ import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from
 import { homedir, release, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { parseArgs, promisify } from "node:util";
 
 assert.equal(process.platform, "win32", "Run the smoke on Windows.");
@@ -307,6 +308,26 @@ async function waitForDesktopReady(desktopExit, timeout) {
   throw new Error(`Timed out after ${timeout} ms waiting for the packaged desktop to connect to the Agent. See windows-desktop.log.`);
 }
 
+async function checkPackagedSchemaValidation() {
+  const modules = join(bundle, "resources", "app", "node_modules");
+  for (const directory of [modules, join(modules, "@earendil-works", "pi-coding-agent", "node_modules")]) {
+    const root = join(directory, "typebox");
+    const metadata = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+    const load = name => import(pathToFileURL(join(root, metadata.exports[name].import)).href);
+    const [{ Type }, { String: stringType }, { Compile }, { Value }, { Format }] = await Promise.all(
+      [".", "./type", "./compile", "./value", "./format"].map(load),
+    );
+    assert.equal(Type.String, stringType);
+    Format.Set("pspore-smoke-format", value => value === "valid");
+    const schema = Type.Object({ text: Type.String({ format: "pspore-smoke-format" }) });
+    const validator = Compile(schema);
+    for (const [text, expected] of [["valid", true], ["invalid", false]]) {
+      assert.equal(validator.Check({ text }), expected);
+      assert.equal(Value.Check(schema, { text }), expected);
+    }
+  }
+}
+
 if (shortcutOnly) {
   const shortcut = await step("Verify both shortcut launchers in a temporary installation", checkShortcutFixture);
   await writeFile(join(results, "windows-shortcut.json"), `${JSON.stringify({ shortcut, steps }, null, 2)}\n`);
@@ -371,6 +392,7 @@ try {
   await cli("service stop");
   assert.match(await cli("service status"), /^Active: no\r?$/m);
   stopped = true;
+  await step("Validate shared schema registries in the packaged runtime", checkPackagedSchemaValidation);
   const shortcutReport = cliOnly ? undefined : await step("Verify both desktop shortcut launchers", () => checkShortcut(bundle));
   report = {
     version: sig.split("\n")[0], windowsBuild: release(), embeddedNode: process.version, timeoutScale,

@@ -1,5 +1,7 @@
 # Module: Extensions and Integrations
 
+2026-12-01 起，`McpManager` 在首次连接获准的 MCP 服务时加载协议客户端。未配置 MCP 的普通会话可以从启动一直到第一条回复都不加载这部分 SDK。真实 stdio 的启动、取消、错误分类和重试退避有集成测试覆盖。
+
 ## 模块职责
 
 发现与加载 Pi skills/extensions、pSpore host plugins 和 MCP servers；管理 trust、capabilities、lazy lifecycle、tool schema 激活与健康状态。
