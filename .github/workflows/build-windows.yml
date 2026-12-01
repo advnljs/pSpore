@@ -94,7 +94,7 @@ jobs:
           $readme = Join-Path $target 'README-Windows.txt'
           $original = (Get-FileHash -LiteralPath $readme).Hash
           Add-Content -LiteralPath $readme -Value 'Windows overlay smoke marker'
-          & $node (Join-Path $upgrade 'apply-overlay.mjs') $target
+          & (Join-Path $upgrade '覆盖升级.cmd') $target
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ((Get-FileHash -LiteralPath $readme).Hash -cne $original) { throw 'Overlay did not restore the packaged README' }
           $after = Get-FileHash -LiteralPath $runtimePaths

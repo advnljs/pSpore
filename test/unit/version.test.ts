@@ -90,7 +90,7 @@ test("release publishes a draft only after all platforms verify, without build a
   for (const target of ["linux-x64", "linux-arm64", "windows-x64"]) {
     assert.ok(workflow.includes(`${target}-pspore-desktop-\${VERSION}-overlay.zip`), `release must verify the ${target} overlay`);
   }
-  assert.match(windows, /verify-archives\.py[\s\S]*apply-overlay\.mjs[\s\S]*gh release upload/);
+  assert.match(windows, /verify-archives\.py[\s\S]*覆盖升级\.cmd[\s\S]*gh release upload/);
   assert.match(windows, /\$base-overlay\.zip\.sha256#Windows 10 x64 - Overlay SHA-256/);
   assert.match(workflow, /x86_64 - Full desktop package/);
   // Each architecture labels its own assets at upload time, because `gh release
