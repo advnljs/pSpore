@@ -51,11 +51,11 @@ export async function ensureSessionAppendBoundary(path, root) {
         return;
     let inspected;
     try {
-        inspected = await reader.stat();
-        if (inspected.size === 0)
+        inspected = await reader.stat({ bigint: true });
+        if (inspected.size === 0n)
             return;
         const lastByte = Buffer.alloc(1);
-        const { bytesRead } = await reader.read(lastByte, 0, 1, inspected.size - 1);
+        const { bytesRead } = await reader.read(lastByte, 0, 1, inspected.size - 1n);
         if (bytesRead !== 1)
             throw new Error(`Session file changed while checking its tail: ${path}`);
         if (lastByte[0] === 0x0a)
@@ -66,7 +66,7 @@ export async function ensureSessionAppendBoundary(path, root) {
     }
     const writer = await open(canonical, constants.O_WRONLY | constants.O_APPEND | noFollow);
     try {
-        const current = await writer.stat();
+        const current = await writer.stat({ bigint: true });
         if (current.dev !== inspected.dev || current.ino !== inspected.ino || current.size !== inspected.size) {
             throw new Error(`Session file changed before its tail could be repaired: ${path}`);
         }
