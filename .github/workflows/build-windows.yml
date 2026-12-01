@@ -48,6 +48,23 @@ jobs:
             test/integration/windows-shell.test.ts `
             test/integration/search-service.test.ts
 
+      - name: Check native Windows Pi session recovery
+        run: |
+          $pattern = @(
+            'preserves Pi JSONL on reopen with'
+            'initializes a zero-byte cataloged Pi JSONL file'
+            'rejects a nonempty invalid Pi session'
+            'limits physical tail repair'
+            'persists JSONL and resumes it in a fresh adapter'
+          ) -join '|'
+          $evidence = 'release-dist/windows-smoke'
+          New-Item -ItemType Directory -Path $evidence -Force | Out-Null
+          $report = Join-Path $evidence 'pi-session-recovery.log'
+          node --import tsx --test --test-reporter=tap --test-name-pattern $pattern test/contract/pi-runtime-adapter.test.ts |
+            Tee-Object -FilePath $report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-Content -LiteralPath $report) -notcontains '# pass 7') { throw 'Expected all seven Pi session recovery tests to pass' }
+
       - name: Build and verify both Windows ZIPs
         id: package
         run: |

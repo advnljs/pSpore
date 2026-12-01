@@ -18,6 +18,7 @@
 - `src/service/on-demand-startup.ts` 跟踪 Windows 按需启动的进展与期限，`src/service/on-demand-ownership.ts` 负责许可和交接。定向测试位于 `test/unit/on-demand-startup.test.ts` 和 `test/integration/on-demand-service.test.ts`。
 - `npm run package:windows` 构建包含 Node、Electron、GUI 和 CLI 的 `release-dist/*-win32-x64.zip`。解压后通过 `pSpore.exe`、`pspore.cmd`、`p-spore.cmd` 启动。
 - `scripts/windows/` 和 `.github/workflows/package-windows.yml` 提供打包与 Windows 验收。解压后运行 `windows-smoke.cmd` 收集应用窗口截图及报告。
+- `.github/workflows/build-windows.yml` 在原生 Windows 构建前运行 `test/contract/pi-runtime-adapter.test.ts` 中的七项 JSONL 恢复契约。报告 `pi-session-recovery.log` 随现有 `pspore-windows-smoke` 工件归档。
 - V4 候选桌面设置从 `src/desktop/application.ts` 启动 `src/settings/llm-model-validator-process.ts`，其校验与 CLI、TUI 共用 `src/settings/llm-model-validation.ts`。子进程生命周期回归在 `test/unit/model-validator-process.test.ts`；Win10 原生验收待定。
 - `client-smoke.cmd` 从解压目录拉起真实 GUI 和 TUI 做交互对照。`src/platform/local-transport.ts` 为两端承载 v1 协议，`src/service/user-service.ts` 选择 Agent 启动和启停方式。`scripts/windows/rebuild-private-storage.py` 用于从随包源码复核权限程序。
 - 独立验收在本机 `.cache/win10-gui/build/qa-contracts/`、`.cache/win10-gui/build/qa-desktop/` 和 `.cache/win10-gui/evidence/` 下按版本保存用例、日志和截图。正式安装验收的输入是从 Git 快照构建的 tarball。
