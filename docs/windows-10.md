@@ -2,6 +2,8 @@
 
 The first target is Windows 10 22H2 x64, build 19045, with an ordinary desktop account. The PC viewport for acceptance is 1920 × 1080.
 
+Extract the portable ZIP to a short directory where your account can write, such as `D:\Apps`. The archive creates its own `pSpore` folder. Some Windows 10 extractors stop at a total path length of 260 characters. If extraction reports a missing path, select a shorter destination and extract the complete archive there before running the app.
+
 ## Ownership and interfaces
 
 | Caller | Boundary | Windows implementation | Existing Linux implementation |
@@ -50,7 +52,7 @@ Open desktop and terminal clients reconnect when their Agent becomes available. 
 
 ## Run the portable candidate
 
-Double-click `创建桌面快捷方式.cmd` or `Create Desktop Shortcut.cmd` to create a shortcut in the current user’s Windows desktop folder. Moving the extracted bundle and running the creator again updates the shortcut.
+Double-click `创建桌面快捷方式.cmd` or `Create Desktop Shortcut.cmd` to create a shortcut in the current user’s Windows desktop folder. The bundled Node runtime uses Windows PowerShell and the Shell API to create the shortcut and shows the result in the command window. Moving the extracted bundle and running the creator again updates the shortcut.
 
 Extract the ZIP into a short path, for example `D:\Apps`. The archive has a single `pSpore` directory. Compare the ZIP against its adjacent SHA-256 file before extraction.
 

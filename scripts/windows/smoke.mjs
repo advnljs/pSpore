@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, release, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -102,6 +102,8 @@ async function checkShortcut() {
     });
   }
   async function inspectLink(edit = "", editEnvironment = {}) {
+    const file = await stat(shortcut);
+    assert.ok(file.isFile() && file.size > 0, "The launcher must produce a nonempty .lnk file.");
     // Independently read Windows Shell Link fields with the built-in COM object.
     const script = `
       $ErrorActionPreference = 'Stop'
@@ -130,6 +132,8 @@ async function checkShortcut() {
 
     // Give the existing link an obsolete installation path and obsolete arguments.
     const oldBundle = join(desktop, "旧位置");
+    await mkdir(oldBundle);
+    await writeFile(join(oldBundle, "pSpore.exe"), "Shortcut target fixture, never run\n");
     const staleProperties = await inspectLink(`
       $link.TargetPath = Join-Path $env:PSPORE_SMOKE_OLD_BUNDLE 'pSpore.exe'
       $link.WorkingDirectory = $env:PSPORE_SMOKE_OLD_BUNDLE
@@ -139,6 +143,7 @@ async function checkShortcut() {
     `, { PSPORE_SMOKE_OLD_BUNDLE: oldBundle });
     assert.equal(staleProperties.TargetPath.toLowerCase(), join(oldBundle, "pSpore.exe").toLowerCase());
     assert.equal(staleProperties.Arguments, "--obsolete");
+    await rm(oldBundle, { recursive: true });
     await runLauncher("Create Desktop Shortcut.cmd");
     assert.deepEqual(await inspectLink(), properties);
     assert.deepEqual(await readdir(desktop), ["pSpore.lnk"]);

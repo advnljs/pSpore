@@ -1,6 +1,6 @@
 # Module: Electron Desktop
 
-Windows 便携包快捷方式入口采用 Electron 的当前用户 Desktop Known Folder，写入目标 `pSpore.exe`、安装目录和图标；再次运行更新 pSpore 自己创建的链接。桌面会话栏按会话 ID 持有行和按钮，增删或后台更新时保留其他行的鼠标、键盘焦点与点击目标。
+Windows 便携包由随包的 Node 运行 `resources/desktop-shortcut.mjs`，通过 Windows PowerShell 和 Shell API 取得当前用户桌面目录并写入目标 `pSpore.exe`、安装目录和图标。再次运行可更新 pSpore 自己创建的链接，同名外来项目保留。桌面会话栏按会话 ID 持有行和按钮，增删或后台更新时保留其他行的鼠标、键盘焦点与点击目标。
 
 
 Windows x64 便携包在隔离目录安装生产依赖。扫描 `node_modules` 时用 `package-lock.json` 的可选包 `os` / `cpu` 声明清理其他平台的变体，并验证保留的每个 `.node` 都是 Windows x64 PE。入口为 `scripts/windows/package.mjs`。

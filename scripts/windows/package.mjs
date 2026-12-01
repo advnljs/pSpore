@@ -159,8 +159,8 @@ try {
     await assertWindowsX64(join(prebuilds, "win32-x64", "win32-console-mode.node"));
   }
   await prepareDependencies(app, "node_modules");
-  await writeFile(join(app, "package.json"), `${JSON.stringify({ ...metadata, main: "windows-main.mjs" }, null, 2)}\n`);
-  await copyFile(join(import.meta.dirname, "windows-main.mjs"), join(app, "windows-main.mjs"));
+  await writeFile(join(app, "package.json"), `${JSON.stringify({ ...metadata, main: "dist/desktop/main.js" }, null, 2)}\n`);
+  await copyFile(join(import.meta.dirname, "desktop-shortcut.mjs"), join(resource, "desktop-shortcut.mjs"));
   await copyFile(join(import.meta.dirname, "pspore.ico"), join(resource, "pSpore.ico"));
   await rm(join(app, "package-lock.json"));
   await rm(join(app, "node_modules", ".package-lock.json"), { force: true });

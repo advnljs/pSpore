@@ -1,11 +1,13 @@
 @echo off
 setlocal DisableDelayedExpansion
-set "ELECTRON_RUN_AS_NODE="
 set "NODE_OPTIONS="
-if not exist "%~dp0pSpore.exe" (
-  echo Extract all files from the ZIP and keep this script next to pSpore.exe.
-  pause
+set "NODE_PATH="
+if not exist "%~dp0resources\node\node.exe" (
+  echo Extract the complete ZIP and keep the pSpore files together.
+  if not defined PSPORE_WINDOWS_SHORTCUT_SMOKE_DESKTOP pause
   exit /b 1
 )
-"%~dp0pSpore.exe" --create-desktop-shortcut
-exit /b %errorlevel%
+"%~dp0resources\node\node.exe" "%~dp0resources\desktop-shortcut.mjs"
+set "PSPORE_SHORTCUT_EXIT=%errorlevel%"
+if not defined PSPORE_WINDOWS_SHORTCUT_SMOKE_DESKTOP pause
+exit /b %PSPORE_SHORTCUT_EXIT%
