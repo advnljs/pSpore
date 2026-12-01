@@ -68,8 +68,10 @@ try {
   for (const language of ["zh-CN", "zh-TW"]) assert.match(results[language].validationMessage, /\p{Script=Han}/u);
   assert.notEqual(results["zh-CN"].validationMessage, results["zh-TW"].validationMessage);
   const fallback = results["fr-FR"];
-  assert.ok(enabled.includes(fallback.appLocale), `Chromium selected missing locale ${fallback.appLocale}`);
-  assert.equal(fallback.validationMessage, results[fallback.appLocale].validationMessage);
+  // Chromium can report the requested system locale even while its UI
+  // resources fall back to an installed translation.
+  fallback.displayedLike = enabled.filter(locale => results[locale].validationMessage === fallback.validationMessage);
+  assert.ok(fallback.displayedLike.length, `Unexpected Chromium fallback text: ${fallback.validationMessage}`);
   console.log(JSON.stringify(results, null, 2));
 } finally {
   await rm(fixture, { recursive: true, force: true, maxRetries: 4 });

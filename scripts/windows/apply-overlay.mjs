@@ -9,12 +9,12 @@ import path, { basename, dirname, join, relative, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { OVERLAY_ENTRIES } from "./overlay-layout.mjs";
+import { LEGACY_OVERLAY_ENTRIES, OVERLAY_ENTRIES, WINDOWS_LOCALE_PACKS } from "./overlay-layout.mjs";
 
 const pendingName = ".pspore-overlay-pending.json";
 const backupPrefix = ".pspore-backup-";
-const backupName = /^\.pspore-backup-[a-zA-Z0-9]{6}$/;
-const treeEntries = new Set(["resources/app", "resources/test"]);
+const backupName = /^\.pspore-backup-(?:v2-)?[a-zA-Z0-9]{6}$/;
+const treeEntries = new Set(["resources/app", "resources/test", "locales"]);
 const runtimeEntries = ["pSpore.exe", "resources/node/node.exe"];
 const sha256Pattern = /^[0-9a-f]{64}$/;
 const runtimeVersion = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
@@ -120,7 +120,8 @@ async function readManifest(root) {
   for (const [path, hash] of files) {
     const parts = path.split("/");
     const unit = OVERLAY_ENTRIES.find(entry => treeEntries.has(entry) ? path.startsWith(`${entry}/`) : path === entry);
-    if (!unit || !parts.every(isPathPart) || !matches(sha256Pattern, hash) || seen.has(path.toLowerCase())) {
+    if (!unit || (unit === "locales" && !WINDOWS_LOCALE_PACKS.includes(path.slice("locales/".length))) ||
+        !parts.every(isPathPart) || !matches(sha256Pattern, hash) || seen.has(path.toLowerCase())) {
       throw new Error(`Invalid or duplicate managed path in the overlay manifest: ${path}`);
     }
     seen.add(path.toLowerCase());
@@ -128,6 +129,7 @@ async function readManifest(root) {
     for (let index = 1; index < parts.length; index++) directories.add(parts.slice(0, index).join("/"));
   }
   if (units.size !== OVERLAY_ENTRIES.length || !files.has("resources/app/package.json") ||
+      !WINDOWS_LOCALE_PACKS.every(pack => files.has(`locales/${pack}`)) ||
       !files.has("resources/app/dist/desktop/main.js") || !files.has("resources/app/dist/cli/main.js") ||
       [...directories].some(path => seen.has(path.toLowerCase()))) {
     throw new Error("The overlay manifest does not describe a complete portable application.");
@@ -275,12 +277,13 @@ async function lockInstallation(target) {
 
 async function readPlan(file, expectedDirectory) {
   const plan = await readJson(file);
-  if (!isRecord(plan) || plan.schemaVersion !== 1 || !matches(backupName, plan.directory) ||
+  const entries = plan?.schemaVersion === 1 ? LEGACY_OVERLAY_ENTRIES : OVERLAY_ENTRIES;
+  if (!isRecord(plan) || ![1, 2].includes(plan.schemaVersion) || !matches(backupName, plan.directory) ||
       (expectedDirectory && plan.directory !== expectedDirectory) || !Number.isSafeInteger(plan.createdAt) ||
       ![plan.fromVersion, plan.toVersion].every(versionParts) ||
       (plan.source !== undefined && !matches(backupName, plan.source)) ||
-      !Array.isArray(plan.units) || plan.units.length !== OVERLAY_ENTRIES.length ||
-      !plan.units.every((unit, index) => unit?.path === OVERLAY_ENTRIES[index] &&
+      !Array.isArray(plan.units) || plan.units.length !== entries.length ||
+      !plan.units.every((unit, index) => unit?.path === entries[index] &&
         typeof unit.before === "boolean" && typeof unit.after === "boolean")) {
     throw new Error(`Cannot safely use the upgrade journal: ${file}`);
   }
@@ -403,7 +406,10 @@ export async function updateInstallation(packageRoot, target, rollback, checkIdl
     }
   }
   const source = rollback ? await latestBackup(target, installed.version) : undefined;
-  const backup = await mkdtemp(join(target, backupPrefix));
+  // Older launchers can still read their own backups after a rollback. They
+  // skip v2 directories, whose transactions also own the Chromium locales.
+  const schemaVersion = source?.schemaVersion ?? 2;
+  const backup = await mkdtemp(join(target, schemaVersion === 1 ? backupPrefix : `${backupPrefix}v2-`));
   const after = join(backup, "new");
   const before = join(backup, "old");
   const nextVersion = source?.fromVersion ?? manifest.appVersion;
@@ -429,13 +435,15 @@ export async function updateInstallation(packageRoot, target, rollback, checkIdl
     }
     await verifyAppVersion(after, nextVersion, manifest.electronVersion);
     const units = [];
-    for (const path of OVERLAY_ENTRIES) {
+    // A rollback can only restore the paths owned by its original transaction.
+    const entries = source ? source.units.map(unit => unit.path) : OVERLAY_ENTRIES;
+    for (const path of entries) {
       const kind = entryKind(path);
       units.push({ path, before: Boolean(await statEntry(join(target, path), kind)), after: Boolean(await statEntry(join(after, path), kind)) });
     }
     await checkIdle(target);
     await switchFiles(target, backup, {
-      schemaVersion: 1, directory: basename(backup), createdAt: Date.now(), source: source?.directory,
+      schemaVersion, directory: basename(backup), createdAt: Date.now(), source: source?.directory,
       fromVersion: installed.version, toVersion: nextVersion, units,
     });
   } catch (error) {

@@ -8,7 +8,7 @@ import { pipeline } from "node:stream/promises";
 
 import { optimizeAppDependencies } from "./app-dependencies.mjs";
 import { readPrivateStorageAssets } from "./private-storage-assets.mjs";
-import { OVERLAY_ENTRIES } from "./overlay-layout.mjs";
+import { OVERLAY_ENTRIES, WINDOWS_LOCALE_PACKS } from "./overlay-layout.mjs";
 
 const root = resolve(import.meta.dirname, "../..");
 const output = join(root, "release-dist");
@@ -83,6 +83,16 @@ async function assertWindowsX64(file) {
   } finally {
     await handle.close();
   }
+}
+
+async function pruneElectronLocales(bundle) {
+  const directory = join(bundle, "locales");
+  const entries = await readdir(directory, { withFileTypes: true });
+  const packs = entries.filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith(".pak"))
+    .map((entry) => entry.name);
+  const missing = WINDOWS_LOCALE_PACKS.filter((pack) => !packs.includes(pack));
+  if (missing.length > 0) throw new Error(`Missing Windows Electron locale packs: ${missing.join(", ")}`);
+  await Promise.all(packs.filter((pack) => !WINDOWS_LOCALE_PACKS.includes(pack)).map((pack) => rm(join(directory, pack))));
 }
 
 function supportsTarget(list, target) {
@@ -177,6 +187,7 @@ try {
   const bundle = join(staging, bundleDirectory);
   await mkdir(bundle);
   run("tar", ["-xf", electronZip, "-C", bundle], staging);
+  await pruneElectronLocales(bundle);
   run("tar", ["-xf", nodeZip, "-C", staging, `${nodeFolder}/node.exe`, `${nodeFolder}/LICENSE`], staging);
 
   const gui = join(bundle, "pSpore.exe");

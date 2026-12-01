@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, win32 } from "node:path";
 import test from "node:test";
 import { contains, updateInstallation } from "./apply-overlay.mjs";
-import { OVERLAY_ENTRIES } from "./overlay-layout.mjs";
+import { LEGACY_OVERLAY_ENTRIES, OVERLAY_ENTRIES, WINDOWS_LOCALE_PACKS } from "./overlay-layout.mjs";
 
 const electronVersion = "43.3.0";
 const idle = async () => {};
@@ -26,10 +26,11 @@ async function put(root, path, text) {
 }
 
 function appFiles(version) {
-  const files = Object.fromEntries(OVERLAY_ENTRIES.filter(path => !["resources/app", "resources/test"].includes(path))
+  const files = Object.fromEntries(OVERLAY_ENTRIES.filter(path => !["resources/app", "resources/test", "locales"].includes(path))
     .map(path => [path, `${path}: ${version}\n`]));
   return {
     ...files,
+    ...Object.fromEntries(WINDOWS_LOCALE_PACKS.map(pack => [`locales/${pack}`, `Chromium: ${pack}\n`])),
     "resources/app/package.json": JSON.stringify({ name: "p-spore", version, main: "dist/desktop/main.js",
       devDependencies: { electron: electronVersion } }),
     "resources/app/dist/desktop/main.js": `desktop ${version}\n`,
@@ -64,6 +65,7 @@ async function fixture(t) {
   await put(target, "user-data/state/sessions/transcript.jsonl", "keep conversation");
   await put(target, "user-data/config.json", "keep configuration");
   await put(target, "resources/app/old-extra.txt", "keep original managed tree in backup");
+  await put(target, "locales/ja.pak", "previous Japanese Chromium pack");
   const runtimeSha256 = Object.fromEntries(Object.entries(runtimes).map(([path, value]) => [path, sha256(value)]));
   const manifest = await makeOverlay(overlay, runtimeSha256);
   return { root, target, overlay, manifest, runtimes };
@@ -100,7 +102,10 @@ test("rejects false program-directory containment across Windows drives or sibli
 test("applies, checks repeated installs, refuses downgrades and restores the previous version", async t => {
   const { root, target, overlay, runtimes, manifest } = await fixture(t);
   const backup = await updateInstallation(overlay, target, false, idle);
+  assert.match(basename(backup), /^\.pspore-backup-v2-[A-Za-z0-9]{6}$/);
   assert.equal(await version(target), newVersion);
+  assert.deepEqual((await readdir(join(target, "locales"))).sort(), [...WINDOWS_LOCALE_PACKS]);
+  assert.equal(await readFile(join(backup, "old/locales/ja.pak"), "utf8"), "previous Japanese Chromium pack");
   assert.deepEqual(await backupNames(target), [basename(backup)]);
   await assert.rejects(readFile(join(target, "resources/app/old-extra.txt")), { code: "ENOENT" });
   assert.equal(await readFile(join(backup, "old/resources/app/old-extra.txt"), "utf8"), "keep original managed tree in backup");
@@ -125,6 +130,7 @@ test("applies, checks repeated installs, refuses downgrades and restores the pre
   assert.equal(await readFile(join(target, "resources/desktop-shortcut.mjs"), "utf8"), appFiles(newVersion)["resources/desktop-shortcut.mjs"]);
   await updateInstallation(overlay, target, true, idle);
   assert.equal(await version(target), oldVersion);
+  assert.equal(await readFile(join(target, "locales/ja.pak"), "utf8"), "previous Japanese Chromium pack");
   assert.equal(await readFile(join(target, "resources/app/old-extra.txt"), "utf8"), "keep original managed tree in backup");
   await assert.rejects(readFile(join(target, omitted)), { code: "ENOENT" });
   await assertUnmanaged(target, runtimes);
@@ -252,31 +258,67 @@ test("rejects an incompatible runtime and paths that escape or collide in the pa
   await assertUnmanaged(target, runtimes);
 });
 
-test("recovers an interrupted swap between files and safely accepts the upgrade again", async t => {
-  const { target, overlay, runtimes } = await fixture(t);
-  const directory = ".pspore-backup-abc123";
-  const backup = join(target, directory);
-  const old = join(backup, "old");
-  const next = join(backup, "new");
-  await mkdir(join(old, "resources"), { recursive: true });
-  await cp(join(overlay, "payload"), next, { recursive: true });
-  await put(target, pendingName, JSON.stringify({
-    schemaVersion: 1, directory, createdAt: Date.now(), fromVersion: oldVersion, toVersion: newVersion,
-    units: OVERLAY_ENTRIES.map(path => ({ path, before: path !== omitted, after: true })),
-  }));
-  await rename(join(target, "resources/app"), join(old, "resources/app"));
-  await rename(join(next, "resources/app"), join(target, "resources/app"));
-  await rename(join(target, "resources/test"), join(old, "resources/test"));
-  await rename(join(next, omitted), join(target, omitted));
-  assert.equal(await version(target), newVersion);
+for (const [schemaVersion, entries] of [[1, LEGACY_OVERLAY_ENTRIES], [2, OVERLAY_ENTRIES]]) {
+  test(`recovers an interrupted layout ${schemaVersion} swap and safely accepts the upgrade again`, async t => {
+    const { target, overlay, runtimes } = await fixture(t);
+    const directory = schemaVersion === 1 ? ".pspore-backup-abc123" : ".pspore-backup-v2-abc123";
+    const backup = join(target, directory);
+    const old = join(backup, "old");
+    const next = join(backup, "new");
+    await mkdir(join(old, "resources"), { recursive: true });
+    await cp(join(overlay, "payload"), next, { recursive: true });
+    if (schemaVersion === 1) await rm(join(next, "locales"), { recursive: true });
+    await put(target, pendingName, JSON.stringify({
+      schemaVersion, directory, createdAt: Date.now(), fromVersion: oldVersion, toVersion: newVersion,
+      units: entries.map(path => ({ path, before: path !== omitted, after: true })),
+    }));
+    await rename(join(target, "resources/app"), join(old, "resources/app"));
+    await rename(join(next, "resources/app"), join(target, "resources/app"));
+    await rename(join(target, "resources/test"), join(old, "resources/test"));
+    await rename(join(next, omitted), join(target, omitted));
+    assert.equal(await version(target), newVersion);
 
+    await updateInstallation(overlay, target, true, idle);
+    assert.equal(await version(target), oldVersion);
+    assert.equal(await readFile(join(target, "locales/ja.pak"), "utf8"), "previous Japanese Chromium pack");
+    await assert.rejects(readFile(join(target, pendingName)), { code: "ENOENT" });
+    await assert.rejects(readFile(join(target, omitted)), { code: "ENOENT" });
+    assert.equal(await readFile(join(target, "resources/test/windows-smoke.mjs"), "utf8"), `smoke ${oldVersion}\n`);
+    assert.deepEqual(await backupNames(target), []);
+    await updateInstallation(overlay, target, false, idle);
+    assert.equal(await version(target), newVersion);
+    await assertUnmanaged(target, runtimes);
+  });
+}
+
+test("rolls back a committed legacy transaction without moving its unmanaged locales", async t => {
+  const { target, overlay } = await fixture(t);
+  const generated = await updateInstallation(overlay, target, false, idle);
+  const backup = join(target, ".pspore-backup-abc123");
+  await rename(generated, backup);
+  // Recreate the previous updater's layout: its journal and backup owned no locale files.
+  const plan = JSON.parse(await readFile(join(backup, "committed.json"), "utf8"));
+  await rm(join(target, "locales"), { recursive: true });
+  await rename(join(backup, "old/locales"), join(target, "locales"));
+  await put(backup, "committed.json", JSON.stringify({
+    ...plan, directory: basename(backup), schemaVersion: 1, units: plan.units.filter(unit => unit.path !== "locales"),
+  }));
+  const stamp = await markDirectory(join(target, "locales"));
   await updateInstallation(overlay, target, true, idle);
   assert.equal(await version(target), oldVersion);
-  await assert.rejects(readFile(join(target, pendingName)), { code: "ENOENT" });
-  await assert.rejects(readFile(join(target, omitted)), { code: "ENOENT" });
-  assert.equal(await readFile(join(target, "resources/test/windows-smoke.mjs"), "utf8"), `smoke ${oldVersion}\n`);
+  assert.equal((await stat(join(target, "locales"))).mtimeMs, stamp);
+  assert.equal(await readFile(join(target, "locales/ja.pak"), "utf8"), "previous Japanese Chromium pack");
+});
+
+test("requires every supported locale and rejects non-language entries in the overlay manifest", async t => {
+  const { target, overlay, manifest } = await fixture(t);
+  const missing = { ...manifest.files };
+  delete missing["locales/zh-TW.pak"];
+  await put(overlay, "overlay-manifest.json", JSON.stringify({ ...manifest, files: missing }));
+  await assert.rejects(updateInstallation(overlay, target, false, idle), /complete portable application/);
+  for (const path of ["locales/fr.pak", "locales/extra/readme.txt", "icudtl.dat"]) {
+    await put(overlay, "overlay-manifest.json", JSON.stringify({ ...manifest, files: { ...manifest.files, [path]: sha256(path) } }));
+    await assert.rejects(updateInstallation(overlay, target, false, idle), /invalid or duplicate managed path/i);
+  }
   assert.deepEqual(await backupNames(target), []);
-  await updateInstallation(overlay, target, false, idle);
-  assert.equal(await version(target), newVersion);
-  await assertUnmanaged(target, runtimes);
 });

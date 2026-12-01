@@ -4,9 +4,20 @@ The first target is Windows 10 22H2 x64, build 19045, with an ordinary desktop a
 
 Extract the portable ZIP to a short directory where your account can write, such as `D:\Apps`. The archive creates its own `pSpore` folder. Some Windows 10 extractors stop at a total path length of 260 characters. If extraction reports a missing path, select a shorter destination and extract the complete archive there before running the app.
 
+If File Explorer’s **Extract All** is slow on an older PC, Windows 10 22H2 also includes `tar.exe`. For a fresh installation, open Command Prompt in the folder containing the download. Choose a new, empty destination on a drive you have and replace `VERSION` with the downloaded version number.
+
+```cmd
+mkdir D:\pSporeNew
+tar.exe -xf "windows-x64-pspore-desktop-VERSION.zip" -C "D:\pSporeNew"
+```
+
+When the command finishes successfully, open `D:\pSporeNew\pSpore\pSpore.exe`. For an existing installation, use the overlay instructions below. You can also extract that ZIP with `tar.exe` to a separate empty folder before running the updater.
+
 ## Ownership and interfaces
 
 Windows desktop downloads begin with `windows-x64-pspore-desktop-`. For an existing portable installation, extract the matching `-overlay.zip` in a separate directory. Quit pSpore from the tray, close its CLI and TUI clients, and run `.\pspore.cmd service stop` in the installed folder. Open `Upgrade pSpore.cmd` in the extracted `upgrade` directory and select the folder containing `pSpore.exe`. The installer uses the existing console Node runtime. It checks the Electron and Node executable hashes and the application payload before replacing the managed files. The existing shortcut still points to the installed executable. Use the full ZIP when the runtime hashes do not match.
+
+From 0.1.57, both Windows downloads carry the English (US and UK) and Chinese (Simplified and Traditional) Chromium UI resources. Upgrading keeps the previous installation’s language directory in the rollback backup. After a fresh install, only these four language files occupy disk space.
 
 When the same version is already installed and all managed files and directories match, the updater verifies the extracted payload and finishes without creating a staging directory or backup. A changed or extra managed file still takes the normal repair path and is preserved in the backup.
 

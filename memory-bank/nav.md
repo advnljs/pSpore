@@ -5,6 +5,8 @@
 - `scripts/windows/app-dependencies.mjs` 在 Windows 暂存树选择运行时文件，`scripts/windows/app-dependencies.test.mjs` 检查声明、导出条件、独立 worker、许可和 PDF 资源。
 - `scripts/windows/package-runtime-probe.mjs` 由实际完整 ZIP 内的 `resources/node/node.exe` 启动。两份合成 PDF 在 `scripts/windows/fixtures/`，Windows runner 的 `dependency-runtime.log` 和 `archive-extraction.json` 与原有桌面截图一起归档。
 
+- Windows 的四份 Chromium 语言文件在 `scripts/windows/overlay-layout.mjs` 定义，`scripts/windows/electron-locale-probe.mjs` 用实际 Chromium 输入框的校验提示核对中英文及其他语言回退。
+
 0.1.52 起的公开下载示例为 `windows-x64-pspore-desktop-0.1.52.zip`、`windows-x64-pspore-desktop-0.1.52-overlay.zip` 和 `linux-arm64-pspore-0.1.52`。Windows 升级清单由 `scripts/windows/package.mjs` 生成，允许替换的文件和目录见 `scripts/windows/overlay-layout.mjs`。用 `python scripts/windows/verify-archives.py FULL.zip OVERLAY.zip` 比对归档，使用升级包内的双语 CMD 入口应用到原安装目录。
 
 `.github/workflows/build-windows.yml` 构建并实际启动 Windows 便携包，普通 Windows 检查和正式 tag 发布复用。Windows 用户从 ZIP 根目录双击 `创建桌面快捷方式.cmd` 或 `Create Desktop Shortcut.cmd`。随包的 Node 执行 `resources/desktop-shortcut.mjs`，通过 Windows 自带的 PowerShell 和 Shell API 定位桌面并创建快捷方式。
