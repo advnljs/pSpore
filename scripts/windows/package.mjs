@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 
-import { build } from "esbuild";
+import { optimizeAppDependencies } from "./app-dependencies.mjs";
 import { readPrivateStorageAssets } from "./private-storage-assets.mjs";
 import { OVERLAY_ENTRIES } from "./overlay-layout.mjs";
 
@@ -89,33 +89,6 @@ function supportsTarget(list, target) {
   if (!list) return true;
   if (list.includes(`!${target}`)) return false;
   return list.includes(target) || list.includes("any") || list.every((value) => value.startsWith("!"));
-}
-
-// Standalone Node reads each ESM file from NTFS. Bundle TypeBox's public entries
-// together in the staging tree so they still share their registries and types.
-async function bundleTypeBox(packageDirectory) {
-  const metadata = await readJson(join(packageDirectory, "package.json"));
-  const entries = Object.values(metadata.exports).map(entry => {
-    if (typeof entry.import !== "string" || entry.import !== entry.default || !entry.import.startsWith("./build/")) {
-      throw new Error(`Unsupported TypeBox ${metadata.version} export in the Windows bundle`);
-    }
-    return entry.import;
-  });
-  await build({
-    absWorkingDir: packageDirectory,
-    entryPoints: entries,
-    outbase: "build",
-    outdir: "build",
-    outExtension: { ".js": ".mjs" },
-    chunkNames: "pspore-chunks/[name]-[hash]",
-    platform: "node",
-    target: "node24",
-    format: "esm",
-    splitting: true,
-    bundle: true,
-    keepNames: true,
-    allowOverwrite: true,
-  });
 }
 
 async function prepareDependencies(app, directory) {
@@ -243,9 +216,8 @@ try {
     await assertWindowsX64(join(prebuilds, "win32-x64", "win32-console-mode.node"));
   }
   await prepareDependencies(app, "node_modules");
-  for (const path of Object.keys(lock.packages)) {
-    if (path.endsWith("node_modules/typebox")) await bundleTypeBox(join(app, path));
-  }
+  const optimized = await optimizeAppDependencies(app, lock.packages);
+  console.log(`Windows dependencies: removed ${optimized.removed} files and added ${optimized.bundleFiles} shared TypeBox chunks`);
   await writeFile(join(app, "package.json"), `${JSON.stringify({ ...metadata, main: "dist/desktop/main.js" }, null, 2)}\n`);
   await copyFile(join(import.meta.dirname, "desktop-shortcut.mjs"), join(resource, "desktop-shortcut.mjs"));
   await copyFile(join(import.meta.dirname, "shortcut-shell-link.cs"), join(resource, "shortcut-shell-link.cs"));
