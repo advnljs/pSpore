@@ -19,7 +19,10 @@ export async function serviceLaunchSpec(
   identity: ServiceRuntimeIdentity,
 ): Promise<SystemServiceLaunchSpec> {
   const executable = resolve(identity.execPath);
-  if (identity.electron) {
+  // The packaged CLI runs under Electron-as-Node and retains Electron's
+  // runtime version. Derive the service flag from that runtime identity.
+  const electron = identity.electron ?? (process.versions.electron !== undefined);
+  if (electron) {
     const cliEntry = fileURLToPath(new URL("../cli/main.js", identity.moduleUrl));
     await requireReadableEntry(cliEntry);
     const bundledNode = process.platform === "win32" && identity.resourcesPath

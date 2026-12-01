@@ -23,6 +23,7 @@ Windows 按需启动持有原始子进程。子进程在取得启动许可后报
 
 ## Linux 桌面与 TUI 复用同一服务
 
+- 包内 CLI 在 Electron-as-Node 下使用 `process.versions.electron` 识别运行器。生成的 systemd 单元显式设定 `ELECTRON_RUN_AS_NODE=1`，让后台继续执行 CLI JavaScript。普通 Node 和 SEA 由各自的运行时身份生成单元。
 - 自动启动允许同一编译产物的 npm/Node 与 Electron 客户端复用已运行的 systemd user unit，即使两套安装位于不同目录。比较 unit 中除运行器、JavaScript 入口路径和 `ELECTRON_RUN_AS_NODE=1` 之外的内容，再核对加载的 unit、`MainPID` 与私有 endpoint。客户端必须成功收到属于该实例且处于 `ready` 或 `degraded` 的 v1 hello。
 - 生成的 unit 注释记录构建 JavaScript 的 SHA-256。显式 `service start` 或 `service install`、构建或其他启动参数变更、缺少可验证构建标识和端点失效继续走原有安装、更新或启动流程。SEA 和旧 unit 不基于版本号猜测兼容。
 

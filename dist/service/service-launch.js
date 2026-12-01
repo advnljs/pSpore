@@ -4,7 +4,10 @@ import { fileURLToPath } from "node:url";
 /** Build a stable service command for npm, source builds, SEA, or Electron packages. */
 export async function serviceLaunchSpec(home, workspace, identity) {
     const executable = resolve(identity.execPath);
-    if (identity.electron) {
+    // The packaged CLI runs under Electron-as-Node and retains Electron's
+    // runtime version. Derive the service flag from that runtime identity.
+    const electron = identity.electron ?? (process.versions.electron !== undefined);
+    if (electron) {
         const cliEntry = fileURLToPath(new URL("../cli/main.js", identity.moduleUrl));
         await requireReadableEntry(cliEntry);
         const bundledNode = process.platform === "win32" && identity.resourcesPath

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
 
@@ -260,6 +260,40 @@ test("builds Node SEA and Electron-as-Node service launch commands", async () =>
     assert.deepEqual(electron.args, [resolve(cliEntry), "--home", "/tmp/home", "daemon"]);
     assert.deepEqual(electron.environment, { ELECTRON_RUN_AS_NODE: "1" });
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("keeps Electron's Node mode for the packaged CLI service without forwarding the caller's environment", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pspore-electron-cli-service-"));
+  const cli = join(root, "resources", "app.asar", "dist", "cli", "main.js");
+  const home = join(root, "home");
+  const workspace = join(home, "workspace");
+  const metadata = { argvEntry: cli, moduleUrl: pathToFileURL(cli).href };
+  const previousRunAsNode = process.env["ELECTRON_RUN_AS_NODE"];
+  const previousElectron = Object.getOwnPropertyDescriptor(process.versions, "electron");
+  try {
+    await mkdir(dirname(cli), { recursive: true });
+    await writeFile(cli, "");
+    process.env["ELECTRON_RUN_AS_NODE"] = "1";
+    const node = await serviceLaunchSpec(home, workspace, { ...metadata, execPath: process.execPath });
+    assert.equal(node.environment, undefined);
+
+    Object.defineProperty(process.versions, "electron", { value: "43.3.0", configurable: true });
+    const executable = join(root, "pspore-desktop");
+    const packaged = await serviceLaunchSpec(home, workspace, { ...metadata, execPath: executable });
+    assert.deepEqual(packaged, {
+      executable,
+      args: [cli, "--home", home, "daemon"],
+      workingDirectory: workspace,
+      environment: { ELECTRON_RUN_AS_NODE: "1" },
+    });
+    assert.match(renderSystemdUserUnit(home, packaged), /^Environment="ELECTRON_RUN_AS_NODE=1"$/m);
+  } finally {
+    if (previousRunAsNode === undefined) delete process.env["ELECTRON_RUN_AS_NODE"];
+    else process.env["ELECTRON_RUN_AS_NODE"] = previousRunAsNode;
+    if (previousElectron === undefined) Reflect.deleteProperty(process.versions, "electron");
+    else Object.defineProperty(process.versions, "electron", previousElectron);
     await rm(root, { recursive: true, force: true });
   }
 });
