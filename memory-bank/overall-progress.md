@@ -1,5 +1,10 @@
 # Overall Progress
 
+## 2026-12-01 10:44 CST — 原生 Windows ZIP 构建与 Unicode 解压
+
+- Windows runner 使用修正的依赖筛选完成便携 ZIP 构建和 SHA-256 核对，原生测试 64 项通过、3 项跳过、0 失败。后续解压时 runner 自带 tar 把中文目录参数转成了问号。工作流改用 .NET 的 ZipFile 解压到原中文路径，保留带空格和 Unicode 的桌面与 CLI 验收。[原始 Windows 构建结果](https://github.com/advnljs/pSpore/actions/runs/46562569408)
+- Linux 正式 0.1.48 已公开，x86_64、ARM64 各发布桌面完整版、覆盖升级包、独立 CLI 和校验文件。稳定发布页已加入 Windows 10 x64 预览下载入口。[正式 Release](https://github.com/advnljs/pSpore/releases/tag/v0.1.48)
+
 ## 2026-12-01 10:37 CST — Windows runner 的可选原生依赖筛选
 
 - 修复测试夹具后，Windows runner 的原生测试步骤通过。随后同一 runner 在打包阶段发现 npm 安装了锁文件中可选的 macOS ARM64 剪贴板包，严格的 PE 检查中止了构建。[原生构建日志](https://github.com/advnljs/pSpore/actions/runs/46561648119)

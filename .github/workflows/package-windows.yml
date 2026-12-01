@@ -72,9 +72,7 @@ jobs:
           $expected = ((Get-Content "$($zip.FullName).sha256") -split '\s+')[0]
           if ((Get-FileHash -Path $zip.FullName).Hash -ne $expected) { throw 'Windows ZIP SHA-256 mismatch' }
           $root = Join-Path $env:RUNNER_TEMP 'pSpore Windows 测试'
-          New-Item -Path $root -ItemType Directory
-          tar -xf $zip.FullName -C $root
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($zip.FullName, $root)
           "PSPORE_WINDOWS_TEST_DIR=$(Join-Path $root 'pSpore')" >> $env:GITHUB_ENV
 
       - name: Run the extracted desktop and CLI with the embedded Node
