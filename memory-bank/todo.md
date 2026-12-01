@@ -4,7 +4,7 @@
 
 - 0.1.53 通知修订已在两平台实际验收并发布到 GitHub/npm。16 项附件和公开 npm 归档已核验，Linux npm 全新实装通过。Win10 npm 新安装继续验收。
 
-- P1 / 执行中：0.1.53 上的 Win10 / Linux 复杂与长程对照。P0–P5 共享夹具、20 分钟流及补充的 shell、文件与定时任务场景已冻结。Linux 已完成 P0–P5 与五项补充服务检查，并独立复验包内 Electron-as-Node 服务修复。Win10 正在运行同一场景；两端 20 分钟流、正式包复验和 Windows 升级边界分别记账。0.1.54 已公开发布 GitHub Release，Linux ARM64 正式成品、Windows 正式 runner 的整包与升级通过。待 Win10 原生长程、公开 npm 实装和仍在执行的升级项。
+- P1 / 执行中：0.1.53 上的 Win10 / Linux 复杂与长程对照。P0–P5 共享夹具、20 分钟流及补充的 shell、文件与定时任务场景已冻结。Linux 已完成 P0–P5 与五项补充服务检查，并独立复验包内 Electron-as-Node 服务修复。Win10 正在运行同一场景；两端 20 分钟流、正式包复验和 Windows 升级边界分别记账。0.1.54 已公开发布 GitHub Release，Linux ARM64 正式成品、Windows 正式 runner 的整包与升级通过。Win10 与 Linux 上的 0.1.53 基线长流已完成，Linux 的 0.1.54 修复长流与公开 npm 实装通过。Win10 0.1.54 原生修复、公开 npm 实装及 .52 升级中断恢复与回滚仍需独立验收。
 
 - 0.1.52 已完成 GitHub 与 npm 公开发行、公开归档校验，以及 Win10 和 Linux 从公开包全新安装、双入口与隔离后台验收。Windows 升级包的其他边界项留在专项记录。
 
