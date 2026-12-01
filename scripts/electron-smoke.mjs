@@ -153,7 +153,8 @@ async function verifyEarlyStartup() {
 async function verifyEarlyDraft() {
   const isolated = join(temporaryHome, "early-draft");
   const dist = join(isolated, "dist");
-  await mkdir(isolated);
+  const profile = join(isolated, "profile");
+  await mkdir(profile, { recursive: true });
   await cp(join(root, "dist"), dist, { recursive: true });
   await symlink(join(root, "node_modules"), join(isolated, "node_modules"), "dir");
   await writeFile(join(isolated, "package.json"), JSON.stringify({ type: "module" }));
@@ -170,6 +171,7 @@ async function verifyEarlyDraft() {
   `);
   await writeFile(join(dist, "service/user-service.js"), `
     import assert from "node:assert/strict";
+    import { writeFile } from "node:fs/promises";
     import { app, BrowserWindow } from "electron";
     import { DaemonSupervisor } from "../daemon/supervisor.js";
     import { waitForRenderer } from "../desktop/renderer-diagnostics.js";
@@ -218,6 +220,7 @@ async function verifyEarlyDraft() {
             assert.equal(await contents.executeJavaScript(value), draft);
             assert.equal(globalThis.earlyDraftPrompts, 0, "Connecting must not send the saved draft");
             await contents.executeJavaScript("document.querySelector('#composer-input').value = ''");
+            await writeFile(new URL("../../draft-verified", import.meta.url), "ok");
             await finish(0);
           })().catch(fail);
           return { active: true };
@@ -228,8 +231,11 @@ async function verifyEarlyDraft() {
       } };
     }
   `);
-  await run("xvfb-run", ["-a", "-s", "-screen 0 1920x1080x24", electron, ...electronFlags, join(isolated, "probe.js"),
-    "--home", join(isolated, "home"), "--user-data-dir=" + join(isolated, "profile")], electronTimeoutMs);
+  const result = await run("xvfb-run", ["-a", "-s", "-screen 0 1920x1080x24", electron, ...electronFlags, join(isolated, "probe.js"),
+    "--home", join(isolated, "home"), "--user-data-dir=" + profile], electronTimeoutMs);
+  if (!await exists(join(isolated, "draft-verified"))) {
+    throw new Error("Electron exited before checking the early draft: " + (result.stderr || result.stdout).trim());
+  }
   process.stdout.write("Early draft passed: the visible workspace accepts typing, does not send early, and preserves the draft on connection.\n");
 }
 
