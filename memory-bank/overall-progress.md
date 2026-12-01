@@ -1,5 +1,15 @@
 # Overall Progress
 
+## 2026-12-01 18:00 CST — 0.1.55 生产候选整合验收
+
+- 合并同版本升级只读检查、受损会话追加边界和成功回合的文件同步。版本已同步到包、lockfile、源码及 dist。整合候选 `c2490da` 在 Linux 普通账号的真实 systemd 服务上，用正常、40,295 字节 NUL 尾、无末尾换行三组合成历史分别停启两次，三组都保留原文件前缀和全部三次提问。三组测试服务均已卸载。macOS 原生追加边界 6/6 通过。
+- 同一 Linux 环境、回环模型、每次启动独立 CLI 的 28 次连续提问，候选与对照均返回 28 条正确回复。去除首 4 次后，从模型端处理请求至 CLI 退出的中位数由 2.90 到 3.88 ms，P95 由 3.54 到 4.20 ms。单轮本地诊断不能作为 Win10 或机械盘的延迟指标。证据在 `.cache/win10-gui/evidence/0.1.55/{performance,session-recovery}/`。
+
+## 2026-12-01 17:59 CST — Windows 原生会话持久化屏障回归接入 CI
+
+- `.github/workflows/build-windows.yml` 在打包前再运行三项 CLI 集成检查，覆盖同会话交接和等待落盘期间排队、同步报错归属以及手动摘要落盘失败。用例使用实际 CLI 子进程、文件及本地模型夹具。成功路径调用真实 Node 文件同步，错误路径注入 `EIO`。TAP 日志通过原有 `pspore-windows-smoke` 工件归档。
+- 从工作流提取两个 PowerShell 步骤，在 Linux ARM64 VM 的 ext4 上针对整合提交 `f0150c8` 原样执行。Node 24.22.2 和 PowerShell 7.6.10 下恢复用例 7/7，持久化用例 3/3，零失败、零跳过。自动摘要的独立集成用例保留 Linux 下的 `0600` 断言并由 Linux CI 覆盖。原生 Windows 运行结果等待 CI。
+
 ## 2026-12-01 17:55 CST — 会话完成前异步同步 JSONL 候选
 
 - Pi adapter 在同会话交接、最终回合结束和压缩成功前同步既有 JSONL。流式文本可提前呈现，其他会话可以独立完成，同步错误通过原事件和命令返回。未调整版本、协议或恢复与尾行处理。
@@ -17,17 +27,6 @@
 - Win10 22H2 原生 CLI 0.1.54 验证首问、连续追问、重叠排队、模型出错返回非零，以及关闭旧客户端后在同一后台重连。332 个生产文件取自正式 ZIP，复用的依赖和两个运行时逐文件核对相同。测试记录 `win10-native-cli/cli-fresh-queue-reconnect.json`。Windows 用户计划任务长测单独记录。
 - 宿主重启后，一份 Win10 合成会话有 8 条完整记录和 40,295 字节零尾。原件已留存，测试账号借助有 18 条记录的先前快照继续其他场景。将同样的末尾输入交给 Linux 0.1.54 正式服务，或只移去合法末行的最后一个换行，均复现第一次恢复后追加的记录在再次重启时消失；正常对照保留全部上下文。证据在 `.cache/win10-gui/evidence/0.1.54/session-after-power/official-054-{clean,nul,unterminated}.json`。
 - Linux 文件系统上用正式 Windows 全量包和升级包比较同版本重复执行。旧版临时输出 19,462 个文件；候选 `7723401` 仍验证包内每个预期文件的摘要，观测到的目标目录写操作为零。该项计数与 Win10 计时分开记录。
-
-## 2026-12-01 17:54 CST — Windows 原生会话恢复回归接入 CI
-
-- `.github/workflows/build-windows.yml` 在 Windows 打包前运行七项 Pi JSONL 恢复契约。三种末行分别在追加消息后再打开一次，同时覆盖零字节文件、无效头、根目录外文件以及使用全新 adapter 恢复。用 Node 读写真实文件，模型响应来自内存夹具。TAP 日志通过现有 `pspore-windows-smoke` 工件归档。Windows 不运行本文件中无条件断言 Unix `0600` 的两项测试。
-- 从独立 worktree 提取并解析新增步骤，在 pSpore 专用 Linux ARM64 VM 的 ext4 上用 Node 24.22.2 与 PowerShell 7.6.10 原样执行，七项通过。选择器要求至少七项通过，并实测加入第八项仍通过。零命中时 Node 将测试文件本身计为一个通过，工作流因此返回失败；无效文件路径也以非零退出。原生 Windows 运行结果等待 CI。
-
-## 2026-12-01 17:59 CST — Windows 原生会话持久化屏障回归接入 CI
-
-- `.github/workflows/build-windows.yml` 在打包前再运行三项 CLI 集成检查，覆盖同会话交接和等待落盘期间排队、同步报错归属以及手动摘要落盘失败。用例使用实际 CLI 子进程、文件及本地模型夹具。成功路径调用真实 Node 文件同步，错误路径注入 `EIO`。TAP 日志通过原有 `pspore-windows-smoke` 工件归档。
-- 从工作流提取两个 PowerShell 步骤，在 Linux ARM64 VM 的 ext4 上针对整合提交 `f0150c8` 原样执行。Node 24.22.2 和 PowerShell 7.6.10 下恢复用例 7/7，持久化用例 3/3，零失败、零跳过。自动摘要的独立集成用例保留 Linux 下的 `0600` 断言并由 Linux CI 覆盖。原生 Windows 运行结果等待 CI。
-
 
 ## 2026-12-01 17:38 CST — Windows 同版本覆盖升级只读检查
 
