@@ -2,7 +2,7 @@
 
 [English](README.md) · [简体中文](https://github.com/advnljs/pSpore/blob/main/README.zh-CN.md)
 
-**A local-first AI agent for Linux, with a Windows 10 x64 preview.** pSpore runs a small background service on your own
+**A local-first, cross-platform AI agent for Linux and Windows.** Desktop builds are available for Linux x86_64 and ARM64, and in preview for Windows 10 x64. pSpore runs a small background service on your own
 machine. The service keeps your sessions, memory, scheduled jobs and child agents, and you
 work with it from a desktop app, a terminal UI, or one-line CLI commands. Everything lives
 under `~/.pspore`: there is no hosted backend and no account.
@@ -46,7 +46,7 @@ If pSpore is useful to you, a [star on GitHub](https://github.com/advnljs/pSpore
 
 ## Windows 10 x64 preview
 
-Extract the portable ZIP and open `pSpore.exe`. The package includes Electron and a console Node runtime. From its folder, `.\pspore.cmd tui` opens the terminal client and `.\pspore.cmd service stop` stops the shared background process. Use an ordinary Windows account with a private home on a local NTFS volume. The bundled native Windows helper verifies NTFS permissions through Win32 APIs. Explicit pipe commands can use PowerShell or cmd. Interactive shell PTY and the optional Aegis indexer binary are Linux features in this preview.
+Download the [Windows 10 x64 portable ZIP](https://github.com/advnljs/pSpore/releases/tag/windows-v0.1.48), extract it, and open `pSpore.exe`. The package includes Electron and a console Node runtime. From its folder, `.\pspore.cmd tui` opens the terminal client and `.\pspore.cmd service stop` stops the shared background process. Use an ordinary Windows account with a private home on a local NTFS volume. The bundled native Windows helper verifies NTFS permissions through Win32 APIs. Explicit pipe commands can use PowerShell or cmd. Interactive shell PTY and the optional Aegis indexer binary are Linux features in this preview.
 
 The Windows daemon starts on demand and stays available after closing a client, until you stop it or sign out. To start it automatically when you sign in, run `.\pspore.cmd service enable` from the extracted folder. Remove the registration with `.\pspore.cmd service uninstall`. To build the ZIP, run `npm ci` and `npm run package:windows`. For screenshots and a test report, run `windows-smoke.cmd` in a signed-in Windows desktop. [Windows design and acceptance](docs/windows-10.md)
 
@@ -68,7 +68,7 @@ p-spore tui                    # open the terminal client
 `p-spore` and `pspore` are the same program, so use whichever you prefer. To look around
 without installing anything, run `npx p-spore --help`.
 
-The first `p-spore tui` creates `~/.pspore` and installs, enables and starts the `pSpore` user
+On Linux, the first `p-spore tui` creates `~/.pspore` and installs, enables and starts the `pSpore` user
 service. It also tries to enable user lingering, so the service can start at boot without an
 interactive login. Leaving the TUI does not stop the service.
 
@@ -108,14 +108,15 @@ if the service restarts, and leaving it never stops a running task.
 
 ## Desktop app
 
-The npm package is the CLI only and does not include Electron. To get the desktop app, download
-the **full** ZIP for your architecture from
-[GitHub Releases](https://github.com/advnljs/pSpore/releases/latest):
+The desktop ZIP includes Electron and the terminal client. The npm package provides the CLI and TUI.
 
-| Machine | Asset name contains |
-|---|---|
-| x86_64 / AMD64 | `linux-x64` |
-| ARM64 / AArch64 | `linux-arm64` |
+| Platform | Desktop download | Start after extraction |
+|---|---|---|
+| Linux x86_64 / AMD64 | [Linux release](https://github.com/advnljs/pSpore/releases/latest), full `linux-x64` ZIP | Run `创建桌面快捷方式.sh` once |
+| Linux ARM64 / AArch64 | [Linux release](https://github.com/advnljs/pSpore/releases/latest), full `linux-arm64` ZIP | Run `创建桌面快捷方式.sh` once |
+| Windows 10 x64 (preview) | [Windows portable ZIP and checksum](https://github.com/advnljs/pSpore/releases/tag/windows-v0.1.48) | Double-click `pSpore.exe` |
+
+**Linux desktop setup**
 
 1. Extract the full ZIP. It includes the Electron/Chromium runtime.
 2. Run `创建桌面快捷方式.sh` ("create desktop shortcut") once. It installs the desktop and menu
@@ -127,7 +128,7 @@ the **full** ZIP for your architecture from
 Launching it a second time brings the open window to the front. While the workspace loads, a
 small startup window appears, and you can close it with its × button or Escape.
 
-**Upgrading.** Later versions also ship a smaller *overlay* ZIP. Run its
+**Linux overlay upgrades.** Later versions also ship a smaller *overlay* ZIP. Run its
 `./覆盖升级.sh /path/to/install` ("overlay upgrade"). It checks that the installed runtime and
 architecture match, replaces the application files, keeps a rollback copy, and leaves
 `~/.pspore` alone. If the runtime does not match, it stops and asks you to use the full ZIP.

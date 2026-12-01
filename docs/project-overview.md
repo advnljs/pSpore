@@ -6,13 +6,14 @@
 |---|---|
 | [README.zh-CN.md](../README.zh-CN.md) / [README.md](../README.md) | 安装、配置与日常使用 |
 | 本文 | 架构一览、目录结构、开发命令、测试与发布 |
+| [windows-10.md](windows-10.md) | Linux 与 Windows 10 x64 预览版的平台接口、便携包和验收流程 |
 | [detailed-design.md](detailed-design.md) | 完整详细设计与 v1 验收契约 |
 | [ADR 0001](adr/0001-runtime-and-pi-baseline.md) | Node 24、Pi `v0.84.1`、Electron 43 的版本决策 |
 | [initial_design.txt](../initial_design.txt) | 最初的 11 条设计想法（不是最终契约） |
 
 ## 项目状态
 
-功能 v1 已完成：Phase 0—4 的 Node/Pi 契约、Kernel、私有存储、权限与审批、Shell、长期记忆（精确搜索 + BM25）、cron/BOOT、可持久的执行记录、双工子 Agent 树、按需 MCP、受信资源生命周期、UDS Daemon、CLI、可重连 TUI，以及安全加固的 Electron 43 桌面客户端均已落地。
+功能 v1 已完成：Phase 0—4 的 Node/Pi 契约、Kernel、私有存储、权限与审批、Shell、长期记忆（精确搜索 + BM25）、cron/BOOT、可持久的执行记录、双工子 Agent 树、按需 MCP、受信资源生命周期、本机 Daemon、CLI、可重连 TUI，以及安全加固的 Electron 43 桌面客户端均已落地。
 
 - 运行时基线：Node.js 24，Pi 精确锁定 `v0.84.1`，桌面端 Electron `43.3.0`。
 - TUI 与桌面端同时连接同一个权威 Daemon；桌面 renderer 不拥有 Node 或文件系统权限。
@@ -22,9 +23,9 @@
 
 ```mermaid
 flowchart LR
-    TUI[TUI] -->|UDS| G[Gateway]
-    CLI[CLI] -->|UDS| G
-    DESK[桌面 renderer] -->|受限 IPC| MAIN[Electron 主进程] -->|UDS| G
+    TUI[TUI] -->|本机协议| G[Gateway]
+    CLI[CLI] -->|本机协议| G
+    DESK[桌面 renderer] -->|受限 IPC| MAIN[Electron 主进程] -->|本机协议| G
     G --> APP[Application 命令]
     APP --> K[Kernel 状态循环]
     K --> PI[PiRuntimeAdapter] --> PISDK[Pi SDK]
@@ -36,14 +37,14 @@ flowchart LR
     K --> STORE[原子 JSON / JSONL 存储]
 ```
 
-- **Daemon 是唯一的状态写入者**。它持有 Pi 会话、调度器、MCP 连接和事件序号；生产环境作为 systemd 用户服务运行，关闭任何客户端都不会停止它。
-- **客户端都是可重连的外壳**。TUI 和 CLI 直接连接 `~/.pspore/run/` 下权限为 `0600` 的 Unix domain socket；桌面端由 Electron 主进程独占这条连接，renderer 只能通过 preload 暴露的固定 API 收发消息。
+- **Daemon 是唯一的状态写入者**。它持有 Pi 会话、调度器、MCP 连接和事件序号；Linux 通过 systemd 用户服务运行，Windows 按需启动，也可显式注册为登录任务。关闭客户端后服务继续运行。
+- **客户端都是可重连的外壳**。TUI 和 CLI 使用同一套本机协议，Linux 通过权限为 `0600` 的 Unix domain socket 连接，Windows 通过限于回环地址、双向认证的连接访问。桌面端由 Electron 主进程管理连接，renderer 只能通过 preload 暴露的固定 API 收发消息。
 - **Pi 只有一个入口**：`src/pi/pi-runtime-adapter.ts`。其他模块只使用 pSpore 自己的领域类型，Pi 升级的影响由 contract 测试约束。
 - **依赖方向固定**：UI / adapter → application → kernel。`kernel/` 不导入子进程、Electron、DOM、TUI、MCP SDK 或具体模型 provider。
 
 ## 安全边界
 
-- Linux-first、local-first、单用户；不提供多租户或公网服务。
+- Linux 和 Windows 均使用本机单用户服务。Windows 10 x64 目前为预览版。
 - 主进程与工具使用启动 pSpore 的登录用户权限，**不是沙箱**。`allow_all` 等于授权模型以当前用户身份执行任意操作；若用户有免密或已缓存的 `sudo`，影响可能扩大到 root。
 - Pi 扩展、Host 插件和本地 MCP 服务都可能执行任意代码，只有在显式信任后才加载。用户放进 `workspace/skills/` 的 Skill 视为已信任；模型用 `edit` 改写该目录需要审批（`ask_risky` 下），但 Shell 命令仍可绕过这项识别。
 - 桌面 renderer 使用严格 CSP、`contextIsolation` 与 `sandbox`，关闭 Node integration、外部导航、新窗口、下载和网络请求。拖入文件只记录路径；点击回复里的本地路径时，由主进程检查路径存在且不是可执行文件后，再交给系统打开。
@@ -77,7 +78,7 @@ flowchart LR
 
 ## 开发环境
 
-需要 Node.js 24、npm，以及 Linux（Daemon、Shell 和桌面验收都依赖 Linux）。依赖版本由 `package-lock.json` 锁定。中国大陆网络可以临时使用镜像，但不要写入全局 npm 配置：
+公共开发环境需要 Node.js 24 和 npm。Linux 的原生桌面验收需要 Linux 环境，Windows 原生验收需要已登录的 Windows 桌面。依赖版本由 `package-lock.json` 锁定。中国大陆网络可以临时使用镜像，但不要写入全局 npm 配置：
 
 ```bash
 npm install

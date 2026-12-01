@@ -2,7 +2,7 @@
 
 [English](README.md) · 简体中文
 
-**pSpore 是本地 AI 工作助手，支持 Linux，并提供 Windows 10 x64 试用版。** 你可以从桌面 GUI、终端 TUI 或一行 CLI 命令连接同一个后台服务。会话、长期记忆、定时任务和子 Agent 的数据都保存在你电脑的 `~/.pspore` 目录。
+**pSpore 是一款面向 Linux 和 Windows 的多平台本地 AI 工作助手。** 桌面版支持 Linux x86_64 和 ARM64，Windows 10 x64 目前为预览版。 你可以从桌面 GUI、终端 TUI 或一行 CLI 命令连接同一个后台服务。会话、长期记忆、定时任务和子 Agent 的数据都保存在你电脑的 `~/.pspore` 目录。
 
 项目基于 [Pi](https://github.com/earendil-works/pi)（锁定 `v0.84.1`），采用 [MIT 许可证](LICENSE)开源。
 
@@ -39,12 +39,15 @@
 
 ## 桌面版
 
-在 [GitHub Releases](https://github.com/advnljs/pSpore/releases/latest) 下载与机器架构匹配的**完整**桌面 ZIP：
+桌面 ZIP 内含 Electron 和终端客户端。npm 包提供 CLI 和 TUI。
 
-| 机器架构 | 文件名中的架构标识 |
-|---|---|
-| x86_64 / AMD64 | `linux-x64` |
-| ARM64 / AArch64（如飞腾平台） | `linux-arm64` |
+| 系统与架构 | 桌面版下载 | 解压后启动 |
+|---|---|---|
+| Linux x86_64 / AMD64 | [Linux 发行版](https://github.com/advnljs/pSpore/releases/latest)中的 `linux-x64` 完整包 | 运行一次 `创建桌面快捷方式.sh` |
+| Linux ARM64 / AArch64（如飞腾平台） | [Linux 发行版](https://github.com/advnljs/pSpore/releases/latest)中的 `linux-arm64` 完整包 | 运行一次 `创建桌面快捷方式.sh` |
+| Windows 10 x64（预览） | [Windows 便携包与校验文件](https://github.com/advnljs/pSpore/releases/tag/windows-v0.1.48) | 双击 `pSpore.exe` |
+
+**Linux 桌面安装步骤**
 
 1. 解压完整 ZIP，其中已带 Electron/Chromium 运行时。
 2. 运行一次 `创建桌面快捷方式.sh`，安装桌面图标和应用菜单入口。
@@ -52,7 +55,7 @@
 
 再次启动会把已打开的窗口带到前台。工作区加载期间会先显示一个启动小窗，可以点 × 或按 Esc 取消。
 
-**升级**：之后的版本还会提供体积更小的 overlay 升级包，运行其中的 `./覆盖升级.sh /原安装目录` 即可。升级程序会先检查运行时和架构是否匹配，再替换应用文件并保留回滚备份；`~/.pspore` 中的数据不受影响。运行时不匹配时会停止并提示改用完整包。每个版本的下载资产都附有 SHA-256 校验文件，已发布的版本不会被覆盖。
+**Linux 覆盖升级**。之后的版本还会提供体积更小的 overlay 升级包，运行其中的 `./覆盖升级.sh /原安装目录` 即可。升级程序会先检查运行时和架构是否匹配，再替换应用文件并保留回滚备份；`~/.pspore` 中的数据不受影响。运行时不匹配时会停止并提示改用完整包。每个版本的下载资产都附有 SHA-256 校验文件，已发布的版本不会被覆盖。
 
 ![pSpore 桌面客户端（深色主题）](docs/images/desktop-dark.zh-CN.png)
 
@@ -73,7 +76,7 @@
 
 ## Windows 10 x64 试用版
 
-解压便携 ZIP，双击 `pSpore.exe`。包内带有 Electron 和控制台 Node 运行时，在解压目录执行 `.\pspore.cmd tui` 可打开终端客户端，执行 `.\pspore.cmd service stop` 可停止共用的后台进程。使用普通账户，将 pSpore 数据目录放在本机 NTFS 私有目录。随包的 Windows 原生程序通过 Win32 API 核验 NTFS 权限。显式 shell 命令支持 PowerShell 和 cmd 的管道模式。交互式 PTY 和可选 Aegis 原生索引器目前仅支持 Linux。
+下载 [Windows 10 x64 便携包](https://github.com/advnljs/pSpore/releases/tag/windows-v0.1.48)，解压后双击 `pSpore.exe`。包内带有 Electron 和控制台 Node 运行时，在解压目录执行 `.\pspore.cmd tui` 可打开终端客户端，执行 `.\pspore.cmd service stop` 可停止共用的后台进程。使用普通账户，将 pSpore 数据目录放在本机 NTFS 私有目录。随包的 Windows 原生程序通过 Win32 API 核验 NTFS 权限。显式 shell 命令支持 PowerShell 和 cmd 的管道模式。交互式 PTY 和可选 Aegis 原生索引器目前仅支持 Linux。
 
 Windows 后台进程按需启动，关闭窗口后继续运行，手动停止或注销用户后结束。如果希望登录 Windows 时自动启动，在解压目录运行 `.\pspore.cmd service enable`。运行 `.\pspore.cmd service uninstall` 可移除注册。从源码运行 `npm ci` 和 `npm run package:windows` 可生成便携包。在已登录的 Windows 桌面运行包内的 `windows-smoke.cmd`，终端会打印截图与报告目录。[详细设计与验收](docs/windows-10.md)
 
@@ -94,7 +97,7 @@ p-spore tui                    # 打开终端客户端
 
 只想先看看用法，可以不安装直接运行 `npx p-spore --help`。
 
-首次运行 `p-spore tui` 会创建 `~/.pspore`，并安装、启用、启动用户级 `pSpore` 服务，同时尽量开启 linger，让服务开机即可启动、无需先登录桌面。退出 TUI 不会停止服务。
+在 Linux 上首次运行 `p-spore tui` 会创建 `~/.pspore`，并安装、启用、启动用户级 `pSpore` 服务，同时尽量开启 linger，让服务开机即可启动、无需先登录桌面。退出 TUI 不会停止服务。
 
 服务运行后（启动过 TUI，或执行过 `p-spore service install`），也可以不打开任何客户端，直接提交任务：
 
