@@ -82,7 +82,7 @@ Node.js 24 filesystem/process/net API 与 Linux `/proc/<pid>/stat`。
 - legacy owned daemon 不能被 systemd 收养，首次迁移只允许通过 `daemon.shutdown` 协议优雅停止，再启动 service。
 - service ready 前恢复 catalog 中全部根 session；损坏/越界记录 fail closed，单个 runtime resume 失败会让服务进入 degraded，但不会删除历史文件。
 - Pi `SessionManager.create/newSession` 返回路径后由 adapter 立即以 `wx/0600` 写入当前 header/entries，再让 manager 从该文件重载并进入 flushed 状态；catalog 中安全父目录下缺失的旧 JSONL 在 resume 时同样重建，避免空占位破坏 Pi 首次持久化语义。
-- 恢复已由 Pi 载入的会话时，adapter 在 runtime 可能写入之前读取 session root 内文件的最后一个字节。完整但未换行的记录和断写尾部都只在原字节后补一个 LF，使 Pi 的下一条追加独立成行。结束于 LF 的文件只以读模式打开。空文件或缺失叶文件沿用 Pi 的初始化流程，非法头仍由 Pi 拒绝。
+- 恢复已由 Pi 载入的会话时，adapter 在 runtime 可能写入之前读取 session root 内文件的最后一个字节。完整但未换行的记录和断写尾部都只在原字节后补一个 LF，使 Pi 的下一条追加独立成行。结束于 LF 的文件只以读模式打开。空文件或缺失叶文件沿用 Pi 的初始化流程，非法头仍由 Pi 拒绝。 同一文件两次打开的身份、大小和末字节读取偏移保留 64 位整数精度，兼容 NTFS 文件标识。
 - stop 即使某一步失败也继续尝试关闭 approval/session/gateway 并释放 endpoint/lock，最后回报首个错误。
 - monthly run JSONL 只把完整 newline 视为 commit；破损尾行备份后截断，中间损坏拒绝启动。
 - job JSON 使用 source hash compare-and-swap + atomic replace；notification 使用 `state/events/notifications.jsonl` durable append。
