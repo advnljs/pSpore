@@ -4,6 +4,8 @@
 
 桌面在显示工作区前注册经过来源校验的 IPC。渲染进程可以在准备私有 home、启动服务或等待认证连接时编辑草稿。发送仍须当前连接实例与内核快照一致。早按回车保留内容，不排队自动发送。服务启动失败时横幅显示原因，可在原窗口重试；设置、模型校验与文稿导出按需加载。Linux 与 Windows 复用此时序，各平台沿用原服务和权限实现。
 
+Windows 的 `scripts/windows/shortcut-shell-link.cs` 封装系统 Unicode 接口 IShellLinkW 和 IPersistFile，随 ZIP 复制到 resources。Node 负责文件冲突检查和暂存，创建快捷方式时才调用该适配层。
+
 Windows 便携包由随包的 Node 运行 `resources/desktop-shortcut.mjs`，通过 Windows PowerShell 和 Shell API 取得当前用户桌面目录并写入目标 `pSpore.exe`、安装目录和图标。再次运行可更新 pSpore 自己创建的链接，同名外来项目保留。桌面会话栏按会话 ID 持有行和按钮，增删或后台更新时保留其他行的鼠标、键盘焦点与点击目标。
 
 

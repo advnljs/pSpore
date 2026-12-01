@@ -19,6 +19,9 @@ jobs:
           node-version: 24
           cache: npm
 
+      - name: Check Windows shortcut launchers before building
+        run: node scripts/windows/smoke.mjs --shortcut-only --output release-dist/windows-smoke
+
       - name: Check native Windows paths, storage, IPC, and tools
         run: |
           npm ci --ignore-scripts
