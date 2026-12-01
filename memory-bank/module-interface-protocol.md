@@ -2,6 +2,11 @@
 
 GUI 和 TUI 共用 `src/ui/shared/protocol-state.ts` 的选择规则。当前对话删除后优先回到仍存在的 main 或可见根对话；最后一个根对话删除时显示可直接输入的空 main。后台 run 和遗留子会话可以继续处理各自事件。
 
+## 2026-12-01 CLI 流式追问
+
+- `prompt` 使用握手的 `latestSeq` 排除仍在传输的历史事件，以本条命令 ID 和会话 ID 筛选回复。先订阅再发送，处理先于命令确认到达的事件。无增量时从对应的已完成 assistant item 取正文。
+- 命令行通过 `prompt-correlation.v1` 协商此能力。Daemon 仅在对方显式请求时回传能力字段。新 CLI 遇到旧 Daemon 会在提交前提示重启。桌面和 TUI 继续收到原有握手结构。
+- 对应的 assistant 回复、错误和完成事件复用 v1 的 `correlationId`。Pi 一次处理多条消息时，用可选 `relatedPromptIds` 覆盖同一回复关联的其余命令。断开连接、删除会话或取消排队均会结束等待并返回非零。
 
 ## 2026-11-24 手动压缩期间的命令并发
 

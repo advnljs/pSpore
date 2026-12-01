@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFile, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { access, open, readFile, stat, type FileHandle } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -8,11 +9,12 @@ import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import type { SessionView } from "../domain/runtime.js";
+import type { Accepted, SessionView, TranscriptItem } from "../domain/runtime.js";
 import { parseConfig, type PsporeConfig } from "../config/config.js";
 import type { ReportAgentStartup } from "../daemon/daemon.js";
 import type { KernelState } from "../kernel/state.js";
 import { ProtocolClient } from "../protocol/client.js";
+import { PROMPT_CORRELATION_CAPABILITY } from "../protocol/schema.js";
 import { resolvePsporeHome } from "../config/config.js";
 import { portableWindowsDesktop, serviceLaunchSpec } from "../service/service-launch.js";
 import { createUserService, runUserDaemon, type UserService } from "../service/user-service.js";
@@ -908,35 +910,90 @@ async function runPromptCommand(home: string, args: readonly string[]): Promise<
 }
 
 async function runPrompt(home: string, text: string, sessionId: string): Promise<number> {
-  const client = await connectFromEndpoint(home, "prompt");
-  let resolveSettled!: () => void;
-  let printedDelta = false;
-  const settled = new Promise<void>((resolve) => {
-    resolveSettled = resolve;
+  const client = await connectFromEndpoint(home, "prompt", [PROMPT_CORRELATION_CAPABILITY]);
+  const hello = client.hello;
+  if (!hello) throw new CliError("Connection closed while starting the prompt");
+  if (!hello.capabilities?.includes(PROMPT_CORRELATION_CAPABILITY)) {
+    await client.close();
+    throw new CliError("Restart the running pSpore daemon to enable CLI prompts with this version");
+  }
+  const commandId = randomUUID();
+  let accepted = false;
+  let started = false;
+  let finished = false;
+  let streamedItem: string | undefined;
+  let replyError: CliError | undefined;
+  let complete!: (error?: Error) => void;
+  const settled = new Promise<void>((resolve, reject) => {
+    complete = (error) => {
+      if (finished) return;
+      finished = true;
+      if (error) reject(error);
+      else resolve();
+    };
   });
   const unsubscribe = client.subscribe((event) => {
+    // The hello can resolve while replay frames are still in flight.
+    if (finished || event.streamId !== hello.streamId || event.seq <= hello.latestSeq) return;
     const payload = event.payload as Record<string, unknown>;
     if (payload["sessionId"] !== sessionId) return;
-    if (event.type === "transcript.delta" && payload["kind"] !== "thinking" && typeof payload["delta"] === "string") {
-      printedDelta = true;
-      process.stdout.write(payload["delta"] as string);
+    if ((accepted || started) && (event.type === "session.closed" || event.type === "session.replaced")) {
+      complete(new CliError("Session changed before the prompt completed"));
+      return;
     }
-    if (event.type === "run.settled") resolveSettled();
+    const related = payload["relatedPromptIds"];
+    const ours = event.correlationId === commandId || (Array.isArray(related) && related.includes(commandId));
+    if (event.type === "transcript.item.started") {
+      const item = payload["item"] as TranscriptItem;
+      if (item.role === "user") {
+        if (ours) started = true;
+        else if (started) complete(replyError);
+      }
+    }
+    if (!ours) return;
+    if (event.type === "runtime.error") {
+      complete(new CliError(String(payload["message"] ?? "Prompt failed")));
+    } else if (event.type === "run.settled") {
+      complete(started ? replyError : new CliError("Prompt did not start before the run ended"));
+    } else if (event.type === "queue.updated" && payload["cancelled"] === true) {
+      complete(new CliError("Queued prompt was cancelled"));
+    } else if (event.type === "transcript.delta" && started && payload["kind"] === "text" && typeof payload["delta"] === "string") {
+      streamedItem = payload["itemId"] as string;
+      process.stdout.write(payload["delta"]);
+    } else if (event.type === "transcript.item.finished" && started) {
+      const item = payload["item"] as TranscriptItem;
+      if (item.role !== "assistant") return;
+      // Pi may retry a failed assistant item. Evaluate the last attempt when
+      // this prompt ends, and use the finalized text for non-streamed replies.
+      if (item.status === "complete") {
+        replyError = undefined;
+        if (streamedItem !== item.id && item.text) process.stdout.write(item.text);
+      } else {
+        replyError = new CliError(String(payload["message"] ?? `Prompt ${item.status}`));
+      }
+    }
   });
-  const abort = () => void client.command("session.abort", { reason: "CLI interrupted" }, { sessionId }).catch(() => undefined);
+  const disconnect = client.subscribeConnection((connected, error) => {
+    if (!connected) complete(error ?? new CliError("Connection closed while waiting for the prompt"));
+  });
+  const abort = () => {
+    void client.command("session.abort", { reason: "CLI interrupted" }, { sessionId }).catch((error: unknown) => complete(toError(error)));
+  };
   process.once("SIGINT", abort);
   try {
-    await client.command("session.prompt", { text, mode: "auto" }, { sessionId });
-    await settled;
-    const snapshot = await client.command<SessionView | null>("session.snapshot", {}, { sessionId });
-    if (!snapshot) throw new CliError("Session disappeared before completion");
-    const finalText = snapshot.messages.at(-1)?.text;
-    if (printedDelta) process.stdout.write("\n");
-    else process.stdout.write(`${finalText ?? ""}\n`);
+    const submit = client.command<Accepted>("session.prompt", { text, mode: "auto" }, { id: commandId, sessionId });
+    await Promise.all([settled, submit.then((response) => {
+      if (response.commandId !== commandId) {
+        throw new CliError("The daemon accepted the prompt but did not return its tracking ID. Check the session for the reply");
+      }
+      accepted = true;
+    })]);
+    process.stdout.write("\n");
     return 0;
   } finally {
     process.off("SIGINT", abort);
     unsubscribe();
+    disconnect();
     await client.close();
   }
 }
@@ -1181,9 +1238,13 @@ async function cancelRun(home: string, runId: string): Promise<number> {
   }
 }
 
-async function connectFromEndpoint(home: string, purpose: string): Promise<ProtocolClient> {
+async function connectFromEndpoint(home: string, purpose: string, capabilities?: string[]): Promise<ProtocolClient> {
   const endpoint = await endpointFor(home);
-  const client = new ProtocolClient({ socketPath: endpoint.socket, clientId: `${purpose}-${process.pid}` });
+  const client = new ProtocolClient({
+    socketPath: endpoint.socket,
+    clientId: `${purpose}-${process.pid}`,
+    ...(capabilities === undefined ? {} : { capabilities }),
+  });
   try {
     await client.connect();
     return client;

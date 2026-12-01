@@ -1,4 +1,5 @@
 export const PROTOCOL_VERSION = 1;
+export const PROMPT_CORRELATION_CAPABILITY = "prompt-correlation.v1";
 export const DEFAULT_MAX_FRAME_BYTES = 1_048_576;
 export const DEFAULT_MAX_NESTING_DEPTH = 32;
 export const DEFAULT_MAX_STRING_LENGTH = 262_144;

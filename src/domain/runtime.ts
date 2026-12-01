@@ -200,6 +200,7 @@ export type RuntimeEventType =
 
 export interface RuntimeEvent {
   id: string;
+  correlationId?: string;
   sessionId: SessionId;
   upstreamSessionId: string;
   type: RuntimeEventType;
@@ -231,9 +232,9 @@ export interface ToolGate {
 export interface AgentRuntimePort {
   create(spec: AgentSessionSpec): Promise<AgentHandle>;
   resume(spec: ResumeSessionSpec): Promise<AgentHandle>;
-  prompt(sessionId: SessionId, input: string): Promise<Accepted>;
-  steer(sessionId: SessionId, input: string): Promise<Accepted>;
-  followUp(sessionId: SessionId, input: string): Promise<Accepted>;
+  prompt(sessionId: SessionId, input: string, commandId?: string): Promise<Accepted>;
+  steer(sessionId: SessionId, input: string, commandId?: string): Promise<Accepted>;
+  followUp(sessionId: SessionId, input: string, commandId?: string): Promise<Accepted>;
   promoteFollowUp(sessionId: SessionId, index: number): Promise<Accepted>;
   cancelQueued(sessionId: SessionId, mode: "steering" | "followUp", index: number, revision: number): Promise<Accepted>;
   abort(sessionId: SessionId, reason: string): Promise<void>;

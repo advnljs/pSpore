@@ -31,9 +31,9 @@ export declare class PiRuntimeAdapter implements AgentRuntimePort {
     articlePreview(toolCallId: string): ArticleDraftView | undefined;
     create(spec: AgentSessionSpec): Promise<AgentHandle>;
     resume(spec: ResumeSessionSpec): Promise<AgentHandle>;
-    prompt(sessionId: SessionId, input: string): Promise<Accepted>;
-    steer(sessionId: SessionId, input: string): Promise<Accepted>;
-    followUp(sessionId: SessionId, input: string): Promise<Accepted>;
+    prompt(sessionId: SessionId, input: string, commandId?: string): Promise<Accepted>;
+    steer(sessionId: SessionId, input: string, commandId?: string): Promise<Accepted>;
+    followUp(sessionId: SessionId, input: string, commandId?: string): Promise<Accepted>;
     promoteFollowUp(sessionId: SessionId, index: number): Promise<Accepted>;
     abort(sessionId: SessionId, _reason: string): Promise<void>;
     cancelQueued(sessionId: SessionId, mode: "steering" | "followUp", index: number, revision: number): Promise<Accepted>;

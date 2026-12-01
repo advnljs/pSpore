@@ -14,6 +14,7 @@ import {
   decodeClientFrame,
   DEFAULT_MAX_FRAME_BYTES,
   encodeFrame,
+  PROMPT_CORRELATION_CAPABILITY,
   PROTOCOL_VERSION,
   ProtocolError,
   toEventEnvelope,
@@ -257,6 +258,8 @@ export class LocalGateway {
       streamId: this.#streamId,
       latestSeq: this.#seq,
       replayFromSeq: oldest,
+      ...(hello.capabilities.includes(PROMPT_CORRELATION_CAPABILITY)
+        ? { capabilities: [PROMPT_CORRELATION_CAPABILITY] } : {}),
       // An unbounded snapshot is the one frame a client can never skip: it
       // rides on every reconnect, so a client that rejects it once rejects it
       // forever. Bounding it here keeps a huge session recoverable.

@@ -1,6 +1,7 @@
 import type { KernelState, PublicKernelEvent } from "../kernel/state.js";
 
 export const PROTOCOL_VERSION = 1 as const;
+export const PROMPT_CORRELATION_CAPABILITY = "prompt-correlation.v1";
 export const DEFAULT_MAX_FRAME_BYTES = 1_048_576;
 export const DEFAULT_MAX_NESTING_DEPTH = 32;
 export const DEFAULT_MAX_STRING_LENGTH = 262_144;
@@ -25,6 +26,8 @@ export interface ServerHelloFrame {
   latestSeq: number;
   replayFromSeq: number;
   snapshot: KernelState;
+  /** Only returned to a client that requested an explicitly acknowledged capability. */
+  capabilities?: string[];
 }
 
 export interface CommandEnvelope<T = unknown> {

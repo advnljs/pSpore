@@ -163,6 +163,7 @@
 | `test/unit/article-writer.test.ts` | 写稿上下文过滤、选择/参考资料/图片保留，完成回执识别与短文/引用不误判 |
 | `test/fixtures/article-api.ts` / `test/integration/article-stream.test.ts` | 无真实凭据的本地 OpenAI 流服务；按测试阶段暂停 SSE，断言正文到达前的打开回执、工具参数预览，以及 write 普通文本流的增量、无 tools、上下文、usage 与失败不存版本 |
 | `src/cli/main.ts` | init/service/daemon/status/doctor/tui/desktop/sessions/session/prompt/version 入口 |
+| `test/integration/cli-prompt.test.ts` | CLI 与新版/旧版握手、迟到的重放、命令确认前返回、真实 Pi 的相同文本并发排队，以及确认后断线 |
 | `dist/` | 构建产物，2026-08-17 起按用户要求纳入 Git；改动源码后必须 `npm run build` 并与源码一起提交，否则仓库产物会与源码不一致 |
 | `.gitignore` | 环境文件、私钥、`release-dist/` 与本地 pSpore 数据排除；`dist/` 已不再忽略 |
 | `memory-bank/specs.md` | 用户约束与验收标准 |

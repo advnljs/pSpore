@@ -169,10 +169,10 @@ export class AgentApplication {
                         ? this.#runtime.snapshot(sessionId).status === "running" ? "follow_up" : "prompt"
                         : mode;
                     const accepted = automaticMode === "steer"
-                        ? await this.#runtime.steer(sessionId, text)
+                        ? await this.#runtime.steer(sessionId, text, command.id)
                         : automaticMode === "follow_up"
-                            ? await this.#runtime.followUp(sessionId, text)
-                            : await this.#runtime.prompt(sessionId, text);
+                            ? await this.#runtime.followUp(sessionId, text, command.id)
+                            : await this.#runtime.prompt(sessionId, text, command.id);
                     setImmediate(() => void this.#agents?.sessionAvailable(sessionId));
                     return accepted;
                 });
@@ -740,6 +740,7 @@ export class AgentApplication {
         void this.#dispatch({
             id: event.id,
             ts: event.ts,
+            ...(event.correlationId === undefined ? {} : { correlationId: event.correlationId }),
             type: "runtime.received",
             event,
             ...(snapshot === undefined ? {} : { snapshot, publishTranscript: TRANSCRIPT_BEARING_EVENTS.has(event.type) }),

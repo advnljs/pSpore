@@ -3,7 +3,7 @@ import { listenLocalTransport } from "../platform/local-transport.js";
 import { CommandError } from "../protocol/errors.js";
 import { boundPublishedValue, measurePublishedValue } from "../protocol/limits.js";
 import { DEFAULT_MAX_SERVER_MESSAGE_BYTES, encodeServerFrame, SERVER_FRAME_CHUNKS_CAPABILITY, } from "../protocol/server-frame-codec.js";
-import { decodeClientFrame, DEFAULT_MAX_FRAME_BYTES, encodeFrame, PROTOCOL_VERSION, ProtocolError, toEventEnvelope, } from "../protocol/schema.js";
+import { decodeClientFrame, DEFAULT_MAX_FRAME_BYTES, encodeFrame, PROMPT_CORRELATION_CAPABILITY, PROTOCOL_VERSION, ProtocolError, toEventEnvelope, } from "../protocol/schema.js";
 /**
  * Long agent runs push far more through a connection than an idle session does,
  * and a client that is busy rendering can legitimately fall a few megabytes
@@ -192,6 +192,8 @@ export class LocalGateway {
             streamId: this.#streamId,
             latestSeq: this.#seq,
             replayFromSeq: oldest,
+            ...(hello.capabilities.includes(PROMPT_CORRELATION_CAPABILITY)
+                ? { capabilities: [PROMPT_CORRELATION_CAPABILITY] } : {}),
             // An unbounded snapshot is the one frame a client can never skip: it
             // rides on every reconnect, so a client that rejects it once rejects it
             // forever. Bounding it here keeps a huge session recoverable.

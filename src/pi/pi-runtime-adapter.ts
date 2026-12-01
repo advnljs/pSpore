@@ -56,6 +56,10 @@ import { boundToolResult, estimateTextTokens } from "./context-budget.js";
 
 type Clock = () => Date;
 type IdFactory = () => string;
+type QueueMode = "steering" | "followUp";
+type QueuedPrompt = { text: string; commandId: string | undefined };
+type PromptQueue = Record<QueueMode, QueuedPrompt[]>;
+type LivePromptQueue = Record<QueueMode, (QueuedPrompt & { message: object })[]>;
 
 export interface PiRuntimeAdapterOptions {
   agentDir: string;
@@ -91,7 +95,12 @@ interface SessionRecord {
   compactionPending: boolean;
   runStarted: boolean;
   abortRequested: boolean;
-  heldQueue: { steering: string[]; followUp: string[] };
+  heldQueue: PromptQueue;
+  livePrompts: LivePromptQueue;
+  queuedPromptIds: WeakMap<object, string>;
+  startingPromptId: string | undefined;
+  activePromptIds: string[];
+  respondedToPrompts: boolean;
   queueRevision: number;
   compaction: RuntimeCompaction | undefined;
   /**
@@ -182,7 +191,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     return this.#openRuntime(normalized, sessionManager);
   }
 
-  async prompt(sessionId: SessionId, input: string): Promise<Accepted> {
+  async prompt(sessionId: SessionId, input: string, commandId = this.#idFactory()): Promise<Accepted> {
     const record = this.#record(sessionId);
     if (record.runtime.session.isStreaming || record.activeTask) {
       throw new Error(`Session ${sessionId} is busy; use steer or followUp`);
@@ -192,8 +201,8 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     }
     record.abortRequested = false;
     record.lastError = undefined;
+    record.startingPromptId = commandId;
 
-    const commandId = this.#idFactory();
     let resolveAccepted!: (accepted: Accepted) => void;
     let rejectAccepted!: (error: Error) => void;
     const accepted = new Promise<Accepted>((resolve, reject) => {
@@ -240,12 +249,12 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             // already-completed original request again.
             const session = record.runtime.session;
             if (!session.pendingMessageCount) break;
-            const queue = session.clearQueue();
+            const queue = this.#clearQueue(record);
             const nextInput = queue.steering.shift() ?? queue.followUp.shift();
             if (nextInput === undefined) break;
-            for (const message of queue.steering) await session.steer(message);
-            for (const message of queue.followUp) await session.followUp(message);
-            await session.prompt(nextInput, { source: "rpc", expandPromptTemplates: false });
+            await this.#restoreQueue(record, queue);
+            record.startingPromptId = nextInput.commandId;
+            await session.prompt(nextInput.text, { source: "rpc", expandPromptTemplates: false });
           }
         }
         if (record.compactionPending) {
@@ -263,7 +272,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         record.compactionPending = false;
         const normalizedError = toError(error);
         record.lastError = normalizedError.message;
-        this.#emit(record, "runtime.error", { message: normalizedError.message }, false);
+        this.#emitPromptEnd(record, "runtime.error", { message: normalizedError.message });
         rejectAccepted(normalizedError);
         throw normalizedError;
       })
@@ -271,7 +280,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         if (record.activeTask === task) {
           record.activeTask = undefined;
           record.runStarted = false;
-          if (!record.lastError) this.#emit(record, "run.settled", {}, false);
+          if (!record.lastError) this.#emitPromptEnd(record, "run.settled", {});
         }
       });
 
@@ -280,26 +289,26 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     return accepted;
   }
 
-  async steer(sessionId: SessionId, input: string): Promise<Accepted> {
+  async steer(sessionId: SessionId, input: string, commandId = this.#idFactory()): Promise<Accepted> {
     const record = this.#record(sessionId);
     if (record.compactionPending) {
-      record.heldQueue.steering.push(input);
+      record.heldQueue.steering.push({ text: input, commandId });
       this.#publishQueue(record);
-      return this.#accepted();
+    } else {
+      await this.#enqueue(record, "steering", { text: input, commandId });
     }
-    await record.runtime.session.steer(input);
-    return this.#accepted();
+    return this.#accepted(commandId);
   }
 
-  async followUp(sessionId: SessionId, input: string): Promise<Accepted> {
+  async followUp(sessionId: SessionId, input: string, commandId = this.#idFactory()): Promise<Accepted> {
     const record = this.#record(sessionId);
     if (record.compactionPending) {
-      record.heldQueue.followUp.push(input);
+      record.heldQueue.followUp.push({ text: input, commandId });
       this.#publishQueue(record);
-      return this.#accepted();
+    } else {
+      await this.#enqueue(record, "followUp", { text: input, commandId });
     }
-    await record.runtime.session.followUp(input);
-    return this.#accepted();
+    return this.#accepted(commandId);
   }
 
   async promoteFollowUp(sessionId: SessionId, index: number): Promise<Accepted> {
@@ -307,7 +316,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     if (!Number.isSafeInteger(index) || index < 0 || index >= record.queue.followUp.length) {
       throw new Error(`Follow-up queue index is out of range: ${index}`);
     }
-    const selected = record.queue.followUp[index];
+    const selected = record.compactionPending ? record.heldQueue.followUp[index] : this.#trackedQueue(record).followUp[index];
     if (selected === undefined) throw new Error(`Follow-up queue entry is unavailable: ${index}`);
     if (record.compactionPending) {
       record.heldQueue.followUp.splice(index, 1);
@@ -315,12 +324,10 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       this.#publishQueue(record);
       return this.#accepted();
     }
-    const queued = record.runtime.session.clearQueue();
-    for (const message of queued.steering) await record.runtime.session.steer(message);
-    await record.runtime.session.steer(selected);
-    for (const [queuedIndex, message] of queued.followUp.entries()) {
-      if (queuedIndex !== index) await record.runtime.session.followUp(message);
-    }
+    const queued = this.#clearQueue(record);
+    queued.followUp.splice(index, 1);
+    queued.steering.push(selected);
+    await this.#restoreQueue(record, queued);
     return this.#accepted();
   }
 
@@ -342,20 +349,19 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     }
     const session = record.runtime.session;
     const liveCount = mode === "steering" ? session.getSteeringMessages().length : session.getFollowUpMessages().length;
+    let removed: QueuedPrompt | undefined;
     if (index >= liveCount) {
-      record.heldQueue[mode].splice(index - liveCount, 1);
+      [removed] = record.heldQueue[mode].splice(index - liveCount, 1);
       this.#publishQueue(record);
     } else {
-      const queue = session.clearQueue();
-      queue[mode].splice(index, 1);
+      const queue = this.#clearQueue(record);
+      [removed] = queue[mode].splice(index, 1);
       // Pi 0.84.1 enqueues synchronously before these promises resolve. Restore
       // all remaining entries before yielding, so the agent cannot drain a
       // half-restored queue between awaits. Contract tests pin this behavior.
-      await Promise.all([
-        ...queue.steering.map((text) => session.steer(text)),
-        ...queue.followUp.map((text) => session.followUp(text)),
-      ]);
+      await this.#restoreQueue(record, queue);
     }
+    if (removed?.commandId) this.#emit(record, "queue.updated", { ...record.queue, cancelled: true }, false, [removed.commandId]);
     return this.#accepted();
   }
 
@@ -558,6 +564,11 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       runStarted: false,
       abortRequested: false,
       heldQueue: { steering: [], followUp: [] },
+      livePrompts: { steering: [], followUp: [] },
+      queuedPromptIds: new WeakMap(),
+      startingPromptId: undefined,
+      activePromptIds: [],
+      respondedToPrompts: false,
       queueRevision: 0,
       compaction: undefined,
       compactionStopRequested: false,
@@ -710,6 +721,11 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     record.compaction = undefined;
     record.streaming = undefined;
     record.firstUserText = undefined;
+    record.livePrompts = { steering: [], followUp: [] };
+    record.queuedPromptIds = new WeakMap();
+    record.startingPromptId = undefined;
+    record.activePromptIds = [];
+    record.respondedToPrompts = false;
     const previousStop = session.agent.shouldStopAfterTurn;
     session.agent.shouldStopAfterTurn = async (turn, signal) => {
       if (await previousStop?.(turn, signal)) return true;
@@ -719,8 +735,8 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       record.compactionPending = true;
       // Pi drains queues at agent_end, so hold them outside the SDK until the
       // context has been compacted. New user messages join this same queue.
-      record.heldQueue = { steering: [...session.getSteeringMessages()], followUp: [...session.getFollowUpMessages()] };
-      session.clearQueue();
+      record.heldQueue = this.#trackedQueue(record);
+      this.#clearQueue(record);
       return true;
     };
     record.unsubscribe = session.subscribe((event) => this.#onPiEvent(record, event));
@@ -743,12 +759,13 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         this.#articlePreviews.clearSession(record.spec.sessionId);
         // The adapter's logical task also includes automatic compaction and
         // continuation. Publish settled only when that entire task finishes.
-        if (!record.activeTask) this.#emit(record, "run.settled", {}, false);
+        if (!record.activeTask) this.#emitPromptEnd(record, "run.settled", {});
         break;
       case "message_start": {
         if (asRecord(event.message)["customType"] === CONTEXT_RESUME_MESSAGE) break;
         const streaming = this.#beginItem(record, event.message);
-        this.#emit(record, "transcript.item.started", { item: this.#startedItem(streaming) }, false);
+        if (streaming.role === "user") this.#startPromptItem(record, event.message);
+        this.#emit(record, "transcript.item.started", { item: this.#startedItem(streaming) }, false, record.activePromptIds);
         break;
       }
       case "message_update": {
@@ -763,13 +780,18 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         const streaming = record.streaming ?? this.#beginItem(record, event.message);
         if (kind === "text") streaming.text += update.delta;
         else streaming.thinking += update.delta;
-        this.#emit(record, "transcript.delta", { itemId: streaming.id, kind, delta: update.delta }, true);
+        this.#emit(record, "transcript.delta", { itemId: streaming.id, kind, delta: update.delta }, true, record.activePromptIds);
         break;
       }
       case "message_end": {
         if (asRecord(event.message)["customType"] === CONTEXT_RESUME_MESSAGE) break;
         const item = this.#finishItem(record, event.message);
-        this.#emit(record, "transcript.item.finished", { item }, false);
+        if (item.role === "assistant") record.respondedToPrompts = true;
+        this.#emit(record, "transcript.item.finished", {
+          item,
+          ...(item.status === "error" && typeof asRecord(event.message)["errorMessage"] === "string"
+            ? { message: asRecord(event.message)["errorMessage"] } : {}),
+        }, false, record.activePromptIds);
         break;
       }
       case "tool_execution_start":
@@ -939,15 +961,16 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     );
   }
 
-  #emit(record: SessionRecord, type: RuntimeEventType, payload: Record<string, unknown>, transient: boolean): void {
+  #emit(record: SessionRecord, type: RuntimeEventType, payload: Record<string, unknown>, transient: boolean, promptIds: readonly string[] = []): void {
     const event: RuntimeEvent = {
       id: this.#idFactory(),
+      ...(promptIds[0] === undefined ? {} : { correlationId: promptIds[0] }),
       sessionId: record.spec.sessionId,
       upstreamSessionId: record.runtime.session.sessionId,
       type,
       ts: this.#clock().toISOString(),
       transient,
-      payload,
+      payload: promptIds.length > 1 ? { ...payload, relatedPromptIds: promptIds.slice(1) } : payload,
     };
     for (const listener of record.listeners) {
       try {
@@ -980,8 +1003,8 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     }
   }
 
-  #accepted(): Accepted {
-    return { accepted: true, commandId: this.#idFactory(), acceptedAt: this.#clock().toISOString() };
+  #accepted(commandId = this.#idFactory()): Accepted {
+    return { accepted: true, commandId, acceptedAt: this.#clock().toISOString() };
   }
 
   #startRun(record: SessionRecord): void {
@@ -1039,19 +1062,97 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   #publishQueue(record: SessionRecord): void {
     record.queueRevision += 1;
     record.queue = {
-      steering: [...record.runtime.session.getSteeringMessages(), ...record.heldQueue.steering],
-      followUp: [...record.runtime.session.getFollowUpMessages(), ...record.heldQueue.followUp],
+      steering: [...record.runtime.session.getSteeringMessages(), ...record.heldQueue.steering.map(({ text }) => text)],
+      followUp: [...record.runtime.session.getFollowUpMessages(), ...record.heldQueue.followUp.map(({ text }) => text)],
     };
     this.#emit(record, "queue.updated", record.queue, false);
+  }
+
+  #enqueue(record: SessionRecord, mode: QueueMode, input: QueuedPrompt): Promise<void> {
+    const { session } = record.runtime;
+    const method = mode === "steering" ? "steer" : "followUp";
+    const agent = session.agent;
+    const enqueue = agent[method];
+    // Pi expands the input before synchronously enqueueing its message object.
+    // Keep identity out of the message content and off the persisted transcript.
+    agent[method] = (message) => {
+      record.livePrompts[mode].push({ ...input, text: messageText(message), message });
+      if (input.commandId !== undefined) record.queuedPromptIds.set(message, input.commandId);
+      enqueue.call(agent, message);
+    };
+    try {
+      return session[method](input.text);
+    } finally {
+      agent[method] = enqueue;
+    }
+  }
+
+  #trackedQueue(record: SessionRecord): PromptQueue {
+    const { session } = record.runtime;
+    const restoreIds = (texts: readonly string[], live: LivePromptQueue[QueueMode]): QueuedPrompt[] => {
+      const remaining = [...live];
+      return texts.map((text) => {
+        const index = remaining.findIndex((entry) => entry.text === text);
+        const commandId = index < 0 ? undefined : remaining.splice(index, 1)[0]?.commandId;
+        return { text, commandId };
+      });
+    };
+    return {
+      steering: restoreIds(session.getSteeringMessages(), record.livePrompts.steering),
+      followUp: restoreIds(session.getFollowUpMessages(), record.livePrompts.followUp),
+    };
+  }
+
+  #clearQueue(record: SessionRecord): PromptQueue {
+    const queue = this.#trackedQueue(record);
+    record.livePrompts = { steering: [], followUp: [] };
+    record.runtime.session.clearQueue();
+    return queue;
+  }
+
+  async #restoreQueue(record: SessionRecord, queue: PromptQueue): Promise<void> {
+    await Promise.all([
+      ...queue.steering.map((message) => this.#enqueue(record, "steering", message)),
+      ...queue.followUp.map((message) => this.#enqueue(record, "followUp", message)),
+    ]);
   }
 
   async #restoreHeldQueue(record: SessionRecord): Promise<void> {
     while (record.heldQueue.steering.length || record.heldQueue.followUp.length) {
       const queue = record.heldQueue;
       record.heldQueue = { steering: [], followUp: [] };
-      for (const message of queue.steering) await record.runtime.session.steer(message);
-      for (const message of queue.followUp) await record.runtime.session.followUp(message);
+      await this.#restoreQueue(record, queue);
     }
+  }
+
+  #startPromptItem(record: SessionRecord, message: object): void {
+    for (const queue of [record.livePrompts.steering, record.livePrompts.followUp]) {
+      const index = queue.findIndex((entry) => entry.message === message);
+      if (index !== -1) queue.splice(index, 1);
+    }
+    const commandId = record.queuedPromptIds.get(message) ?? record.startingPromptId;
+    record.startingPromptId = undefined;
+    if (record.respondedToPrompts) {
+      record.activePromptIds = [];
+      record.respondedToPrompts = false;
+    }
+    if (commandId !== undefined) record.activePromptIds.push(commandId);
+  }
+
+  #emitPromptEnd(record: SessionRecord, type: "run.settled" | "runtime.error", payload: Record<string, unknown>): void {
+    // If a failure or abort prevents queued requests from starting, their
+    // callers still need a terminal event even though they had no user item.
+    const commandIds = new Set(record.activePromptIds);
+    for (const queue of [record.livePrompts, record.heldQueue]) {
+      for (const entry of [...queue.steering, ...queue.followUp]) {
+        if (entry.commandId !== undefined) commandIds.add(entry.commandId);
+      }
+    }
+    if (record.startingPromptId !== undefined) commandIds.add(record.startingPromptId);
+    this.#emit(record, type, payload, false, [...commandIds]);
+    record.activePromptIds = [];
+    record.startingPromptId = undefined;
+    record.respondedToPrompts = false;
   }
 
   #contextUsage(record: SessionRecord): NonNullable<SessionMetadata["context"]> {
