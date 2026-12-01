@@ -5,7 +5,7 @@ import { createAgentSessionFromServices, createAgentSessionRuntime, createAgentS
 import { articleDraftFromToolUpdate, articleDraftFromUpdate } from "../articles/draft.js";
 import { ArticlePreviewBus } from "../articles/preview.js";
 import { publishedArticleValue } from "../articles/publish.js";
-import { resolveSessionFile } from "../sessions/session-file.js";
+import { ensureSessionAppendBoundary, resolveSessionFile } from "../sessions/session-file.js";
 import { toolInputText } from "../ui/shared/activity.js";
 import { boundToolResult, estimateTextTokens } from "./context-budget.js";
 const CONTEXT_RESUME_MESSAGE = "pspore-context-resume";
@@ -520,6 +520,9 @@ export class PiRuntimeAdapter {
     }
     #runtimeFactory(spec) {
         return async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
+            const sessionFile = sessionManager.getSessionFile();
+            if (sessionFile)
+                await ensureSessionAppendBoundary(sessionFile, this.#sessionRoot);
             const policyExtension = this.#policyExtension(spec);
             const contextFiles = spec.contextFiles ? [...spec.contextFiles] : [];
             const skillPaths = [...await this.#createSkillPaths(spec.sessionId)].sort();

@@ -9,4 +9,10 @@ export interface ResolveSessionFileOptions {
  * the leaf afterwards.
  */
 export declare function resolveSessionFile(path: string, options?: ResolveSessionFileOptions): Promise<string>;
+/**
+ * Separate the next record from an unterminated tail in an already loaded Pi
+ * session. Pi can read a valid final record without LF and skips malformed
+ * records, but its next append does not insert a separator before the record.
+ */
+export declare function ensureSessionAppendBoundary(path: string, root: string): Promise<void>;
 //# sourceMappingURL=session-file.d.ts.map

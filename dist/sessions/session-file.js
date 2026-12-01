@@ -1,4 +1,5 @@
-import { realpath, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 /**
  * Canonicalize a Pi JSONL session path without requiring the leaf file to
@@ -31,11 +32,58 @@ export async function resolveSessionFile(path, options = {}) {
         throw new Error(`Session file is not a regular file: ${path}`);
     return canonical;
 }
-function assertInsideRoot(path, root, input) {
-    if (root === undefined)
+/**
+ * Separate the next record from an unterminated tail in an already loaded Pi
+ * session. Pi can read a valid final record without LF and skips malformed
+ * records, but its next append does not insert a separator before the record.
+ */
+export async function ensureSessionAppendBoundary(path, root) {
+    const canonical = await resolveSessionFile(path, { allowMissing: true });
+    if (!isInsideRoot(canonical, await realpath(root)))
         return;
+    const noFollow = constants.O_NOFOLLOW ?? 0;
+    const reader = await open(canonical, constants.O_RDONLY | noFollow).catch((error) => {
+        if (isNodeError(error) && error.code === "ENOENT")
+            return undefined;
+        throw error;
+    });
+    if (!reader)
+        return;
+    let inspected;
+    try {
+        inspected = await reader.stat();
+        if (inspected.size === 0)
+            return;
+        const lastByte = Buffer.alloc(1);
+        const { bytesRead } = await reader.read(lastByte, 0, 1, inspected.size - 1);
+        if (bytesRead !== 1)
+            throw new Error(`Session file changed while checking its tail: ${path}`);
+        if (lastByte[0] === 0x0a)
+            return;
+    }
+    finally {
+        await reader.close();
+    }
+    const writer = await open(canonical, constants.O_WRONLY | constants.O_APPEND | noFollow);
+    try {
+        const current = await writer.stat();
+        if (current.dev !== inspected.dev || current.ino !== inspected.ino || current.size !== inspected.size) {
+            throw new Error(`Session file changed before its tail could be repaired: ${path}`);
+        }
+        const { bytesWritten } = await writer.write("\n");
+        if (bytesWritten !== 1)
+            throw new Error(`Could not complete the session append boundary: ${path}`);
+    }
+    finally {
+        await writer.close();
+    }
+}
+function isInsideRoot(path, root) {
     const rel = relative(root, path);
-    if (!rel || rel.startsWith("..") || isAbsolute(rel))
+    return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+function assertInsideRoot(path, root, input) {
+    if (root !== undefined && !isInsideRoot(path, root))
         throw invalidSessionFile(input);
 }
 function invalidSessionFile(path) {

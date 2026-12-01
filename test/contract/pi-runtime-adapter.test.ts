@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
@@ -103,6 +103,92 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     await adapter.prompt("restored", "continue");
     await adapter.waitForIdle("restored");
     assert.equal(adapter.branch("restored").at(-1)?.text, "continued after repair");
+  });
+
+  for (const [name, contents, repair] of [
+    ["complete final record without LF", (bytes: Buffer) => bytes.subarray(0, -1), true],
+    ["partial JSON followed by a NUL tail", (bytes: Buffer) => Buffer.concat([
+      bytes, Buffer.from('{"type":"message","message":'), Buffer.alloc(40_295),
+    ]), true],
+    ["normal final LF", (bytes: Buffer) => bytes, false],
+  ] as const) {
+    test(`preserves Pi JSONL on reopen with ${name}`, async () => {
+      const { adapter, faux, root } = await fixture();
+      faux.setResponses([fauxAssistantMessage("之前的记录"), fauxAssistantMessage("继续写入")]);
+      const { sessionFile } = await adapter.create(spec(root));
+      assert.ok(sessionFile);
+      await adapter.prompt("main", "initial question");
+      await adapter.waitForIdle("main");
+      await adapter.dispose("main");
+
+      const complete = await readFile(sessionFile);
+      assert.equal(complete.at(-1), 0x0a);
+      const before = contents(complete);
+      await writeFile(sessionFile, before);
+      const resume = { ...spec(root), sessionFile };
+
+      const readOnly = !repair && process.platform !== "win32";
+      if (readOnly) await chmod(sessionFile, 0o400);
+      try {
+        await adapter.resume(resume);
+      } finally {
+        if (readOnly) await chmod(sessionFile, 0o600);
+      }
+      const expectedPrefix = repair ? Buffer.concat([before, Buffer.from("\n")]) : before;
+      assert.deepEqual(await readFile(sessionFile), expectedPrefix);
+      assert.deepEqual(adapter.branch("main").map(({ text }) => text), ["initial question", "之前的记录"]);
+
+      await adapter.prompt("main", "send after reopening");
+      await adapter.waitForIdle("main");
+      await adapter.dispose("main");
+      const after = await readFile(sessionFile);
+      assert.deepEqual(after.subarray(0, expectedPrefix.length), expectedPrefix);
+      await adapter.resume(resume);
+      assert.deepEqual(await readFile(sessionFile), after);
+      assert.deepEqual(adapter.branch("main").map(({ text }) => text), [
+        "initial question", "之前的记录", "send after reopening", "继续写入",
+      ]);
+    });
+  }
+
+  test("initializes a zero-byte cataloged Pi JSONL file when resuming", async () => {
+    const { adapter, faux, root } = await fixture();
+    const { sessionFile } = await adapter.create(spec(root));
+    assert.ok(sessionFile);
+    await adapter.dispose("main");
+    await writeFile(sessionFile, "");
+    await adapter.resume({ ...spec(root), sessionFile });
+    faux.setResponses([fauxAssistantMessage("new history")]);
+    await adapter.prompt("main", "start over");
+    await adapter.waitForIdle("main");
+    assert.deepEqual(adapter.branch("main").map(({ text }) => text), ["start over", "new history"]);
+  });
+
+  test("rejects a nonempty invalid Pi session without changing its bytes", async () => {
+    const { adapter, root } = await fixture();
+    const { sessionFile } = await adapter.create(spec(root));
+    assert.ok(sessionFile);
+    await adapter.dispose("main");
+    const invalid = Buffer.concat([Buffer.from('{"type":"unknown-header"}\n'), Buffer.alloc(40_295)]);
+    await writeFile(sessionFile, invalid);
+    await assert.rejects(adapter.resume({ ...spec(root), sessionFile }), /not a valid pi session/);
+    assert.deepEqual(await readFile(sessionFile), invalid);
+  });
+
+  test("limits physical tail repair to files inside the adapter session root", async () => {
+    const { adapter, faux, root } = await fixture();
+    faux.setResponses([fauxAssistantMessage("existing reply")]);
+    const { sessionFile } = await adapter.create(spec(root));
+    assert.ok(sessionFile);
+    await adapter.prompt("main", "existing question");
+    await adapter.waitForIdle("main");
+    await adapter.dispose("main");
+    const original = await readFile(sessionFile);
+    const outside = join(root, "outside-session-root.jsonl");
+    const before = original.subarray(0, -1);
+    await writeFile(outside, before);
+    await adapter.resume({ ...spec(root), sessionFile: outside });
+    assert.deepEqual(await readFile(outside), before);
   });
 
   test("maps streaming, settled and provider cache usage without leaking Pi objects", async () => {

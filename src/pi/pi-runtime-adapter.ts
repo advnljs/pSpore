@@ -51,7 +51,7 @@ import { ArticlePreviewBus, type ArticleDraft } from "../articles/preview.js";
 import { publishedArticleValue } from "../articles/publish.js";
 import type { AutoCompactionConfig } from "../config/config.js";
 import type { SessionSkill } from "../plugins/types.js";
-import { resolveSessionFile } from "../sessions/session-file.js";
+import { ensureSessionAppendBoundary, resolveSessionFile } from "../sessions/session-file.js";
 import { toolInputText } from "../ui/shared/activity.js";
 import { boundToolResult, estimateTextTokens } from "./context-budget.js";
 
@@ -648,6 +648,8 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
 
   #runtimeFactory(spec: AgentSessionSpec): CreateAgentSessionRuntimeFactory {
     return async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
+      const sessionFile = sessionManager.getSessionFile();
+      if (sessionFile) await ensureSessionAppendBoundary(sessionFile, this.#sessionRoot);
       const policyExtension = this.#policyExtension(spec);
       const contextFiles = spec.contextFiles ? [...spec.contextFiles] : [];
       const skillPaths = [...await this.#createSkillPaths(spec.sessionId)].sort();
