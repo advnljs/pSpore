@@ -31,6 +31,7 @@ import type {
   AgentSessionSpec,
   ModelRef,
   ResumeSessionSpec,
+  PromptCancellation,
   ArticleDraftView,
   RuntimeEvent,
   RuntimeEventType,
@@ -100,6 +101,7 @@ interface SessionRecord {
   queuedPromptIds: WeakMap<object, string>;
   startingPromptId: string | undefined;
   activePromptIds: string[];
+  abortedPromptIds: Set<string>;
   respondedToPrompts: boolean;
   queueRevision: number;
   compaction: RuntimeCompaction | undefined;
@@ -227,6 +229,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         await record.runtime.session.prompt(input, {
           source: "rpc",
           preflightResult: (success) => {
+            if (success && record.abortRequested) throw new Error("Prompt cancelled before it started");
             if (success) resolveAccepted({ accepted: true, commandId, acceptedAt: this.#clock().toISOString() });
             else rejectAccepted(new Error("Pi rejected the prompt during preflight"));
           },
@@ -237,6 +240,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
           if (record.abortRequested) break;
           await this.#restoreHeldQueue(record);
           record.compactionPending = false;
+          if (record.abortRequested) break;
           if (resumeTask) {
             await record.runtime.session.sendCustomMessage({
               customType: CONTEXT_RESUME_MESSAGE,
@@ -252,9 +256,15 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             const queue = this.#clearQueue(record);
             const nextInput = queue.steering.shift() ?? queue.followUp.shift();
             if (nextInput === undefined) break;
-            await this.#restoreQueue(record, queue);
             record.startingPromptId = nextInput.commandId;
-            await session.prompt(nextInput.text, { source: "rpc", expandPromptTemplates: false });
+            await this.#restoreQueue(record, queue);
+            if (record.abortRequested) break;
+            await session.prompt(nextInput.text, {
+              source: "rpc", expandPromptTemplates: false,
+              preflightResult: (success) => {
+                if (success && record.abortRequested) throw new Error("Prompt cancelled before it started");
+              },
+            });
           }
         }
         if (record.compactionPending) {
@@ -264,12 +274,11 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       })
       .catch(async (error: unknown) => {
         await this.#restoreHeldQueue(record);
+        record.compactionPending = false;
         if (record.abortRequested) {
-          record.compactionPending = false;
-          rejectAccepted(new Error("Prompt cancelled during context compaction"));
+          rejectAccepted(new Error("Prompt cancelled before it started"));
           return;
         }
-        record.compactionPending = false;
         const normalizedError = toError(error);
         record.lastError = normalizedError.message;
         this.#emitPromptEnd(record, "runtime.error", { message: normalizedError.message });
@@ -334,6 +343,8 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   async abort(sessionId: SessionId, _reason: string): Promise<void> {
     const record = this.#record(sessionId);
     record.abortRequested = true;
+    for (const id of record.activePromptIds) record.abortedPromptIds.add(id);
+    if (record.startingPromptId !== undefined) record.abortedPromptIds.add(record.startingPromptId);
     if (record.compaction?.status === "running") record.compactionStopRequested = true;
     record.runtime.session.abortCompaction();
     await record.runtime.session.abort();
@@ -347,22 +358,56 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     if (!Number.isSafeInteger(index) || index < 0 || index >= record.queue[mode].length) {
       throw new Error("Message is no longer queued");
     }
-    const session = record.runtime.session;
-    const liveCount = mode === "steering" ? session.getSteeringMessages().length : session.getFollowUpMessages().length;
+    await this.#removeQueued(record, mode, index);
+    return this.#accepted();
+  }
+
+  async cancelPrompt(sessionId: SessionId, commandId: string, reason: string): Promise<PromptCancellation> {
+    const record = this.#record(sessionId);
+    const live = this.#cancellableQueue(record);
+    for (const mode of ["steering", "followUp"] as const) {
+      const heldIndex = record.heldQueue[mode].findIndex((entry) => entry.commandId === commandId);
+      if (heldIndex >= 0) {
+        const displayed = live ?? this.#trackedQueue(record);
+        await this.#removeQueued(record, mode, displayed[mode].length + heldIndex, displayed);
+        return { status: "cancelled" };
+      }
+      const index = live?.[mode].findIndex((entry) => entry.commandId === commandId) ?? -1;
+      if (index !== -1) {
+        await this.#removeQueued(record, mode, index, live);
+        return { status: "cancelled" };
+      }
+    }
+    const active = record.startingPromptId === undefined
+      && record.activePromptIds.length === 1 && record.activePromptIds[0] === commandId;
+    const starting = record.activePromptIds.length === 0 && record.startingPromptId === commandId;
+    const { session } = record.runtime;
+    // The SDK can already have pulled a batch into its loop even if it hasn't
+    // emitted the corresponding user items. Keep its other work alive.
+    const hasOtherInput = session.pendingMessageCount > 0 || session.agent.hasQueuedMessages()
+      || record.livePrompts.steering.length > 0 || record.livePrompts.followUp.length > 0
+      || record.heldQueue.steering.length > 0 || record.heldQueue.followUp.length > 0;
+    if (record.activeTask && (active || starting) && !hasOtherInput) {
+      return { status: "aborted", completed: this.abort(sessionId, reason) };
+    }
+    return { status: "detached" };
+  }
+
+  async #removeQueued(record: SessionRecord, mode: QueueMode, index: number, live = this.#trackedQueue(record)): Promise<void> {
+    const liveCount = live[mode].length;
     let removed: QueuedPrompt | undefined;
     if (index >= liveCount) {
       [removed] = record.heldQueue[mode].splice(index - liveCount, 1);
       this.#publishQueue(record);
     } else {
-      const queue = this.#clearQueue(record);
-      [removed] = queue[mode].splice(index, 1);
+      [removed] = live[mode].splice(index, 1);
+      this.#clearQueue(record);
       // Pi 0.84.1 enqueues synchronously before these promises resolve. Restore
       // all remaining entries before yielding, so the agent cannot drain a
       // half-restored queue between awaits. Contract tests pin this behavior.
-      await this.#restoreQueue(record, queue);
+      await this.#restoreQueue(record, live);
     }
     if (removed?.commandId) this.#emit(record, "queue.updated", { ...record.queue, cancelled: true }, false, [removed.commandId]);
-    return this.#accepted();
   }
 
   async compact(sessionId: SessionId, instructions?: string): Promise<void> {
@@ -568,6 +613,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       queuedPromptIds: new WeakMap(),
       startingPromptId: undefined,
       activePromptIds: [],
+      abortedPromptIds: new Set(),
       respondedToPrompts: false,
       queueRevision: 0,
       compaction: undefined,
@@ -725,6 +771,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     record.queuedPromptIds = new WeakMap();
     record.startingPromptId = undefined;
     record.activePromptIds = [];
+    record.abortedPromptIds.clear();
     record.respondedToPrompts = false;
     const previousStop = session.agent.shouldStopAfterTurn;
     session.agent.shouldStopAfterTurn = async (turn, signal) => {
@@ -765,7 +812,11 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         if (asRecord(event.message)["customType"] === CONTEXT_RESUME_MESSAGE) break;
         const streaming = this.#beginItem(record, event.message);
         if (streaming.role === "user") this.#startPromptItem(record, event.message);
-        this.#emit(record, "transcript.item.started", { item: this.#startedItem(streaming) }, false, record.activePromptIds);
+        this.#emit(record, "transcript.item.started", {
+          item: this.#startedItem(streaming),
+          ...(streaming.role === "user" && record.abortedPromptIds.size > 0
+            ? { abortedPromptIds: [...record.abortedPromptIds] } : {}),
+        }, false, record.activePromptIds);
         break;
       }
       case "message_update": {
@@ -1103,6 +1154,26 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     };
   }
 
+  #cancellableQueue(record: SessionRecord): PromptQueue | undefined {
+    const displayed = this.#trackedQueue(record);
+    const { session } = record.runtime;
+    const { steering, followUp } = record.livePrompts;
+    const nativeQueued = session.agent.hasQueuedMessages();
+    const displayedCount = displayed.steering.length + displayed.followUp.length;
+    if (steering.length + followUp.length === displayedCount && (displayedCount === 0 || nativeQueued)) return displayed;
+    if (nativeQueued && (!session.isStreaming || record.streaming?.role === "assistant")
+      && [...displayed.steering, ...displayed.followUp].every((entry) => entry.commandId !== undefined)) {
+      // When a direct user message has the same text as a retained queue
+      // entry, Pi removes that text from its display queue without consuming
+      // the actual message. During a live response (or when idle), the
+      // tracked user objects still identify the SDK queue.
+      return { steering: [...steering], followUp: [...followUp] };
+    }
+    // If Pi might already have handed off a message, replacing the queue
+    // could remove or duplicate another caller's input.
+    return undefined;
+  }
+
   #clearQueue(record: SessionRecord): PromptQueue {
     const queue = this.#trackedQueue(record);
     record.livePrompts = { steering: [], followUp: [] };
@@ -1132,7 +1203,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     }
     const commandId = record.queuedPromptIds.get(message) ?? record.startingPromptId;
     record.startingPromptId = undefined;
-    if (record.respondedToPrompts) {
+    if (record.respondedToPrompts || record.activePromptIds.some((id) => record.abortedPromptIds.has(id))) {
       record.activePromptIds = [];
       record.respondedToPrompts = false;
     }
@@ -1140,17 +1211,23 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   }
 
   #emitPromptEnd(record: SessionRecord, type: "run.settled" | "runtime.error", payload: Record<string, unknown>): void {
-    // If a failure or abort prevents queued requests from starting, their
-    // callers still need a terminal event even though they had no user item.
-    const commandIds = new Set(record.activePromptIds);
+    // A stopped or failed run can leave follow-up input queued for the next
+    // run. Tell those callers what happened so they can keep waiting or cancel.
+    const queuedIds = new Set<string>();
     for (const queue of [record.livePrompts, record.heldQueue]) {
       for (const entry of [...queue.steering, ...queue.followUp]) {
-        if (entry.commandId !== undefined) commandIds.add(entry.commandId);
+        if (entry.commandId !== undefined) queuedIds.add(entry.commandId);
       }
     }
+    const commandIds = new Set([...record.activePromptIds, ...record.abortedPromptIds, ...queuedIds]);
     if (record.startingPromptId !== undefined) commandIds.add(record.startingPromptId);
-    this.#emit(record, type, payload, false, [...commandIds]);
+    this.#emit(record, type, {
+      ...payload,
+      ...(queuedIds.size === 0 ? {} : { queuedPromptIds: [...queuedIds] }),
+      ...(record.abortedPromptIds.size === 0 ? {} : { abortedPromptIds: [...record.abortedPromptIds] }),
+    }, false, [...commandIds]);
     record.activePromptIds = [];
+    record.abortedPromptIds.clear();
     record.startingPromptId = undefined;
     record.respondedToPrompts = false;
   }

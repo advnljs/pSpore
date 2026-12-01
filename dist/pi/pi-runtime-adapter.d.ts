@@ -1,6 +1,6 @@
 import type { Model } from "@earendil-works/pi-ai";
 import { ModelRuntime, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import type { Accepted, AgentHandle, AgentRuntimePort, AgentSessionSpec, ModelRef, ResumeSessionSpec, ArticleDraftView, RuntimeEvent, RuntimeMessage, SessionId, SessionMetadata, ToolGate, TranscriptMessageSlice, TranscriptPage } from "../domain/runtime.js";
+import type { Accepted, AgentHandle, AgentRuntimePort, AgentSessionSpec, ModelRef, ResumeSessionSpec, PromptCancellation, ArticleDraftView, RuntimeEvent, RuntimeMessage, SessionId, SessionMetadata, ToolGate, TranscriptMessageSlice, TranscriptPage } from "../domain/runtime.js";
 import type { ArticleWriterModels } from "../articles/writer.js";
 import type { AutoCompactionConfig } from "../config/config.js";
 import type { SessionSkill } from "../plugins/types.js";
@@ -37,6 +37,7 @@ export declare class PiRuntimeAdapter implements AgentRuntimePort {
     promoteFollowUp(sessionId: SessionId, index: number): Promise<Accepted>;
     abort(sessionId: SessionId, _reason: string): Promise<void>;
     cancelQueued(sessionId: SessionId, mode: "steering" | "followUp", index: number, revision: number): Promise<Accepted>;
+    cancelPrompt(sessionId: SessionId, commandId: string, reason: string): Promise<PromptCancellation>;
     compact(sessionId: SessionId, instructions?: string): Promise<void>;
     snapshot(sessionId: SessionId): SessionMetadata;
     subscribe(sessionId: SessionId, sink: (event: RuntimeEvent) => void): () => void;

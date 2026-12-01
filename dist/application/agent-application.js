@@ -199,6 +199,22 @@ export class AgentApplication {
                 // The runtime validates and removes the entry before its first await.
                 return this.#runtime.cancelQueued(sessionId, mode, index, revision);
             }
+            case "session.prompt.cancel": {
+                const payload = exactPayload(command.payload, ["commandId"], command.type);
+                const commandId = nonEmptyString(payload["commandId"], "payload.commandId");
+                const sessionId = requiredSessionId(command);
+                const reason = "CLI interrupted";
+                return this.#serializeSession(sessionId, async () => {
+                    this.#assertRootSession(sessionId);
+                    const cancellation = await this.#runtime.cancelPrompt(sessionId, commandId, reason);
+                    if (cancellation.status === "aborted") {
+                        // Child agents are scoped to the session and may belong to a
+                        // different prompt. Only the session-wide Stop ends them all.
+                        await Promise.all([cancellation.completed, this.#approvals.cancelSession(sessionId)]);
+                    }
+                    return { status: cancellation.status };
+                });
+            }
             case "session.abort": {
                 const payload = exactPayload(command.payload, ["reason"], command.type);
                 const reason = optionalString(payload["reason"], "payload.reason") ?? "user requested abort";
@@ -211,8 +227,7 @@ export class AgentApplication {
                 }
                 return this.#serializeSession(sessionId, async () => {
                     this.#assertSession(sessionId);
-                    await this.#approvals.cancelSession(sessionId);
-                    await this.#agents?.cancelChildren(this.#agents.parentIdForSession(sessionId), reason);
+                    await this.#stopDependents(sessionId, reason);
                     await this.#runtime.abort(sessionId, reason);
                     return { aborted: true };
                 });
@@ -584,9 +599,12 @@ export class AgentApplication {
     async abortAgentSession(sessionId, reason) {
         if (!this.#sessions.has(sessionId))
             return;
+        await this.#stopDependents(sessionId, reason);
+        await this.#runtime.abort(sessionId, reason);
+    }
+    async #stopDependents(sessionId, reason) {
         await this.#approvals.cancelSession(sessionId);
         await this.#agents?.cancelChildren(this.#agents.parentIdForSession(sessionId), reason);
-        await this.#runtime.abort(sessionId, reason);
     }
     snapshotAgentSession(sessionId) {
         this.#assertSession(sessionId);

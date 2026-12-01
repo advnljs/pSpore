@@ -7,6 +7,8 @@ GUI 和 TUI 共用 `src/ui/shared/protocol-state.ts` 的选择规则。当前对
 - `prompt` 使用握手的 `latestSeq` 排除仍在传输的历史事件，以本条命令 ID 和会话 ID 筛选回复。先订阅再发送，处理先于命令确认到达的事件。无增量时从对应的已完成 assistant item 取正文。
 - 命令行通过 `prompt-correlation.v1` 协商此能力。Daemon 仅在对方显式请求时回传能力字段。新 CLI 遇到旧 Daemon 会在提交前提示重启。桌面和 TUI 继续收到原有握手结构。
 - 对应的 assistant 回复、错误和完成事件复用 v1 的 `correlationId`。Pi 一次处理多条消息时，用可选 `relatedPromptIds` 覆盖同一回复关联的其余命令。断开连接、删除会话或取消排队均会结束等待并返回非零。
+- CLI 的 Ctrl-C 发送 v1 `session.prompt.cancel {commandId}`。成功移除排队项、停止独占回复或脱离共享回复时都返回退出码 130，并在 stderr 报告实际结果。后台未确认取消时，CLI 提示请求仍可能执行。
+- GUI/TUI 的 `session.abort` 保留会话级 Stop 和原有排队策略。已中止的请求收到 `abortedPromptIds`，仍有排队项时通过可选 `queuedPromptIds` 告知调用者继续等待。
 
 ## 2026-11-24 手动压缩期间的命令并发
 

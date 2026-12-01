@@ -976,6 +976,10 @@ class FakeRuntime implements AgentRuntimePort {
     return { accepted: true, commandId: "fake-promote", acceptedAt: new Date(0).toISOString() };
   }
 
+  async cancelPrompt(): Promise<{ status: "detached" }> {
+    return { status: "detached" };
+  }
+
   async abort(sessionId: string): Promise<void> {
     const current = this.#snapshots.get(sessionId);
     if (current) this.#snapshots.set(sessionId, { ...current, status: "idle" });

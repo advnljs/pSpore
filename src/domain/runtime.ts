@@ -46,6 +46,10 @@ export interface Accepted {
   acceptedAt: string;
 }
 
+export type PromptCancellation =
+  | { status: "cancelled" | "detached" }
+  | { status: "aborted"; completed: Promise<void> };
+
 export interface RuntimeUsage {
   input: number;
   output: number;
@@ -237,6 +241,7 @@ export interface AgentRuntimePort {
   followUp(sessionId: SessionId, input: string, commandId?: string): Promise<Accepted>;
   promoteFollowUp(sessionId: SessionId, index: number): Promise<Accepted>;
   cancelQueued(sessionId: SessionId, mode: "steering" | "followUp", index: number, revision: number): Promise<Accepted>;
+  cancelPrompt(sessionId: SessionId, commandId: string, reason: string): Promise<PromptCancellation>;
   abort(sessionId: SessionId, reason: string): Promise<void>;
   compact(sessionId: SessionId, instructions?: string): Promise<void>;
   /** Session state without its transcript: never grows with the conversation. */

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -13,8 +14,9 @@ import { initialKernelState } from "../../src/kernel/state.js";
 import { listenLocalTransport } from "../../src/platform/local-transport.js";
 import { ProtocolClient } from "../../src/protocol/client.js";
 import { decodeClientFrame, encodeFrame, type EventEnvelope } from "../../src/protocol/schema.js";
+import { atomicWriteJson } from "../../src/storage/atomic.js";
 import { writeEndpoint } from "../../src/storage/daemon-lock.js";
-import { initializePsporeHome } from "../../src/storage/home.js";
+import { initializePsporeHome, loadConfig, type PsporePaths } from "../../src/storage/home.js";
 import { articleApi, finishCompletion, textChunk, waitFor } from "../fixtures/article-api.js";
 
 const cli = fileURLToPath(new URL("../../src/cli/main.ts", import.meta.url));
@@ -175,6 +177,170 @@ test("CLI exits with an error if the daemon disconnects after accepting a prompt
   assert.match(result.stderr, /connection closed/i);
 });
 
+test("Ctrl-C removes precisely the queued CLI prompt and leaves the active answer streaming", {
+  skip: process.platform === "win32", timeout: 20_000,
+}, async (t) => {
+  const { home, api, daemon } = await fixture(t);
+  const active = startPrompt(t, home, "active question");
+  const response = await api.next();
+  textChunk(response, "active start");
+  await waitFor(() => active.stdout() === "active start", "active response");
+  const cancelled = startPrompt(t, home, "identical queued question");
+  const queue = () => daemon.kernel.snapshot().sessions["main"]?.queue.followUp;
+  await waitFor(() => queue()?.length === 1, "first queued input");
+  const retained = startPrompt(t, home, "identical queued question");
+  await waitFor(() => queue()?.length === 2, "second queued input");
+
+  cancelled.child.kill("SIGINT");
+  await waitFor(() => cancelled.child.exitCode !== null || response.destroyed, "interrupt reached the daemon");
+  assert.equal(response.destroyed, false);
+  assert.deepEqual(await cancelled.done, { code: 130, stdout: "", stderr: "pSpore: Queued prompt cancelled.\n" });
+  assert.equal(active.child.exitCode, null);
+  assert.deepEqual(queue(), ["identical queued question"]);
+
+  reply(response, " and end");
+  reply(await api.next(), "the retained answer");
+  assert.deepEqual(await active.done, { code: 0, stdout: "active start and end\n", stderr: "" });
+  assert.deepEqual(await retained.done, { code: 0, stdout: "the retained answer\n", stderr: "" });
+  assert.equal(api.requests.length, 2);
+});
+
+test("Ctrl-C aborts a lone live prompt and detaches from a live prompt with other queued work", {
+  skip: process.platform === "win32", timeout: 20_000,
+}, async (t) => {
+  const { home, api, daemon } = await fixture(t);
+  const lone = startPrompt(t, home, "exclusive question");
+  const loneResponse = await api.next();
+  textChunk(loneResponse, "exclusive start");
+  await waitFor(() => lone.stdout() === "exclusive start", "exclusive reply");
+  lone.child.kill("SIGINT");
+  assert.deepEqual(await lone.done, { code: 130, stdout: "exclusive start", stderr: "pSpore: Prompt aborted.\n" });
+  await waitFor(() => loneResponse.destroyed, "exclusive model request closed");
+
+  const active = startPrompt(t, home, "question with queued work");
+  const activeResponse = await api.next();
+  textChunk(activeResponse, "shared start");
+  await waitFor(() => active.stdout() === "shared start", "shared reply");
+  const queued = startPrompt(t, home, "other work");
+  await waitFor(() => daemon.kernel.snapshot().sessions["main"]?.queue.followUp[0] === "other work", "other work queued");
+
+  active.child.kill("SIGINT");
+  const result = await active.done;
+  assert.equal(result.code, 130);
+  assert.equal(result.stdout, "shared start");
+  assert.match(result.stderr, /may continue in the shared session/);
+  assert.equal(activeResponse.destroyed, false);
+
+  reply(activeResponse, " and end");
+  reply(await api.next(), "answer to other work");
+  assert.deepEqual(await queued.done, { code: 0, stdout: "answer to other work\n", stderr: "" });
+});
+
+test("prompt cancellation still finds a queued copy when the direct input has the same text", {
+  timeout: 20_000,
+}, async (t) => {
+  const { home, api, daemon, observer } = await fixture(t);
+  const sessionId = "main";
+  const commandId = "retained-copy";
+  const text = "same as the direct submission";
+  await observer.command("session.prompt", { text, mode: "follow_up" }, { sessionId, id: commandId });
+  const active = startPrompt(t, home, text);
+  const response = await api.next();
+  textChunk(response, "direct answer");
+  await waitFor(() => active.stdout() === "direct answer", "direct answer streaming");
+  // Pi has removed the identical display label, but still holds the object.
+  assert.deepEqual(daemon.kernel.snapshot().sessions["main"]?.queue.followUp, []);
+  assert.deepEqual(await observer.command("session.prompt.cancel", { commandId }, { sessionId }), { status: "cancelled" });
+  assert.equal(response.destroyed, false);
+  finishCompletion(response);
+  assert.deepEqual(await active.done, { code: 0, stdout: "direct answer\n", stderr: "" });
+  assert.equal(api.requests.length, 1);
+});
+
+test("session Stop aborts the active reply and leaves the SDK's queued continuation live", {
+  timeout: 20_000,
+}, async (t) => {
+  const { home, api, daemon, observer } = await fixture(t);
+  const active = startPrompt(t, home, "stop this live answer");
+  const response = await api.next();
+  textChunk(response, "answer to stop");
+  await waitFor(() => active.stdout() === "answer to stop", "active reply streamed");
+  const queued = startPrompt(t, home, "other answer after active Stop");
+  await waitFor(() => daemon.kernel.snapshot().sessions["main"]?.queue.followUp.length === 1, "continuation queued");
+
+  const stopping = observer.command("session.abort", {}, { sessionId: "main" });
+  const continuation = await api.next();
+  reply(continuation, "the unaffected continuation");
+  await stopping;
+  const result = await active.done;
+  assert.equal(result.code, 1);
+  assert.equal(result.stdout, "answer to stop");
+  assert.match(result.stderr, /prompt aborted/i);
+  assert.deepEqual(await queued.done, { code: 0, stdout: "the unaffected continuation\n", stderr: "" });
+});
+
+test("session Stop reports an interrupted summary and retains the waiting CLI for its queued reply", {
+  timeout: 25_000,
+}, async (t) => {
+  const { home, api, daemon, observer, paths } = await fixture(t, async (paths) => {
+    const config = await loadConfig(paths.home);
+    config.context.autoCompaction = { enabled: true, triggerTokens: 6_000, reserveTokens: 1_024, keepRecentTokens: 100 };
+    await atomicWriteJson(paths.config, config);
+    await writeFile(join(paths.workspace, "large.txt"), "evidence ".repeat(8_000));
+  });
+  const stopped = startPrompt(t, home, "stopped prompt");
+  const tool = await api.next();
+  const toolCalls = [{ index: 0, id: "read-qa", type: "function", function: {
+    name: "read", arguments: JSON.stringify({ path: join(paths.workspace, "large.txt") }),
+  } }];
+  for (const [delta, reason] of [[{ tool_calls: toolCalls }, null], [{}, "tool_calls"]] as const) {
+    tool.write(`data: ${JSON.stringify({
+      id: "cli-queue-tool", object: "chat.completion.chunk", created: 0, model: "article-fixture",
+      choices: [{ index: 0, delta, finish_reason: reason }],
+    })}\n\n`);
+  }
+  tool.end("data: [DONE]\n\n");
+  const summary = await api.next();
+  assert.match(JSON.stringify(api.requests.at(-1)), /context summarization assistant/i);
+
+  const queued = startPrompt(t, home, "retained after Stop");
+  const session = () => daemon.kernel.snapshot().sessions["main"];
+  await waitFor(() => session()?.queue.followUp[0] === "retained after Stop", "follow-up held during summary");
+  await observer.command("session.abort", {}, { sessionId: "main" });
+  const result = await stopped.done;
+  assert.equal(result.code, 1);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /prompt aborted/i);
+  await waitFor(() => summary.destroyed, "summary stopped");
+  await waitFor(() => /still queued/.test(queued.stderr()), "retained CLI knows request remains queued");
+  assert.deepEqual(session()?.queue.followUp, ["retained after Stop"]);
+  assert.equal(queued.child.exitCode, null);
+
+  const next = startPrompt(t, home, "resume the idle session");
+  // Pi can try summarizing again after the interrupted summary. Keep serving
+  // until the retained input reaches the provider with its own live client.
+  for (let count = 0; count < 5; count += 1) {
+    const response = await api.next();
+    const request = JSON.stringify(api.requests.at(-1));
+    if (/context summarization assistant/i.test(request)) reply(response, "Earlier read stopped.");
+    else if (request.includes("retained after Stop")) {
+      reply(response, "the retained reply");
+      break;
+    } else {
+      reply(response, "the new reply");
+    }
+  }
+  const queuedResult = await queued.done;
+  assert.equal(queuedResult.code, 0);
+  assert.equal(queuedResult.stdout, "the retained reply\n");
+  assert.deepEqual(await next.done, { code: 0, stdout: "the new reply\n", stderr: "" });
+});
+
+function reply(response: ServerResponse, text: string): void {
+  textChunk(response, text);
+  finishCompletion(response);
+}
+
 function startPrompt(t: TestContext, home: string, text: string) {
   const child = spawn(process.execPath, ["--import", tsx, cli, "--home", home, "prompt", text], {
     stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
@@ -188,7 +354,7 @@ function startPrompt(t: TestContext, home: string, text: string) {
     if (child.exitCode === null && child.signalCode === null) child.kill();
     await done;
   });
-  return { child, done, stdout: () => stdout };
+  return { child, done, stdout: () => stdout, stderr: () => stderr };
 }
 
 async function temporaryHome(t: TestContext): Promise<string> {
@@ -197,7 +363,7 @@ async function temporaryHome(t: TestContext): Promise<string> {
   return home;
 }
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, configure?: (paths: PsporePaths) => Promise<void>) {
   const home = await mkdtemp(join(tmpdir(), "ps-prompt-"));
   let daemon: PsporeDaemon | undefined;
   let observer: ProtocolClient | undefined;
@@ -205,16 +371,17 @@ async function fixture(t: TestContext) {
   t.after(async () => {
     try {
       await observer?.close();
+      await api?.close();
       await daemon?.stop();
     } finally {
-      await api?.close();
       await rm(home, { recursive: true, force: true });
     }
   });
   api = await articleApi();
   const paths = await api.configure(home);
+  await configure?.(paths);
   daemon = await PsporeDaemon.start({ home });
   observer = new ProtocolClient({ socketPath: paths.socket, clientId: "fixture-observer" });
   await observer.connect();
-  return { home, api, daemon, observer };
+  return { home, api, daemon, observer, paths };
 }

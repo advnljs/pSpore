@@ -9,7 +9,7 @@ import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import type { Accepted, SessionView, TranscriptItem } from "../domain/runtime.js";
+import type { Accepted, PromptCancellation, SessionView, TranscriptItem } from "../domain/runtime.js";
 import { parseConfig, type PsporeConfig } from "../config/config.js";
 import type { ReportAgentStartup } from "../daemon/daemon.js";
 import type { KernelState } from "../kernel/state.js";
@@ -918,9 +918,10 @@ async function runPrompt(home: string, text: string, sessionId: string): Promise
     throw new CliError("Restart the running pSpore daemon to enable CLI prompts with this version");
   }
   const commandId = randomUUID();
-  let accepted = false;
+  let acknowledged = false;
   let started = false;
   let finished = false;
+  let reportedQueued = false;
   let streamedItem: string | undefined;
   let replyError: CliError | undefined;
   let complete!: (error?: Error) => void;
@@ -937,24 +938,34 @@ async function runPrompt(home: string, text: string, sessionId: string): Promise
     if (finished || event.streamId !== hello.streamId || event.seq <= hello.latestSeq) return;
     const payload = event.payload as Record<string, unknown>;
     if (payload["sessionId"] !== sessionId) return;
-    if ((accepted || started) && (event.type === "session.closed" || event.type === "session.replaced")) {
+    if ((acknowledged || started) && (event.type === "session.closed" || event.type === "session.replaced")) {
       complete(new CliError("Session changed before the prompt completed"));
       return;
     }
     const related = payload["relatedPromptIds"];
     const ours = event.correlationId === commandId || (Array.isArray(related) && related.includes(commandId));
+    const abortedIds = payload["abortedPromptIds"];
+    const aborted = Array.isArray(abortedIds) && abortedIds.includes(commandId);
     if (event.type === "transcript.item.started") {
       const item = payload["item"] as TranscriptItem;
       if (item.role === "user") {
         if (ours) started = true;
-        else if (started) complete(replyError);
+        else if (started) complete(aborted ? new CliError("Prompt aborted") : replyError);
       }
     }
     if (!ours) return;
-    if (event.type === "runtime.error") {
-      complete(new CliError(String(payload["message"] ?? "Prompt failed")));
-    } else if (event.type === "run.settled") {
-      complete(started ? replyError : new CliError("Prompt did not start before the run ended"));
+    if (event.type === "run.settled" || event.type === "runtime.error") {
+      const queuedIds = payload["queuedPromptIds"];
+      if (aborted) {
+        complete(new CliError("Prompt aborted"));
+      } else if (Array.isArray(queuedIds) && queuedIds.includes(commandId)) {
+        if (!reportedQueued) process.stderr.write("pSpore: Your prompt is still queued. Waiting for it to resume.\n");
+        reportedQueued = true;
+      } else if (event.type === "runtime.error") {
+        complete(new CliError(String(payload["message"] ?? "Prompt failed")));
+      } else {
+        complete(started ? replyError : new CliError("Prompt did not start before the run ended"));
+      }
     } else if (event.type === "queue.updated" && payload["cancelled"] === true) {
       complete(new CliError("Queued prompt was cancelled"));
     } else if (event.type === "transcript.delta" && started && payload["kind"] === "text" && typeof payload["delta"] === "string") {
@@ -976,18 +987,28 @@ async function runPrompt(home: string, text: string, sessionId: string): Promise
   const disconnect = client.subscribeConnection((connected, error) => {
     if (!connected) complete(error ?? new CliError("Connection closed while waiting for the prompt"));
   });
+  let interruption: Promise<string> | undefined;
   const abort = () => {
-    void client.command("session.abort", { reason: "CLI interrupted" }, { sessionId }).catch((error: unknown) => complete(toError(error)));
+    if (finished) return;
+    interruption = interruptPrompt(client, sessionId, commandId);
+    complete();
   };
   process.once("SIGINT", abort);
   try {
     const submit = client.command<Accepted>("session.prompt", { text, mode: "auto" }, { id: commandId, sessionId });
-    await Promise.all([settled, submit.then((response) => {
+    const acceptance = submit.then((response) => {
       if (response.commandId !== commandId) {
         throw new CliError("The daemon accepted the prompt but did not return its tracking ID. Check the session for the reply");
       }
-      accepted = true;
-    })]);
+      acknowledged = true;
+    });
+    void acceptance.catch((error: unknown) => complete(toError(error)));
+    await settled;
+    if (interruption) {
+      process.stderr.write(`pSpore: ${await interruption}\n`);
+      return 130;
+    }
+    await acceptance;
     process.stdout.write("\n");
     return 0;
   } finally {
@@ -995,6 +1016,26 @@ async function runPrompt(home: string, text: string, sessionId: string): Promise
     unsubscribe();
     disconnect();
     await client.close();
+  }
+}
+
+async function interruptPrompt(client: ProtocolClient, sessionId: string, commandId: string): Promise<string> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("The daemon did not confirm cancellation")), 5_000);
+  });
+  try {
+    const { status } = await Promise.race([
+      client.command<{ status: PromptCancellation["status"] }>("session.prompt.cancel", { commandId }, { sessionId }),
+      timeout,
+    ]);
+    if (status === "cancelled") return "Queued prompt cancelled.";
+    if (status === "aborted") return "Prompt aborted.";
+    return "Stopped waiting. The prompt may continue in the shared session.";
+  } catch (error) {
+    return `Stopped waiting. The prompt may continue (${toError(error).message}).`;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
