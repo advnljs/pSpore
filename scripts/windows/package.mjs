@@ -227,7 +227,17 @@ try {
 
   const archive = `${name}.zip`;
   const stagedZip = join(outputStaging, archive);
-  run("tar", ["-a", "-cf", stagedZip, "-C", staging, bundleDirectory], staging);
+  if (process.platform === "win32") {
+    const args = ["-NoProfile", "-NonInteractive", "-File", join(import.meta.dirname, "create-archive.ps1"), bundle, stagedZip];
+    try {
+      run("pwsh.exe", args, staging);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      run("powershell.exe", args, staging);
+    }
+  } else {
+    run("tar", ["-a", "-cf", stagedZip, "-C", staging, bundleDirectory], staging);
+  }
   const checksum = await sha256(stagedZip);
   await writeFile(join(outputStaging, `${archive}.sha256`), `${checksum}  ${archive}\n`);
   await rename(stagedZip, join(output, archive));
