@@ -321,9 +321,11 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     const { adapter, faux, root } = await fixture({ tokensPerSecond: 30 });
     faux.setResponses([fauxAssistantMessage("x".repeat(2_000))]);
     await adapter.create(spec(root));
+    const finished: unknown[] = [];
     const started = new Promise<void>((resolve) => {
       adapter.subscribe("main", (event) => {
         if (event.type === "transcript.delta") resolve();
+        if (event.type === "transcript.item.finished") finished.push(event.payload["item"]);
       });
     });
 
@@ -333,6 +335,7 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     await adapter.waitForIdle("main");
 
     assert.equal(adapter.snapshot("main").status, "idle");
+    assert.equal((finished.at(-1) as { status: string }).status, "aborted");
   });
 
   test("preserves Pi steer and follow-up ordering while streaming", async () => {

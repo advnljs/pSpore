@@ -5,6 +5,7 @@ import { initialKernelState } from "../../src/kernel/state.js";
 import {
   decodeDesktopCommand,
   decodeDesktopLlmSettingsUpdate,
+  decodeSelectedSession,
   toProtocolInvocation,
   type DesktopCommand,
 } from "../../src/desktop/ipc-contract.js";
@@ -14,6 +15,13 @@ import {
   validateKernelState,
   validateServerHello,
 } from "../../src/desktop/validation.js";
+
+test("workspace selection reports accept only bounded session identifiers", () => {
+  assert.equal(decodeSelectedSession("run:job-1"), "run:job-1");
+  for (const input of [undefined, "", "a\n", "a".repeat(129), { sessionId: "main" }]) {
+    assert.throws(() => decodeSelectedSession(input), /selected session/);
+  }
+});
 
 test("desktop IPC decoder exposes only bounded allowlisted actions", () => {
   const cancellation = { action: "queue.cancel", sessionId: "main", mode: "followUp", index: 0, revision: 7 } as const;

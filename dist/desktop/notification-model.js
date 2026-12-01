@@ -4,11 +4,14 @@ export function notificationSession(record, state) {
         : record.source.kind === "agent" ? record.source.sessionId : `run:${record.source.runId}`;
     return Object.hasOwn(state.sessions, id) ? id : undefined;
 }
+export function shouldPresentNotification(workspaceActive, selectedSessionId, destination) {
+    return !workspaceActive || (destination !== undefined && selectedSessionId !== undefined && destination !== selectedSessionId);
+}
 /** First connection is a baseline; subsequent snapshots recover missed notifications. */
 export class NotificationFeed {
     #seen = new Set();
     #initialized = false;
-    accept(records) {
+    accept(records, liveId) {
         const fresh = records.filter((record) => !this.#seen.has(record.id));
         for (const record of records)
             this.#seen.add(record.id);
@@ -17,9 +20,58 @@ export class NotificationFeed {
             this.#seen.delete(this.#seen.values().next().value);
         if (!this.#initialized) {
             this.#initialized = true;
-            return [];
+            // The bridge can forward a live event just before the initial snapshot.
+            return fresh.filter((record) => record.id === liveId);
         }
         return fresh;
+    }
+}
+/** Tracks replies observed during this connection. Explicit agent notices take precedence. */
+export class ReplyCompletionFeed {
+    #running = new Map();
+    noteNotifications(records) {
+        for (const record of records) {
+            if (record.source.kind !== "agent")
+                continue;
+            const run = this.#running.get(record.source.sessionId);
+            if (run)
+                run.notified = true;
+        }
+    }
+    reset() { this.#running.clear(); }
+    accept(event) {
+        // DaemonBridge validates runtime events before forwarding them.
+        const { sessionId, session, item, aborted } = event.payload;
+        if (!sessionId)
+            return undefined;
+        const run = this.#running.get(sessionId);
+        switch (event.type) {
+            case "run.started":
+                if (session?.rootSession)
+                    this.#running.set(sessionId, { hasReply: false, notified: false });
+                break;
+            case "transcript.item.finished":
+                if (run) {
+                    run.hasReply = item?.role === "assistant" && item.status === "complete"
+                        && item.text.trim().length > 0 && !item.toolCalls?.length;
+                }
+                break;
+            case "compaction.completed":
+                if (run && aborted)
+                    run.hasReply = false;
+                break;
+            case "runtime.error":
+            case "session.closed":
+            case "session.replaced":
+                this.#running.delete(sessionId);
+                break;
+            case "run.settled":
+                this.#running.delete(sessionId);
+                if (run?.hasReply && !run.notified && session?.status === "idle")
+                    return sessionId;
+                break;
+        }
+        return undefined;
     }
 }
 export function notificationBounds(area) {

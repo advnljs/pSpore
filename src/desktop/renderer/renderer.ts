@@ -70,6 +70,7 @@ import { CONNECTION_SETTLE_MS, DesktopStore, type DesktopActivity, type DesktopS
 import { LANGUAGE_SWITCH, locale, saveLocalePreference, t, translateStaticDocument } from "./i18n.js";
 
 const store = new DesktopStore();
+let reportedSessionId: string | undefined;
 const queuedFrames: DesktopFrame[] = [];
 let initialized = false;
 let versions: DesktopVersions | undefined;
@@ -400,10 +401,26 @@ const unsubscribe = window.pspore.subscribe((frame) => {
 
 function applyDesktopFrame(frame: DesktopFrame): void {
   store.applyFrame(frame);
+  reportSelectedSession();
   if (frame.kind === "notification.open" && !frame.sessionId) {
     setPanelState("inspector", true);
     selectInspectorTab("activity");
   }
+}
+
+function reportSelectedSession(): void {
+  const { selectedSessionId } = store.snapshot();
+  if (reportedSessionId === selectedSessionId) return;
+  reportedSessionId = selectedSessionId;
+  void window.pspore.reportSelectedSession(selectedSessionId).catch(() => {
+    if (reportedSessionId === selectedSessionId) reportedSessionId = undefined;
+  });
+}
+
+function selectSession(sessionId: string): void {
+  store.selectSession(sessionId);
+  reportSelectedSession();
+  articles.onSessionChanged();
 }
 
 window.addEventListener("beforeunload", unsubscribe, { once: true });
@@ -420,6 +437,7 @@ async function initialize(): Promise<void> {
     articles.onSessionChanged();
     initialized = true;
     for (const frame of queuedFrames.splice(0)) applyDesktopFrame(frame);
+    reportSelectedSession();
     articles.onSessionChanged();
     render();
   } catch (error) {
@@ -497,8 +515,7 @@ function bindStaticActions(): void {
   elements.newSession.addEventListener("click", () => {
     void perform(t("新建会话"), { action: "session.create" }, (result) => {
       if (!isSessionView(result)) throw new Error(t("服务返回了无效的会话"));
-      store.selectSession(result.sessionId);
-      articles.onSessionChanged();
+      selectSession(result.sessionId);
       elements.composerInput.focus();
     });
   });
@@ -1489,8 +1506,7 @@ function createSessionRow(sessionId: string): SessionRowView {
   select.type = "button";
   select.addEventListener("click", () => {
     try {
-      store.selectSession(sessionId);
-      articles.onSessionChanged();
+      selectSession(sessionId);
     } catch (error) {
       store.setNotice(toError(error).message);
     }
@@ -2589,8 +2605,7 @@ function renderNotifications(snapshot: DesktopStoreSnapshot): void {
     if (sessionId) {
       const actions = element("div", "item-actions notification-actions");
       const open = actionButton(t("进入会话"), "ghost-button notification-open", () => {
-        store.selectSession(sessionId);
-        articles.onSessionChanged();
+        selectSession(sessionId);
         render();
       });
       const arrow = element("span", "notification-open-arrow");

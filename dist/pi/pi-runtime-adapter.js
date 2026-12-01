@@ -758,10 +758,11 @@ export class PiRuntimeAdapter {
     #finishItem(record, message) {
         const streaming = record.streaming ?? this.#beginItem(record, message);
         record.streaming = undefined;
+        const stopReason = asRecord(message)["stopReason"];
         return {
             ...toRuntimeMessage(message),
             id: streaming.id,
-            status: "complete",
+            status: stopReason === "error" || stopReason === "aborted" ? stopReason : "complete",
             ts: streaming.startedAt,
         };
     }

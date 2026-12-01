@@ -2,6 +2,7 @@ import { MAX_PUBLISHED_STRING_CHARS } from "../protocol/limits.js";
 import { decodeIndexingSettingsUpdate, } from "../settings/indexing-settings.js";
 import { decodeLlmSettingsUpdate, } from "../settings/llm-settings.js";
 export const DESKTOP_BOOTSTRAP_CHANNEL = "pspore:desktop:bootstrap";
+export const DESKTOP_SESSION_SELECTED_CHANNEL = "pspore:desktop:session:selected";
 export const DESKTOP_RETRY_STARTUP_CHANNEL = "pspore:desktop:startup:retry";
 export const DESKTOP_DISPATCH_CHANNEL = "pspore:desktop:dispatch";
 export const DESKTOP_FRAME_CHANNEL = "pspore:desktop:frame";
@@ -370,6 +371,9 @@ export function decodeArticleExportRequest(value) {
         version: nonNegativeInteger(input["version"], "article export.version", 100),
         format: enumeration(input["format"], ["txt", "md", "docx", "pdf"], "article export.format"),
     };
+}
+export function decodeSelectedSession(value) {
+    return identifier(value, "selected session");
 }
 function identifier(value, path) {
     const text = boundedString(value, path, 128);

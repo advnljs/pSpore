@@ -22,6 +22,7 @@ import {
   DESKTOP_ARTICLE_EXPORT_CHANNEL,
   DESKTOP_OPEN_LOCAL_PATH_CHANNEL,
   DESKTOP_BOOTSTRAP_CHANNEL,
+  DESKTOP_SESSION_SELECTED_CHANNEL,
   DESKTOP_RETRY_STARTUP_CHANNEL,
   DESKTOP_DISPATCH_CHANNEL,
   DESKTOP_FRAME_CHANNEL,
@@ -29,6 +30,7 @@ import {
   DESKTOP_ATTACH_CHANNEL,
   DESKTOP_INDEXING_PICK_CHANNEL,
   decodeAttachmentKind,
+  decodeSelectedSession,
   type DesktopAttachment,
   type DesktopBootstrap,
   type DesktopPlaces,
@@ -266,7 +268,7 @@ interface SmokeReport {
       focusLabel: string | null;
     };
   };
-  ipcProbe: { jobsArray: boolean; rejected: boolean; rejectionMessage: string };
+  ipcProbe: { jobsArray: boolean; rejected: boolean; rejectionMessage: string; invalidSelectionRejected: boolean };
 }
 
 interface ResponsiveLayoutProbe {
@@ -288,6 +290,7 @@ let startup: DesktopStartup;
 let window: BrowserWindow | undefined;
 let bridge: DaemonBridge | undefined;
 let notifications: DesktopNotifications | undefined;
+let selectedSessionId: string | undefined;
 let daemonSupervisor: DaemonSupervisor | undefined;
 let ownedDaemonStartup: Promise<DaemonOwnership> | undefined;
 let systemService: UserService | undefined;
@@ -447,6 +450,7 @@ async function startDesktopAgent(target: BrowserWindow, windowsSmoke: boolean): 
   });
   notifications = new DesktopNotifications({ target, bootstrap: desktopBootstrap,
     open: openDesktopNotification, quit: () => requestShutdown(0), tray: !arguments_.smokeDirectory });
+  if (selectedSessionId !== undefined) notifications.setSelectedSession(selectedSessionId);
   bridge = daemonBridge;
   unsubscribeBridge = daemonBridge.subscribe((frame) => { sendFrame(window, frame); notifications?.receive(frame); });
   daemonBridge.start();
@@ -539,6 +543,7 @@ function showMaximized(target: BrowserWindow | undefined): void {
 
 function installIpc(target: BrowserWindow): void {
   ipcMain.removeHandler(DESKTOP_BOOTSTRAP_CHANNEL);
+  ipcMain.removeHandler(DESKTOP_SESSION_SELECTED_CHANNEL);
   ipcMain.removeHandler(DESKTOP_RETRY_STARTUP_CHANNEL);
   ipcMain.removeHandler(DESKTOP_DISPATCH_CHANNEL);
   ipcMain.removeHandler(DESKTOP_SETTINGS_GET_CHANNEL);
@@ -557,6 +562,12 @@ function installIpc(target: BrowserWindow): void {
     if (next && next !== previous) void rememberLocale(app.getPath("userData"), next);
     notifications?.updateLocale();
     return { ...desktopBootstrap(), places: desktopPlaces() };
+  });
+  ipcMain.handle(DESKTOP_SESSION_SELECTED_CHANNEL, (event, sessionId: unknown) => {
+    assertTrustedSender(event, target.webContents);
+    if (event.senderFrame !== target.webContents.mainFrame) throw new Error("Rejected selection from an untrusted frame");
+    selectedSessionId = decodeSelectedSession(sessionId);
+    notifications?.setSelectedSession(selectedSessionId);
   });
   ipcMain.handle(DESKTOP_RETRY_STARTUP_CHANNEL, async (event) => {
     assertTrustedSender(event, target.webContents);
@@ -755,6 +766,7 @@ async function runSmoke(
   target.setContentSize(1_920, 1_080);
   target.show();
   await waitForRenderer(target, "document.documentElement.dataset.ready === 'true'", 10_000);
+  await waitFor(() => selectedSessionId !== undefined, 5_000);
   await waitFor(() => daemonBridge.bootstrap().connection.phase === "connected", 8_000).catch(() => undefined);
 
   let reconnectVerified = false;
@@ -1357,7 +1369,13 @@ async function runSmoke(
       rejected = true;
       rejectionMessage = String(error?.message || error);
     }
-    return { jobsArray: Array.isArray(jobs), rejected, rejectionMessage };
+    let invalidSelectionRejected = false;
+    try {
+      await window.pspore.reportSelectedSession('');
+    } catch (error) {
+      invalidSelectionRejected = String(error?.message || error).includes('selected session');
+    }
+    return { jobsArray: Array.isArray(jobs), rejected, rejectionMessage, invalidSelectionRejected };
   })()`);
   const report: SmokeReport & { version: 1; capturedAt: string } = {
     version: 1,
@@ -1474,6 +1492,7 @@ function assertSmokeReport(report: SmokeReport, fixture: boolean): void {
     "openLocalPath",
     "pickAttachments",
     "pickIndexDirectory",
+    "reportSelectedSession",
     "retryStartup",
     "saveIndexing",
     "saveSettings",
@@ -1484,6 +1503,7 @@ function assertSmokeReport(report: SmokeReport, fixture: boolean): void {
   }
   if (!report.ipcProbe.jobsArray) failures.push("allowlisted IPC round trip failed");
   if (!report.ipcProbe.rejected || !report.ipcProbe.rejectionMessage.includes("not allowlisted")) failures.push("non-allowlisted IPC was not rejected");
+  if (!report.ipcProbe.invalidSelectionRejected) failures.push("an invalid workspace selection was not rejected");
   if (!report.settings.dialogContained || !report.settings.backgroundInert) failures.push("settings dialog is not contained and modal");
   if (report.settings.apiKeyInputType !== "password" || report.settings.cookieInputType !== "password" || report.settings.returnedSecret) failures.push("settings API exposed an API key or cookie");
   if (report.settings.fieldFontSize < 14) failures.push("settings field font size is below 14px");

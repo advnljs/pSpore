@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { TranscriptItem } from "../../src/domain/runtime.js";
 import { initialKernelState } from "../../src/kernel/state.js";
 import type { NotificationRecord } from "../../src/notifications/notification-service.js";
-import { NotificationFeed, notificationBounds, notificationSession } from "../../src/desktop/notification-model.js";
+import { toEventEnvelope } from "../../src/protocol/schema.js";
+import { NotificationFeed, ReplyCompletionFeed, notificationBounds, notificationSession, shouldPresentNotification } from "../../src/desktop/notification-model.js";
 import { createDesktopSmokeState } from "../../src/desktop/smoke-fixture.js";
 import { DesktopStore } from "../../src/desktop/renderer/store.js";
 
@@ -21,6 +23,75 @@ test("notification feed skips initial history and deduplicates replay while reco
   assert.deepEqual(feed.accept([old]), []);
   assert.deepEqual(feed.accept([old, first, offline]), []);
 });
+
+test("a live notification before the initial bridge snapshot is not folded into history", () => {
+  const feed = new NotificationFeed();
+  const live = notification("live");
+  const snapshot = [notification("old"), live];
+  assert.deepEqual(feed.accept(snapshot, live.id), [live]);
+  assert.deepEqual(feed.accept(snapshot), []);
+});
+
+test("an active workspace suppresses only its current session and notices without a destination", () => {
+  assert.equal(shouldPresentNotification(true, "one", "one"), false);
+  assert.equal(shouldPresentNotification(true, "one", "two"), true);
+  assert.equal(shouldPresentNotification(true, "one", undefined), false);
+  assert.equal(shouldPresentNotification(false, "one", "one"), true);
+  assert.equal(shouldPresentNotification(false, "one", "two"), true);
+  assert.equal(shouldPresentNotification(false, "one", undefined), true);
+});
+
+test("a normal root reply produces one completion after the run settles", () => {
+  const { feed, event, item } = replyFixture();
+  assert.equal(feed.accept(event("run.started")), undefined);
+  assert.equal(feed.accept(event("transcript.item.finished", { item })), undefined);
+  feed.noteNotifications([{ ...notification("other"), source: { kind: "agent", sessionId: "other" } }]);
+  assert.equal(feed.accept(event("run.settled")), "main");
+  assert.equal(feed.accept(event("run.settled")), undefined);
+});
+
+test("a tool notice replaces the automatic completion for only its own run", () => {
+  const { feed, event, item } = replyFixture();
+  feed.accept(event("run.started"));
+  feed.noteNotifications([notification("explicit")]);
+  feed.accept(event("transcript.item.finished", { item }));
+  assert.equal(feed.accept(event("run.settled")), undefined);
+  feed.accept(event("run.started"));
+  feed.accept(event("transcript.item.finished", { item }));
+  assert.equal(feed.accept(event("run.settled")), "main");
+});
+
+test("aborted, failed, tool-only, internal and historical runs do not produce replies", () => {
+  const { feed, event, item } = replyFixture();
+  for (const incomplete of [
+    { ...item, status: "aborted" },
+    { ...item, status: "error" },
+    { ...item, text: "  " },
+    { ...item, toolCalls: [{ id: "tool-call", name: "read", input: "{}" }] },
+  ]) {
+    feed.accept(event("run.started"));
+    feed.accept(event("transcript.item.finished", { item: incomplete }));
+    assert.equal(feed.accept(event("run.settled")), undefined);
+  }
+  feed.accept(event("run.started", { session: { sessionId: "main" } }));
+  feed.accept(event("transcript.item.finished", { item }));
+  assert.equal(feed.accept(event("run.settled")), undefined);
+
+  feed.accept(event("run.started"));
+  feed.accept(event("transcript.item.finished", { item }));
+  feed.reset();
+  assert.equal(feed.accept(event("run.settled")), undefined);
+});
+
+function replyFixture() {
+  const ts = "2026-12-01T00:00:00Z";
+  const item: TranscriptItem = { role: "assistant", text: "The work is ready.", status: "complete", id: "reply", ts };
+  const session = { sessionId: "main", status: "idle", rootSession: { title: "Main", createdAt: ts, updatedAt: ts } };
+  let seq = 0;
+  const event = (type: string, extra = {}) =>
+    toEventEnvelope({ id: String(++seq), ts, durable: true, type, payload: { sessionId: "main", session, ...extra } }, "stream", seq);
+  return { feed: new ReplyCompletionFeed(), event, item };
+}
 
 test("notification route prioritizes explicit target, then agent/run source, and never guesses a missing session", () => {
   const state = createDesktopSmokeState(initialKernelState(), false);
@@ -47,6 +118,10 @@ test("notification navigation uses an existing session and safely ignores delete
   assert.equal(store.snapshot().selectedSessionId, "destination");
   store.applyFrame({ version: 1, kind: "notification.open", sessionId: "deleted" });
   assert.equal(store.snapshot().selectedSessionId, "destination");
+  store.applyFrame({ version: 1, kind: "event", event: toEventEnvelope({
+    id: "removed", ts: notification("removed").ts, durable: true, type: "session.closed", payload: { sessionId: "destination" },
+  }, "stream", 1) });
+  assert.equal(store.snapshot().selectedSessionId, "main");
 });
 
 test("notification placement uses work area including taskbar and negative monitor origins", () => {

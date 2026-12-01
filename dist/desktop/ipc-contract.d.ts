@@ -4,6 +4,7 @@ import { type IndexingSettings, type IndexingSettingsUpdate } from "../settings/
 import { type LlmSettings, type LlmSettingsUpdate, type ModelApi, type ThinkingLevel } from "../settings/llm-settings.js";
 import type { DesktopLocale } from "./i18n.js";
 export declare const DESKTOP_BOOTSTRAP_CHANNEL = "pspore:desktop:bootstrap";
+export declare const DESKTOP_SESSION_SELECTED_CHANNEL = "pspore:desktop:session:selected";
 export declare const DESKTOP_RETRY_STARTUP_CHANNEL = "pspore:desktop:startup:retry";
 export declare const DESKTOP_DISPATCH_CHANNEL = "pspore:desktop:dispatch";
 export declare const DESKTOP_FRAME_CHANNEL = "pspore:desktop:frame";
@@ -237,6 +238,7 @@ export interface DesktopProtocolInvocation {
 export interface DesktopApi {
     /** Reports the window's interface language, which main-process dialogs follow. */
     bootstrap(locale?: DesktopLocale): Promise<DesktopBootstrap>;
+    reportSelectedSession(sessionId: string): Promise<void>;
     retryStartup(): Promise<void>;
     dispatch(command: DesktopCommand): Promise<unknown>;
     getSettings(): Promise<DesktopLlmSettings>;
@@ -290,4 +292,5 @@ export declare function toProtocolInvocation(command: DesktopCommand, paths: {
     stagingPath(name: string): string;
 }): DesktopProtocolInvocation;
 export declare function decodeArticleExportRequest(value: unknown): ArticleExportRequest;
+export declare function decodeSelectedSession(value: unknown): string;
 //# sourceMappingURL=ipc-contract.d.ts.map

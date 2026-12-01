@@ -19,6 +19,7 @@ import { animateMessagesIn, animateTranscriptHero, crossfadeText, flipStatusChip
 import { CONNECTION_SETTLE_MS, DesktopStore } from "./store.js";
 import { LANGUAGE_SWITCH, locale, saveLocalePreference, t, translateStaticDocument } from "./i18n.js";
 const store = new DesktopStore();
+let reportedSessionId;
 const queuedFrames = [];
 let initialized = false;
 let versions;
@@ -300,10 +301,26 @@ const unsubscribe = window.pspore.subscribe((frame) => {
 });
 function applyDesktopFrame(frame) {
     store.applyFrame(frame);
+    reportSelectedSession();
     if (frame.kind === "notification.open" && !frame.sessionId) {
         setPanelState("inspector", true);
         selectInspectorTab("activity");
     }
+}
+function reportSelectedSession() {
+    const { selectedSessionId } = store.snapshot();
+    if (reportedSessionId === selectedSessionId)
+        return;
+    reportedSessionId = selectedSessionId;
+    void window.pspore.reportSelectedSession(selectedSessionId).catch(() => {
+        if (reportedSessionId === selectedSessionId)
+            reportedSessionId = undefined;
+    });
+}
+function selectSession(sessionId) {
+    store.selectSession(sessionId);
+    reportSelectedSession();
+    articles.onSessionChanged();
 }
 window.addEventListener("beforeunload", unsubscribe, { once: true });
 void initialize();
@@ -318,6 +335,7 @@ async function initialize() {
         initialized = true;
         for (const frame of queuedFrames.splice(0))
             applyDesktopFrame(frame);
+        reportSelectedSession();
         articles.onSessionChanged();
         render();
     }
@@ -401,8 +419,7 @@ function bindStaticActions() {
         void perform(t("新建会话"), { action: "session.create" }, (result) => {
             if (!isSessionView(result))
                 throw new Error(t("服务返回了无效的会话"));
-            store.selectSession(result.sessionId);
-            articles.onSessionChanged();
+            selectSession(result.sessionId);
             elements.composerInput.focus();
         });
     });
@@ -1405,8 +1422,7 @@ function createSessionRow(sessionId) {
     select.type = "button";
     select.addEventListener("click", () => {
         try {
-            store.selectSession(sessionId);
-            articles.onSessionChanged();
+            selectSession(sessionId);
         }
         catch (error) {
             store.setNotice(toError(error).message);
@@ -2492,8 +2508,7 @@ function renderNotifications(snapshot) {
         if (sessionId) {
             const actions = element("div", "item-actions notification-actions");
             const open = actionButton(t("进入会话"), "ghost-button notification-open", () => {
-                store.selectSession(sessionId);
-                articles.onSessionChanged();
+                selectSession(sessionId);
                 render();
             });
             const arrow = element("span", "notification-open-arrow");

@@ -1,9 +1,9 @@
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { BrowserWindow, ipcMain, Menu, screen, Tray } from "electron";
-import { NotificationFeed, notificationBounds, notificationSession } from "./notification-model.js";
+import { NotificationFeed, ReplyCompletionFeed, notificationBounds, notificationSession, shouldPresentNotification } from "./notification-model.js";
 import { DESKTOP_ICON, isTrustedRendererUrl } from "./security.js";
 import { hardenWindow } from "./window-security.js";
-import { interfaceLocale } from "./main-i18n.js";
+import { interfaceLocale, mt } from "./main-i18n.js";
 import { waitForRenderer } from "./renderer-diagnostics.js";
 import { DESKTOP_FRAME_CHANNEL } from "./ipc-contract.js";
 const CURRENT = "pspore:notification:current";
@@ -26,6 +26,7 @@ export async function openNotificationTarget(target, bootstrap, sessionId) {
 /** A small independent shell stays alive while the workspace is hidden. */
 export class DesktopNotifications {
     #feed = new NotificationFeed();
+    #replies = new ReplyCompletionFeed();
     #target;
     #bootstrap;
     #open;
@@ -38,6 +39,7 @@ export class DesktopNotifications {
     #count = 0;
     #disposed = false;
     #loading;
+    #selectedSessionId;
     constructor(options) {
         this.#target = options.target;
         this.#bootstrap = options.bootstrap;
@@ -61,12 +63,13 @@ export class DesktopNotifications {
                 const state = this.#bootstrap().snapshot;
                 const sessionId = state ? notificationSession(this.#record, state) : undefined;
                 await this.#open(sessionId);
-                this.dismiss();
+                if (this.#card?.id === id)
+                    this.dismiss();
             }
             else
                 throw new Error("Unknown notification action");
         });
-        this.#target.on("focus", this.#onFocus);
+        this.#target.on("focus", this.#dismissIfRead);
         screen.on("display-metrics-changed", this.#position);
         screen.on("display-removed", this.#position);
         if (options.tray !== false) {
@@ -75,6 +78,10 @@ export class DesktopNotifications {
             this.#tray.on("click", () => { void this.#open().catch(this.#reportError); });
             this.updateLocale();
         }
+    }
+    setSelectedSession(sessionId) {
+        this.#selectedSessionId = sessionId;
+        this.#dismissIfRead();
     }
     updateLocale() {
         const en = interfaceLocale() === "en";
@@ -93,16 +100,41 @@ export class DesktopNotifications {
         this.#target.hide();
     }
     receive(frame) {
-        if (this.#disposed || (frame.kind !== "snapshot" && !(frame.kind === "event" && frame.event.type === "notification.created")))
+        if (this.#disposed)
             return;
-        const state = frame.kind === "snapshot" ? frame.snapshot : this.#bootstrap().snapshot;
+        if (frame.kind === "connection" && frame.connection.phase === "disconnected")
+            this.#replies.reset();
+        if (frame.kind === "snapshot" || (frame.kind === "event" && frame.event.type === "notification.created")) {
+            const state = frame.kind === "snapshot" ? frame.snapshot : this.#bootstrap().snapshot;
+            if (!state)
+                return;
+            const live = frame.kind === "event" ? frame.event.payload : undefined;
+            const fresh = this.#feed.accept(state.notifications, live?.notification.id);
+            this.#replies.noteNotifications(fresh);
+            this.#present(fresh, state);
+            return;
+        }
+        if (frame.kind !== "event")
+            return;
+        const sessionId = this.#replies.accept(frame.event);
+        if (!sessionId)
+            return;
+        const state = this.#bootstrap().snapshot;
         if (!state)
             return;
-        const fresh = this.#feed.accept(state.notifications);
-        if (!fresh.length || this.#workspaceActive())
+        this.#present([{
+                version: 1, id: frame.event.id, ts: frame.event.ts, level: "success",
+                title: mt("回复已完成"), body: mt("打开会话查看回复。"),
+                source: { kind: "agent", sessionId }, target: { kind: "session", sessionId },
+            }], state);
+    }
+    #present(records, state) {
+        const active = this.#workspaceActive();
+        const eligible = records.filter((record) => this.#canPresent(record, state, active));
+        const record = eligible.at(-1);
+        if (!record)
             return;
-        const record = fresh.at(-1);
-        this.#count += fresh.length;
+        this.#count += eligible.length;
         this.#record = record;
         this.#card = this.#makeCard(record, state);
         void this.#show().catch(this.#reportError);
@@ -118,7 +150,7 @@ export class DesktopNotifications {
     dispose() {
         this.#disposed = true;
         this.dismiss();
-        this.#target.removeListener("focus", this.#onFocus);
+        this.#target.removeListener("focus", this.#dismissIfRead);
         screen.removeListener("display-metrics-changed", this.#position);
         screen.removeListener("display-removed", this.#position);
         ipcMain.removeHandler(CURRENT);
@@ -138,7 +170,7 @@ export class DesktopNotifications {
         if (!this.#popup || this.#popup.isDestroyed()) {
             const path = fileURLToPath(new URL("./notification/index.html", import.meta.url));
             this.#popup = new BrowserWindow({
-                ...notificationBounds(screen.getDisplayMatching(this.#target.getBounds()).workArea),
+                ...this.#bounds(),
                 show: false, frame: false, transparent: true, backgroundColor: "#00000000",
                 resizable: false, maximizable: false, minimizable: false, fullscreenable: false,
                 alwaysOnTop: true, skipTaskbar: true, autoHideMenuBar: true,
@@ -156,9 +188,10 @@ export class DesktopNotifications {
             this.#loading = this.#popup.loadFile(path);
         }
         await this.#loading;
-        if (this.#disposed || !this.#card || this.#popup.isDestroyed())
+        if (this.#disposed || !this.#card || !this.#record || this.#popup.isDestroyed())
             return;
-        if (this.#workspaceActive()) {
+        const state = this.#bootstrap().snapshot;
+        if (!state || !this.#canPresent(this.#record, state, this.#workspaceActive())) {
             this.dismiss();
             return;
         }
@@ -170,10 +203,23 @@ export class DesktopNotifications {
     #position = () => {
         if (!this.#popup || this.#popup.isDestroyed() || this.#target.isDestroyed())
             return;
-        this.#popup.setBounds(notificationBounds(screen.getDisplayMatching(this.#target.getBounds()).workArea));
+        this.#popup.setBounds(this.#bounds());
     };
+    #bounds() {
+        const bounds = this.#target.isMinimized() ? this.#target.getNormalBounds() : this.#target.getBounds();
+        return notificationBounds(screen.getDisplayMatching(bounds).workArea);
+    }
     #workspaceActive() { return this.#target.isVisible() && !this.#target.isMinimized() && this.#target.isFocused(); }
-    #onFocus = () => { this.dismiss(); };
+    #canPresent(record, state, active) {
+        return shouldPresentNotification(active, this.#selectedSessionId, notificationSession(record, state));
+    }
+    #dismissIfRead = () => {
+        if (!this.#record || !this.#workspaceActive())
+            return;
+        const state = this.#bootstrap().snapshot;
+        if (state && !this.#canPresent(this.#record, state, true))
+            this.dismiss();
+    };
     #clearTimer() { if (this.#timer)
         clearTimeout(this.#timer); this.#timer = undefined; }
     #startTimer() { this.#clearTimer(); if (this.#card)

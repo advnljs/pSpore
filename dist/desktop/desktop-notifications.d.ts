@@ -11,6 +11,7 @@ export declare class DesktopNotifications {
         quit: () => void;
         tray?: boolean;
     });
+    setSelectedSession(sessionId: string): void;
     updateLocale(): void;
     /** Closing hides the workspace; an explicit app/tray quit still tears down. */
     hideOnClose(event: {

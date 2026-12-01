@@ -63,6 +63,8 @@ export const MAIN_EN_MESSAGES: Readonly<Record<string, string>> = Object.freeze(
   "正在整理工作空间": "Getting your workspace ready",
   "本地助手启动失败。{message}": "The local assistant could not start. {message}",
   "工作空间正在初始化。": "The workspace is being initialized.",
+  "回复已完成": "Reply ready",
+  "打开会话查看回复。": "Open the conversation to read the reply.",
   "请等待设置保存完成再重试。": "Try again once settings have been saved.",
   " 尚未选择索引目录，索引不会运行。": " No folders are chosen yet, so indexing will not run.",
   " 本次发行版未包含索引程序，索引不会运行。": " This release does not include the indexer, so indexing will not run.",

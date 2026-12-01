@@ -143,12 +143,12 @@ The desktop app uses the same service as the TUI. It also adds a few things of i
 - **English or Chinese.** The interface follows your system language. To switch, click the
   **EN** / **中** button in the top bar; the app remembers your choice.
 
-- **Notifications while you work elsewhere.** Closing the window keeps pSpore in the system
-  tray. Agent notifications and scheduled task updates appear in a small bottom-right card
-  while the workspace is hidden, minimized, or out of focus. **Open session** returns to the
-  conversation; hover to keep the card visible. New updates share one card, and notification
-  history stays in the Activity panel. Use **Quit pSpore** in the tray to stop desktop popups;
-  the background service continues running. Start the desktop app once to enable this receiver.
+- **Desktop notifications.** While the window is minimized, hidden in the tray, or out of focus,
+  a card appears when a reply is ready or an agent or scheduled task sends a notification. You
+  also see updates from other conversations while reading the current one. The card leaves
+  focus where it is. Click **Open session** to go to its conversation, or hover to keep it visible.
+  Agent and scheduled-task notifications remain in the Activity panel. Closing the window keeps
+  pSpore in the tray. **Quit pSpore** stops desktop popups while the background service continues.
 
 - **Tool steps you can open.** While a run is in progress, its thinking and tool calls stay
   open. When it finishes they fold into one summary line, and you can open them again whenever

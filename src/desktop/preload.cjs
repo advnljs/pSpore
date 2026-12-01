@@ -3,6 +3,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 const BOOTSTRAP_CHANNEL = "pspore:desktop:bootstrap";
+const SESSION_SELECTED_CHANNEL = "pspore:desktop:session:selected";
 const RETRY_STARTUP_CHANNEL = "pspore:desktop:startup:retry";
 const DISPATCH_CHANNEL = "pspore:desktop:dispatch";
 const FRAME_CHANNEL = "pspore:desktop:frame";
@@ -18,6 +19,9 @@ const OPEN_LOCAL_PATH_CHANNEL = "pspore:desktop:open-local-path";
 const api = Object.freeze({
   bootstrap(locale) {
     return ipcRenderer.invoke(BOOTSTRAP_CHANNEL, locale === "en" || locale === "zh-CN" ? locale : undefined);
+  },
+  reportSelectedSession(sessionId) {
+    return ipcRenderer.invoke(SESSION_SELECTED_CHANNEL, sessionId);
   },
   retryStartup() {
     return ipcRenderer.invoke(RETRY_STARTUP_CHANNEL);

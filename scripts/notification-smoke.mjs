@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { demoModel } from "./readme-demo.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -16,7 +17,11 @@ async function waitFor(check, label) {
 
 if (!process.versions.electron) {
   const flags = ["--lang=zh-CN", ...(process.env.PSPORE_ELECTRON_NO_SANDBOX === "1" ? ["--no-sandbox", "--disable-dev-shm-usage"] : [])];
-  const child = spawn("xvfb-run", ["-a", "-s", "-screen 0 2048x1200x24", createRequire(import.meta.url)("electron"), ...flags, fileURLToPath(import.meta.url)], { cwd: root, env: process.env, stdio: "inherit" });
+  const electron = createRequire(import.meta.url)("electron");
+  const args = [...flags, fileURLToPath(import.meta.url)];
+  const child = process.platform === "linux"
+    ? spawn("xvfb-run", ["-a", "-s", "-screen 0 2048x1200x24", electron, ...args], { cwd: root, env: process.env, stdio: "inherit" })
+    : spawn(electron, args, { cwd: root, env: process.env, stdio: "inherit" });
   const timer = process.env.PSPORE_SMOKE_KEEP_OPEN === "1" ? undefined : setTimeout(() => child.kill("SIGTERM"), 150_000);
   child.once("error", (error) => { clearTimeout(timer); console.error(error); process.exitCode = 1; });
   child.once("exit", (code) => { clearTimeout(timer); process.exitCode = code ?? 1; });
@@ -42,13 +47,14 @@ async function run() {
   await mkdir(output, { recursive: true });
   app.setPath("userData", join(home, "electron"));
   const report = { viewport: { width: 1920, height: 1080 }, home, checks: [], captures: [] };
-  let daemon, bridge, controller, target, service;
+  let daemon, bridge, controller, target, service, model, selectedSession;
   const errors = [];
   let retained = false;
   try {
     const { paths } = await initializePsporeHome(home);
+    model = await demoModel([{ reasoning: "", text: ["Notification acceptance reply."] }]);
     await new LlmSettingsService(home, paths).save({ provider: "custom-openai", model: "notification-demo", customModel: true,
-      api: "openai-completions", baseUrl: "http://127.0.0.1:9/v1", thinking: "off", permissionMode: "ask_risky",
+      api: "openai-completions", baseUrl: `http://127.0.0.1:${model.port}/v1`, thinking: "off", permissionMode: "ask_risky",
       apiKey: "local-test-placeholder", clearApiKey: false, clearCookie: false });
     daemon = await PsporeDaemon.start({ home });
     service = new NotificationService({ path: join(daemon.paths.events, "notification-smoke.jsonl"), recoveryDirectory: join(daemon.paths.artifacts, "recovery"),
@@ -67,6 +73,10 @@ async function run() {
     const other = await bridge.dispatch({ action: "session.create", title: "另一个会话" });
     ipcMain.handle("pspore:desktop:bootstrap", () => bridge.bootstrap());
     ipcMain.handle("pspore:desktop:dispatch", (_event, command) => bridge.dispatch(command));
+    ipcMain.handle("pspore:desktop:session:selected", (_event, id) => {
+      controller.setSelectedSession(id);
+      selectedSession = id;
+    });
     target = new BrowserWindow(desktopWindowOptions(join(root, "dist/desktop/preload.cjs")));
     target.setContentSize(1920, 1080);
     target.webContents.on("console-message", (_event, level, message) => { if (level >= 3) errors.push(message); });
@@ -110,8 +120,24 @@ async function run() {
     };
     assert.equal(visible(), false); check("initial history is silent");
     await waitFor(() => target.isFocused(), "main focused");
-    await notify("Already reading"); await delay(250);
+    await openNotificationTarget(target, () => bridge.bootstrap(), destination.sessionId);
+    await waitFor(() => selectedSession === destination.sessionId, "renderer selected the destination session");
+    await notify("Already reading", { source: { kind: "agent", sessionId: destination.sessionId } }); await delay(250);
     assert.equal(visible(), false); check("focused workspace suppresses popup");
+    await notify("Another conversation", { source: { kind: "agent", sessionId: other.sessionId } });
+    await popupReady("Another conversation");
+    assert.equal(target.isFocused(), true); assert.equal(popup().isFocused(), false);
+    assert.equal(selectedSession, destination.sessionId);
+    await capture("foreground-other-session");
+    await click(popup(), "#open");
+    await waitFor(() => selectedSession === other.sessionId && !visible(), "click selected the other conversation");
+    check("foreground notification opens its own session only when clicked");
+    await bridge.dispatch({ action: "prompt", sessionId: destination.sessionId, text: "Finish the reply in the other conversation." });
+    await popupReady("回复已完成");
+    assert.equal(target.isFocused(), true); assert.equal(selectedSession, other.sessionId);
+    await click(popup(), "#dismiss");
+    assert.equal(selectedSession, other.sessionId);
+    check("a completed reply in another conversation notifies the focused workspace without switching it");
     const otherApp = new BrowserWindow({ width: 320, height: 240, title: "Demo application",
       webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
     await otherApp.loadURL("data:text/html,<title>Demo application</title><p>Working in another application</p>");
@@ -194,9 +220,20 @@ async function run() {
     target.minimize(); await waitFor(() => target.isMinimized(), "minimized");
     await notify("Minimized workspace", { source: { kind: "agent", sessionId: destination.sessionId } });
     await popupReady("Minimized workspace");
+    assert.equal(target.isMinimized(), true); assert.equal(popup().isFocused(), false);
     await click(popup(), "#open");
-    await waitFor(() => !target.isMinimized() && target.isVisible(), "restored");
+    await waitFor(() => !target.isMinimized() && target.isVisible() && selectedSession === destination.sessionId, "restored");
     check("minimized workspace restores");
+    target.minimize(); await waitFor(() => target.isMinimized(), "minimized before a regular reply");
+    await bridge.dispatch({ action: "prompt", sessionId: destination.sessionId, text: "Send the acceptance reply." });
+    await popupReady("Reply ready");
+    assert.equal(target.isMinimized(), true); assert.equal(popup().isFocused(), false);
+    assert.equal(selectedSession, destination.sessionId);
+    await capture("minimized-ordinary-reply");
+    await click(popup(), "#open");
+    await waitFor(() => !target.isMinimized() && target.isVisible() && selectedSession === destination.sessionId, "ordinary reply opened");
+    assert.deepEqual(model.errors, []);
+    check("a regular streamed reply notifies the minimized window without restoring it until clicked");
     assert.deepEqual(errors, []);
     await writeFile(join(output, "report.json"), JSON.stringify(report, null, 2));
     console.log(`Notification smoke passed: ${output}`);
@@ -211,7 +248,7 @@ async function run() {
       return;
     }
   } finally {
-    if (!retained) { controller?.dispose(); await bridge?.stop(); await daemon?.stop(); }
+    if (!retained) { controller?.dispose(); await bridge?.stop(); await daemon?.stop(); await model?.close(); }
   }
   app.exit(0);
 }

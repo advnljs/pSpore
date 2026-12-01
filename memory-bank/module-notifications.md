@@ -1,5 +1,11 @@
 # Module: Notifications
 
+## 2026-12-01 前台跨会话与任务栏最小化
+
+桌面渲染进程把实际选中的会话标识报告给主进程。工作区在前台时，主进程比较通知目的地与选中会话。窗口最小化或失焦时显示新提示，点击后才恢复窗口并跳转。普通根对话成功完成时显示一般性提醒，卡片不含回复正文；同一次回复已通过 Agent 主动通知时只提示一次。Agent 通知和定时任务继续使用原有的持久通知通道。
+
+`scripts/notification-smoke.mjs` 在 Linux 和 Windows 复用相同的 Electron 断言，覆盖前台同/异会话、最小化、托盘、焦点和打开原会话，并以回环模型经真实 Daemon 完成普通回复。Linux 1920×1080 验收记录位于 `.cache/win10-gui/evidence/0.1.53/notifications-linux/`。
+
 ## 2026-11-24 通知卡片配色统一
 
 - `notification/styles.css` 改用主界面 Cobalt Paper 色值（浅色 accent #2563eb、深色 #5f8dff 配深色文字），级别色复用 live/honey/rust，倒计时条随级别着色；时间与计数为胶囊，`#count` 为空时隐藏。来源图标由 `↳` 改为内联 SVG 对话气泡（CSP 不变）。

@@ -16,6 +16,7 @@ import {
 import type { DesktopLocale } from "./i18n.js";
 
 export const DESKTOP_BOOTSTRAP_CHANNEL = "pspore:desktop:bootstrap";
+export const DESKTOP_SESSION_SELECTED_CHANNEL = "pspore:desktop:session:selected";
 export const DESKTOP_RETRY_STARTUP_CHANNEL = "pspore:desktop:startup:retry";
 export const DESKTOP_DISPATCH_CHANNEL = "pspore:desktop:dispatch";
 export const DESKTOP_FRAME_CHANNEL = "pspore:desktop:frame";
@@ -164,6 +165,7 @@ export interface DesktopProtocolInvocation {
 export interface DesktopApi {
   /** Reports the window's interface language, which main-process dialogs follow. */
   bootstrap(locale?: DesktopLocale): Promise<DesktopBootstrap>;
+  reportSelectedSession(sessionId: string): Promise<void>;
   retryStartup(): Promise<void>;
   dispatch(command: DesktopCommand): Promise<unknown>;
   getSettings(): Promise<DesktopLlmSettings>;
@@ -562,6 +564,10 @@ export function decodeArticleExportRequest(value: unknown): ArticleExportRequest
     version: nonNegativeInteger(input["version"], "article export.version", 100),
     format: enumeration(input["format"], ["txt", "md", "docx", "pdf"], "article export.format"),
   };
+}
+
+export function decodeSelectedSession(value: unknown): string {
+  return identifier(value, "selected session");
 }
 
 function identifier(value: unknown, path: string): string {
