@@ -275,6 +275,7 @@ jobs:
             "### Windows 10 x64 preview" \
             "" \
             "- Portable desktop: \`pspore-desktop-${VERSION}-win32-x64.zip\`" \
+            "- Extract to a short writable folder such as \`D:\\Apps\`; the ZIP includes its own pSpore folder. Some Windows 10 extractors stop at 260 characters." \
             "- Extract the ZIP, open \`pSpore.exe\`, or run \`Create Desktop Shortcut.cmd\` to add a desktop shortcut." \
             "" \
             "### Linux install and upgrade" \
