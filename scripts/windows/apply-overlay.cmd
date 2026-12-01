@@ -27,8 +27,8 @@ chcp 65001 >nul
  "$script = Join-Path $env:PSPORE_OVERLAY_SOURCE 'apply-overlay.mjs';" ^
  "$expected = '__PSPORE_EMBEDDED_NODE_SHA256__';" ^
  "if ($expected -cnotmatch '^[0-9a-f]{64}$' -or !(Test-Path -LiteralPath $embedded -PathType Leaf) -or (Get-FileHash -LiteralPath $embedded -Algorithm SHA256).Hash -ne $expected) { throw 'Choose a compatible pSpore installation or download the full Windows portable ZIP.' };" ^
- "$updaterArgs = if ($rollback) { @('--rollback',$target) } else { @($target) };" ^
- "& $embedded $script @updaterArgs; exit $LASTEXITCODE"
+ "if ($rollback) { & $embedded $script '--rollback' $target } else { & $embedded $script $target };" ^
+ "exit $LASTEXITCODE"
 set "PSPORE_OVERLAY_EXIT=%errorlevel%"
 if "%PSPORE_OVERLAY_EXIT%"=="2" exit /b 0
 if not defined PSPORE_OVERLAY_NO_PAUSE if not defined PSPORE_OVERLAY_ARGUMENT_ONE if not defined PSPORE_OVERLAY_TARGET pause

@@ -299,7 +299,7 @@ restart_matching_services() {
   unit_exec="${EXEC//%/%%}"
   unit_exec="${unit_exec//\\/\\\\}"
   unit_exec="${unit_exec//\"/\\\"}"
-  [[ -d "$unit_dir" ]] || return
+  [[ -d "$unit_dir" ]] || return 0
   for unit_path in "$unit_dir"/pspore*.service; do
     [[ -f "$unit_path" ]] || continue
     if grep -Fq "$unit_exec" "$unit_path"; then

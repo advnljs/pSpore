@@ -284,16 +284,19 @@ test("overlay upgrade rejects a tampered payload before changing the install", a
   }
 });
 
-test("overlay upgrade accepts a matching Linux ARM64 runtime", async () => {
+test("overlay upgrade completes on Linux ARM64 before a user service exists", async () => {
   const fixture = await createOverlayFixture("arm64");
   try {
+    await rm(join(fixture.environment["XDG_CONFIG_HOME"]!, "systemd"), { recursive: true });
     const result = await execFileAsync("bash", [fixture.updater, fixture.target], {
       env: fixture.environment,
       maxBuffer: 2_000_000,
     });
+    assert.match(result.stdout, /\[\s*100%\] 升级完成/);
     assert.match(result.stdout, /升级成功/);
     assert.match(result.stdout, /Electron 运行时: 43\.3\.0 \(linux\/arm64/);
     assert.equal(await readFile(join(fixture.target, "resources", "app.asar"), "utf8"), "version=0.1.6\n");
+    assert.equal(await readFile(fixture.systemctlLog, "utf8"), "");
   } finally {
     await rm(fixture.root, { recursive: true, force: true });
   }
