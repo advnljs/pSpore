@@ -1,5 +1,9 @@
 # Architecture
 
+## 2026-12-01 桌面启动时序
+
+Electron 工作区首次绘制和键盘输入独立于私有目录检查、用户服务及模型连接。共享桥接协议仍是发送命令和呈现会话的权威来源。连接前的输入仅保存在当前窗口，后端就绪后由用户明确发送。
+
 公共策略由 `PolicyEngine` 处理授权模式、规则优先级、目标通配和通用风险。解释器的语法风险与显式执行拒绝适用范围由 `shell/host-policy.ts` 提供。规则绝对路径的大小写与分隔符等价性由 `platform/local-filesystem.ts` 提供。
 
 文件工具共用编辑、摘要、检索和权限流程。文件名比较、glob 语法和只读打开标志由 `platform/local-filesystem.ts` 提供。独立搜索适配器选择 Windows 的 Node 实现或 POSIX 的 ripgrep；模型收到的解释器说明由 shell 接口提供。

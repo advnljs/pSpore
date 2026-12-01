@@ -57,8 +57,9 @@
       </header>
 
       <div id="connection-banner" class="connection-banner" role="status">
-        <span class="spinner" aria-hidden="true"></span>
+        <span id="connection-spinner" class="spinner" aria-hidden="true"></span>
         <span id="connection-message">正在连接本地守护进程…</span>
+        <button id="connection-retry-button" class="ghost-button" type="button" hidden>重试启动</button>
       </div>
 
       <main id="main-workspace" class="workspace-grid">
@@ -128,7 +129,7 @@
                 </button>
                 <button id="open-article-button" class="ghost-button article-reopen" type="button" hidden>文稿</button>
               <span id="session-status" class="status-chip idle">IDLE</span>
-              <span id="model-name" class="muted">未配置模型</span>
+              <span id="model-name" class="muted"></span>
               </div>
             </div>
             <div id="session-search" class="session-search" role="search" hidden>
@@ -180,7 +181,7 @@
                   </button>
                   <button id="compact-button" class="ghost-button" type="button">压缩上下文</button>
                   <button id="abort-button" class="danger-ghost-button" type="button">中止</button>
-                  <button id="send-button" class="primary-button" type="submit" title="Enter 发送 · Shift+Enter 或 Ctrl+Enter 换行">发送 <kbd>↵</kbd></button>
+                  <button id="send-button" class="primary-button" type="submit" title="Enter 发送 · Shift+Enter 或 Ctrl+Enter 换行" disabled>发送 <kbd>↵</kbd></button>
                 </div>
               </div>
             </form>

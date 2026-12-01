@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { access, cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
@@ -30,6 +30,7 @@ let succeeded = false;
 
 try {
   await verifyEarlyStartup();
+  await verifyEarlyDraft();
   await seedWorkspaceSkills(temporaryHome);
   await seedWorkspaceSkills(ownedHome);
   await seedArticle(temporaryHome);
@@ -145,6 +146,91 @@ async function verifyEarlyStartup() {
     ...electronFlags, join(isolated, "main.js"), "--smoke-dir", output], electronTimeoutMs);
   await verifyStartup(output);
   process.stdout.write("Early startup passed: the painted loading window precedes application module evaluation.\n");
+}
+
+// Keep the production window, renderer and IPC. Only the isolated copy's
+// service adapter is replaced, so the test can type before starting its Agent.
+async function verifyEarlyDraft() {
+  const isolated = join(temporaryHome, "early-draft");
+  const dist = join(isolated, "dist");
+  await mkdir(isolated);
+  await cp(join(root, "dist"), dist, { recursive: true });
+  await symlink(join(root, "node_modules"), join(isolated, "node_modules"), "dir");
+  await writeFile(join(isolated, "package.json"), JSON.stringify({ type: "module" }));
+  await writeFile(join(isolated, "probe.js"), `
+    import { ipcMain } from "electron";
+    import { DESKTOP_DISPATCH_CHANNEL } from "./dist/desktop/ipc-contract.js";
+    const handle = ipcMain.handle.bind(ipcMain);
+    globalThis.earlyDraftPrompts = 0;
+    ipcMain.handle = (channel, handler) => handle(channel, (event, ...args) => {
+      if (channel === DESKTOP_DISPATCH_CHANNEL && args[0]?.action === "prompt") globalThis.earlyDraftPrompts++;
+      return handler(event, ...args);
+    });
+    await import("./dist/desktop/main.js");
+  `);
+  await writeFile(join(dist, "service/user-service.js"), `
+    import assert from "node:assert/strict";
+    import { app, BrowserWindow } from "electron";
+    import { DaemonSupervisor } from "../daemon/supervisor.js";
+    import { waitForRenderer } from "../desktop/renderer-diagnostics.js";
+
+    const draft = "Draft before the local Agent starts";
+    const value = "document.querySelector('#composer-input').value";
+    function focusComposer() {
+      const input = document.querySelector("#composer-input");
+      const send = document.querySelector("#send-button");
+      if (!input || !input.getClientRects().length || input.disabled || input.readOnly || !send?.disabled) return false;
+      input.focus();
+      input.addEventListener("keyup", event => {
+        if (event.key === "Enter" && event.isTrusted) input.dataset.probeEnter = "true";
+      }, { once: true });
+      return document.activeElement === input;
+    }
+    export function createUserService(home) {
+      const agent = new DaemonSupervisor({ home });
+      async function finish(code) {
+        try { await agent.stop(); } finally { app.exit(code); }
+      }
+      async function fail(error) {
+        console.error(error);
+        await finish(1);
+      }
+      return { async ensureRunning() {
+        try {
+          const target = BrowserWindow.getAllWindows().find((window) => window.webContents.getURL().endsWith("/renderer/index.html"));
+          assert.ok(target?.isVisible(), "The workspace must be visible before starting the Agent");
+          target.focus();
+          const contents = target.webContents;
+          contents.focus();
+          assert.ok(await contents.executeJavaScript("(" + focusComposer + ")()"),
+            "The visible composer must accept a draft while Send is disabled");
+          await contents.insertText(draft);
+          assert.equal(await contents.executeJavaScript(value), draft);
+          contents.sendInputEvent({ type: "keyDown", keyCode: "Enter" });
+          contents.sendInputEvent({ type: "keyUp", keyCode: "Enter" });
+          await waitForRenderer(target, "document.querySelector('#composer-input').dataset.probeEnter === 'true'", 5_000);
+          assert.equal(await contents.executeJavaScript(value), draft);
+          assert.equal(globalThis.earlyDraftPrompts, 0, "Early Enter must not submit a prompt");
+
+          await agent.start();
+          void (async () => {
+            await waitForRenderer(target, "document.querySelector('.connection-badge').classList.contains('connected')", 15_000);
+            assert.equal(await contents.executeJavaScript(value), draft);
+            assert.equal(globalThis.earlyDraftPrompts, 0, "Connecting must not send the saved draft");
+            await contents.executeJavaScript("document.querySelector('#composer-input').value = ''");
+            await finish(0);
+          })().catch(fail);
+          return { active: true };
+        } catch (error) {
+          await fail(error);
+          throw error;
+        }
+      } };
+    }
+  `);
+  await run("xvfb-run", ["-a", "-s", "-screen 0 1920x1080x24", electron, ...electronFlags, join(isolated, "probe.js"),
+    "--home", join(isolated, "home"), "--user-data-dir=" + join(isolated, "profile")], electronTimeoutMs);
+  process.stdout.write("Early draft passed: the visible workspace accepts typing, does not send early, and preserves the draft on connection.\n");
 }
 
 async function verifyStartup(directory) {

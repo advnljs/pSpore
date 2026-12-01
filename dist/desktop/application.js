@@ -2,25 +2,14 @@ import { mkdir, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, screen } from "electron";
-import { ArticleStore } from "../articles/store.js";
-import { resolvePsporeHome } from "../config/config.js";
-import { serviceLaunchSpec } from "../service/service-launch.js";
-import { createUserService } from "../service/user-service.js";
-import { IndexingSettingsService } from "../settings/indexing-settings-service.js";
-import { createProcessModelValidator } from "../settings/llm-model-validator-process.js";
-import { LlmSettingsService } from "../settings/llm-settings-service.js";
 import { BYPASS_PERMISSION_MODE } from "../settings/llm-settings.js";
-import { initializePsporeHome } from "../storage/home.js";
 import { PI_VERSION, PSPORE_VERSION } from "../version.js";
-import { exportArticleFile } from "./article-export.js";
 import { decodeLocalPathRequest, resolveLocalPath } from "./local-path.js";
 import { openLocalItem, revealLocalItem } from "./system-open.js";
-import { DaemonBridge } from "./daemon-bridge.js";
 import { DesktopNotifications, openNotificationTarget } from "./desktop-notifications.js";
-import { DESKTOP_ARTICLE_EXPORT_CHANNEL, DESKTOP_OPEN_LOCAL_PATH_CHANNEL, DESKTOP_BOOTSTRAP_CHANNEL, DESKTOP_DISPATCH_CHANNEL, DESKTOP_FRAME_CHANNEL, DESKTOP_INDEXING_GET_CHANNEL, DESKTOP_ATTACH_CHANNEL, DESKTOP_INDEXING_PICK_CHANNEL, decodeAttachmentKind, DESKTOP_INDEXING_SAVE_CHANNEL, DESKTOP_SETTINGS_GET_CHANNEL, DESKTOP_SETTINGS_SAVE_CHANNEL, decodeArticleExportRequest, decodeDesktopIndexingSettingsUpdate, decodeDesktopLlmSettingsUpdate, } from "./ipc-contract.js";
+import { DAEMON_NOT_CONNECTED_MESSAGE, DESKTOP_ARTICLE_EXPORT_CHANNEL, DESKTOP_OPEN_LOCAL_PATH_CHANNEL, DESKTOP_BOOTSTRAP_CHANNEL, DESKTOP_RETRY_STARTUP_CHANNEL, DESKTOP_DISPATCH_CHANNEL, DESKTOP_FRAME_CHANNEL, DESKTOP_INDEXING_GET_CHANNEL, DESKTOP_ATTACH_CHANNEL, DESKTOP_INDEXING_PICK_CHANNEL, decodeAttachmentKind, DESKTOP_INDEXING_SAVE_CHANNEL, DESKTOP_SETTINGS_GET_CHANNEL, DESKTOP_SETTINGS_SAVE_CHANNEL, decodeArticleExportRequest, decodeDesktopIndexingSettingsUpdate, decodeDesktopLlmSettingsUpdate, } from "./ipc-contract.js";
 import { MIN_ARTICLE_WIDTH, MIN_CONVERSATION_WIDTH } from "./renderer/article-split.js";
 import { DESKTOP_CSP, desktopWindowOptions, isTrustedRendererUrl } from "./security.js";
-import { createDesktopSmokeState } from "./smoke-fixture.js";
 import { hardenWindow } from "./window-security.js";
 import { captureRendererDiagnostics, runDesktopSmokeStep, waitFor, waitForRenderer } from "./renderer-diagnostics.js";
 import { interfaceLocale, mt, rememberLocale, setInterfaceLocale } from "./main-i18n.js";
@@ -30,8 +19,10 @@ let window;
 let bridge;
 let notifications;
 let daemonSupervisor;
+let ownedDaemonStartup;
 let systemService;
-let settingsService;
+let desktopWorkspace;
+let settingsServices;
 let modelValidator;
 let savingModelSettings;
 let unsubscribeBridge;
@@ -39,46 +30,135 @@ let rendererUrl = "";
 let exitCode = 0;
 let shuttingDown = false;
 let savingSettings = false;
-let articleRoot = "";
+let startupFailure;
+let startupAttempt;
+const desktopVersions = {
+    pspore: PSPORE_VERSION,
+    pi: PI_VERSION,
+    electron: process.versions.electron,
+    node: process.versions.node,
+};
 const smokeOpenedPaths = [];
 const smokeRevealedPaths = [];
 export async function startDesktop(options, startupWindow) {
     arguments_ = options;
     startup = startupWindow;
     const windowsSmoke = process.platform === "win32" && Boolean(options.smokeDirectory);
-    const home = resolvePsporeHome(arguments_.home);
-    const { paths } = await runDesktopSmokeStep(windowsSmoke, "Initialize desktop home", () => initializePsporeHome(home));
-    articleRoot = join(paths.workspace, "articles");
     const moduleDirectory = fileURLToPath(new URL(".", import.meta.url));
     const preloadPath = join(moduleDirectory, "preload.cjs");
     const rendererPath = join(moduleDirectory, "renderer", "index.html");
     rendererUrl = pathToFileURL(rendererPath).href;
-    await startup.setMessage(mt("正在唤醒本地助手"));
+    await startup.setMessage(mt("正在整理工作空间"));
     if (shuttingDown)
         return;
-    let validationLaunch = {
-        executable: process.execPath, environment: { ELECTRON_RUN_AS_NODE: "1" },
-    };
-    if (arguments_.smokeDirectory && process.platform !== "win32") {
-        // The visual harness owns an isolated temporary daemon and must never
-        // register persistent services in the developer's real user manager.
-        // The production shell never loads the daemon/model SDK into its process.
-        const { DaemonSupervisor } = await import("../daemon/supervisor.js");
+    const target = new BrowserWindow(desktopWindowOptions(preloadPath, primaryWorkArea()));
+    window = target;
+    // Closing the main window must also close a still-visible startup window.
+    target.on("closed", () => requestShutdown(0));
+    captureRendererDiagnostics(target);
+    hardenWindow(target, rendererUrl);
+    installIpc(target);
+    target.on("close", (event) => {
+        // Existing smoke scripts close the window to clean up their isolated daemon.
+        if (!shuttingDown && !arguments_.smokeDirectory)
+            notifications?.hideOnClose(event);
+    });
+    const rendererTimeout = 15_000 * (options.smokeTimeoutScale ?? 1);
+    await runDesktopSmokeStep(windowsSmoke, "Load workspace window", () => target.loadFile(rendererPath));
+    await runDesktopSmokeStep(windowsSmoke, `Wait for workspace renderer (timeout ${rendererTimeout} ms)`, () => waitForRenderer(target, "document.documentElement.dataset.ready === 'true'", rendererTimeout));
+    if (shuttingDown)
+        return;
+    await runDesktopSmokeStep(windowsSmoke, "Show workspace with draft input", async () => {
+        if (options.smokeDirectory) {
+            target.setContentSize(1_920, 1_080);
+            target.show();
+        }
+        else
+            showMaximized(target);
+        startup.close();
+    });
+    if (shuttingDown)
+        return;
+    await connectDesktopBackend(target, windowsSmoke);
+    const daemonBridge = bridge;
+    if (shuttingDown || !daemonBridge)
+        return;
+    if (options.smokeDirectory) {
+        if (process.platform === "win32") {
+            const { runWindowsSmoke } = await import("./windows-smoke.js");
+            await runWindowsSmoke(target, daemonBridge, options.smokeDirectory, options.smokeTimeoutScale ?? 1);
+            requestShutdown(exitCode);
+            return;
+        }
+        await runSmoke(target, daemonBridge, options.smokeDirectory, options.smokeFixture);
+        // Explicit development preview; still uses an isolated smoke home, never systemd.
+        if (process.env["PSPORE_SMOKE_KEEP_OPEN"] === "1")
+            return;
+        await daemonBridge.stop();
+        requestShutdown(exitCode);
+    }
+}
+function connectDesktopBackend(target, windowsSmoke) {
+    if (startupAttempt)
+        return startupAttempt;
+    startupAttempt = (async () => {
+        startupFailure = undefined;
+        sendFrame(target, { version: 1, kind: "connection", connection: desktopBootstrap().connection });
+        try {
+            // Preserve the same home checks on a retry, and retire any settings clients
+            // for the previous workspace before resolving its location again.
+            const previousValidator = modelValidator;
+            desktopWorkspace = undefined;
+            settingsServices = undefined;
+            modelValidator = undefined;
+            if (previousValidator)
+                await previousValidator.close();
+            if (shuttingDown)
+                return;
+            // Keep the first paint ahead of private-home setup and the Agent's startup IO.
+            desktopWorkspace = prepareDesktopWorkspace(arguments_, windowsSmoke);
+            await startDesktopAgent(target, windowsSmoke);
+        }
+        catch (error) {
+            if (shuttingDown)
+                return;
+            if (arguments_.smokeDirectory)
+                throw error;
+            startupFailure = toError(error);
+            process.stderr.write(`pSpore desktop: ${startupFailure.message}\n`);
+            sendFrame(target, { version: 1, kind: "connection", connection: desktopBootstrap().connection });
+        }
+    })().finally(() => { startupAttempt = undefined; });
+    return startupAttempt;
+}
+async function prepareDesktopWorkspace(options, windowsSmoke) {
+    const [{ resolvePsporeHome }, { initializePsporeHome }] = await Promise.all([
+        import("../config/config.js"), import("../storage/home.js"),
+    ]);
+    const home = resolvePsporeHome(options.home);
+    const { paths } = await runDesktopSmokeStep(windowsSmoke, "Initialize desktop home", () => initializePsporeHome(home));
+    // Linux visual tests use an isolated daemon and never install systemd units.
+    if (options.smokeDirectory && process.platform !== "win32")
+        return { home, paths };
+    const { serviceLaunchSpec } = await import("../service/service-launch.js");
+    const launch = await serviceLaunchSpec(home, paths.workspace, {
+        execPath: process.execPath,
+        moduleUrl: import.meta.url,
+        electron: true,
+        ...(app.isPackaged ? { resourcesPath: process.resourcesPath } : {}),
+    });
+    return { home, paths, launch };
+}
+async function startDesktopAgent(target, windowsSmoke) {
+    const { home, paths, launch } = await requireDesktopWorkspace();
+    if (shuttingDown)
+        return;
+    if (launch) {
+        const { createUserService } = await import("../service/user-service.js");
         if (shuttingDown)
             return;
-        daemonSupervisor = new DaemonSupervisor({ home });
-        await daemonSupervisor.start();
-    }
-    else {
-        const launch = await serviceLaunchSpec(home, paths.workspace, {
-            execPath: process.execPath,
-            moduleUrl: import.meta.url,
-            electron: true,
-            ...(app.isPackaged ? { resourcesPath: process.resourcesPath } : {}),
-        });
-        validationLaunch = launch;
-        systemService = createUserService(home, launch);
-        const service = systemService;
+        const service = createUserService(home, launch);
+        systemService = service;
         const ensured = await runDesktopSmokeStep(windowsSmoke, "Start or reuse the Agent", () => service.ensureRunning(launch));
         if (ensured.lingerWarning)
             process.stderr.write(`pSpore service warning: ${ensured.lingerWarning}\n`);
@@ -86,73 +166,85 @@ export async function startDesktop(options, startupWindow) {
             process.stderr.write("pSpore service: cleared a failed unit state before starting the daemon\n");
         }
     }
+    else {
+        const { DaemonSupervisor } = await import("../daemon/supervisor.js");
+        if (shuttingDown)
+            return;
+        daemonSupervisor = new DaemonSupervisor({ home });
+        ownedDaemonStartup = daemonSupervisor.start();
+        try {
+            await ownedDaemonStartup;
+        }
+        finally {
+            ownedDaemonStartup = undefined;
+        }
+    }
+    const { DaemonBridge } = await import("./daemon-bridge.js");
     if (shuttingDown)
         return;
-    bridge = new DaemonBridge({
+    const daemonBridge = new DaemonBridge({
         socketPath: paths.socket,
         stagingRoot: join(paths.workspace, "staging"),
-        versions: {
-            pspore: PSPORE_VERSION,
-            pi: PI_VERSION,
-            electron: process.versions.electron,
-            node: process.versions.node,
-        },
+        versions: desktopVersions,
     });
-    bridge.start();
-    modelValidator = createProcessModelValidator(validationLaunch);
-    settingsService = new LlmSettingsService(home, paths, process.platform, modelValidator.validate);
-    const indexingService = new IndexingSettingsService(home, paths);
-    await startup.setMessage(mt("正在整理工作空间"));
-    if (shuttingDown)
-        return;
-    window = new BrowserWindow(desktopWindowOptions(preloadPath, primaryWorkArea()));
-    // Closing the main window must also close a still-visible startup window.
-    window.on("closed", () => requestShutdown(0));
-    captureRendererDiagnostics(window);
-    hardenWindow(window, rendererUrl);
-    installIpc(window, bridge, settingsService, indexingService);
-    notifications = new DesktopNotifications({ target: window, bootstrap: () => bridge.bootstrap(),
+    notifications = new DesktopNotifications({ target, bootstrap: desktopBootstrap,
         open: openDesktopNotification, quit: () => requestShutdown(0), tray: !arguments_.smokeDirectory });
-    window.on("close", (event) => {
-        // Existing smoke scripts close the window to clean up their isolated daemon.
-        if (!shuttingDown && !arguments_.smokeDirectory)
-            notifications?.hideOnClose(event);
+    bridge = daemonBridge;
+    unsubscribeBridge = daemonBridge.subscribe((frame) => { sendFrame(window, frame); notifications?.receive(frame); });
+    daemonBridge.start();
+}
+function desktopBootstrap() {
+    return bridge?.bootstrap() ?? {
+        version: 1,
+        connection: startupFailure
+            ? { phase: "disconnected", attempt: 0, startupFailed: true,
+                message: mt("本地助手启动失败。{message}", { message: startupFailure.message }) }
+            : { phase: "connecting", attempt: 0, message: mt("正在唤醒本地助手") },
+        snapshot: null,
+        cursors: {},
+        versions: desktopVersions,
+    };
+}
+async function requireDesktopWorkspace() {
+    if (!desktopWorkspace)
+        throw new Error(mt("工作空间正在初始化。"));
+    return desktopWorkspace;
+}
+function getSettingsServices() {
+    if (settingsServices)
+        return settingsServices;
+    const workspace = desktopWorkspace;
+    const loading = (async () => {
+        const { home, paths, launch } = await requireDesktopWorkspace();
+        const [{ createProcessModelValidator }, { LlmSettingsService }, { IndexingSettingsService }] = await Promise.all([
+            import("../settings/llm-model-validator-process.js"),
+            import("../settings/llm-settings-service.js"),
+            import("../settings/indexing-settings-service.js"),
+        ]);
+        if (shuttingDown)
+            throw new Error("Desktop is closing");
+        if (workspace !== desktopWorkspace)
+            throw new Error(mt("工作空间正在初始化。"));
+        modelValidator = createProcessModelValidator(launch ?? {
+            executable: process.execPath, environment: { ELECTRON_RUN_AS_NODE: "1" },
+        });
+        return {
+            model: new LlmSettingsService(home, paths, process.platform, modelValidator.validate),
+            indexing: new IndexingSettingsService(home, paths),
+        };
+    })().catch((error) => {
+        if (settingsServices === loading)
+            settingsServices = undefined;
+        throw error;
     });
-    unsubscribeBridge = bridge.subscribe((frame) => { sendFrame(window, frame); notifications?.receive(frame); });
-    const target = window;
-    const rendererTimeout = 15_000 * (options.smokeTimeoutScale ?? 1);
-    await runDesktopSmokeStep(windowsSmoke, "Load workspace window", () => target.loadFile(rendererPath));
-    await runDesktopSmokeStep(windowsSmoke, `Wait for workspace renderer (timeout ${rendererTimeout} ms)`, () => waitForRenderer(target, "document.documentElement.dataset.ready === 'true'", rendererTimeout));
-    if (shuttingDown)
-        return;
-    if (arguments_.smokeDirectory) {
-        window.setContentSize(1_920, 1_080);
-        window.show();
-        startup.close();
-        if (process.platform === "win32") {
-            const { runWindowsSmoke } = await import("./windows-smoke.js");
-            await runWindowsSmoke(window, bridge, arguments_.smokeDirectory, options.smokeTimeoutScale ?? 1);
-            requestShutdown(exitCode);
-            return;
-        }
-        await runSmoke(window, bridge, arguments_.smokeDirectory, arguments_.smokeFixture);
-        // Explicit development preview; still uses an isolated smoke home, never systemd.
-        if (process.env["PSPORE_SMOKE_KEEP_OPEN"] === "1")
-            return;
-        await bridge.stop();
-        requestShutdown(exitCode);
-        return;
-    }
-    // The workspace is a full-height application shell, so the first launch fills
-    // the display instead of leaving the desktop visible around a floating window.
-    showMaximized(window);
-    startup.close();
+    settingsServices = loading;
+    return loading;
 }
 async function openDesktopNotification(sessionId) {
     const target = window;
     if (!target || target.isDestroyed() || shuttingDown)
         return;
-    await openNotificationTarget(target, () => bridge.bootstrap(), sessionId);
+    await openNotificationTarget(target, desktopBootstrap, sessionId);
 }
 /** At most this many paths from one chooser, matching the composer's own ceiling. */
 const MAX_ATTACHMENTS = 32;
@@ -189,8 +281,9 @@ function showMaximized(target) {
     if (!target.isVisible())
         target.show();
 }
-function installIpc(target, daemonBridge, desktopSettings, indexingSettings) {
+function installIpc(target) {
     ipcMain.removeHandler(DESKTOP_BOOTSTRAP_CHANNEL);
+    ipcMain.removeHandler(DESKTOP_RETRY_STARTUP_CHANNEL);
     ipcMain.removeHandler(DESKTOP_DISPATCH_CHANNEL);
     ipcMain.removeHandler(DESKTOP_SETTINGS_GET_CHANNEL);
     ipcMain.removeHandler(DESKTOP_SETTINGS_SAVE_CHANNEL);
@@ -208,32 +301,46 @@ function installIpc(target, daemonBridge, desktopSettings, indexingSettings) {
         if (next && next !== previous)
             void rememberLocale(app.getPath("userData"), next);
         notifications?.updateLocale();
-        return { ...daemonBridge.bootstrap(), places: desktopPlaces() };
+        return { ...desktopBootstrap(), places: desktopPlaces() };
+    });
+    ipcMain.handle(DESKTOP_RETRY_STARTUP_CHANNEL, async (event) => {
+        assertTrustedSender(event, target.webContents);
+        if (shuttingDown || !startupFailure)
+            return;
+        if (savingSettings)
+            throw new Error(mt("请等待设置保存完成再重试。"));
+        await connectDesktopBackend(target, false);
     });
     ipcMain.handle(DESKTOP_DISPATCH_CHANNEL, async (event, command) => {
         assertTrustedSender(event, target.webContents);
-        return daemonBridge.dispatch(command);
+        if (!bridge)
+            throw new Error(DAEMON_NOT_CONNECTED_MESSAGE);
+        return bridge.dispatch(command);
     });
     ipcMain.handle(DESKTOP_SETTINGS_GET_CHANNEL, async (event) => {
         assertTrustedSender(event, target.webContents);
-        return desktopSettings.get();
+        return (await getSettingsServices()).model.get();
     });
     ipcMain.handle(DESKTOP_INDEXING_GET_CHANNEL, async (event) => {
         assertTrustedSender(event, target.webContents);
-        return indexingSettings.get();
+        return (await getSettingsServices()).indexing.get();
     });
     ipcMain.handle(DESKTOP_INDEXING_SAVE_CHANNEL, async (event, candidate) => {
         assertTrustedSender(event, target.webContents);
         const update = decodeDesktopIndexingSettingsUpdate(candidate);
         return withSettingsSave(async () => {
-            const settings = await indexingSettings.save(update);
-            return { settings, ...await applySavedSettings(daemonBridge, indexingNotice(settings)) };
+            const { indexing } = await getSettingsServices();
+            const settings = await indexing.save(update);
+            return { settings, ...await applySavedSettings(indexingNotice(settings)) };
         });
     });
     ipcMain.handle(DESKTOP_ARTICLE_EXPORT_CHANNEL, async (event, candidate) => {
         assertTrustedSender(event, target.webContents);
         const request = decodeArticleExportRequest(candidate);
-        return exportArticleFile(new ArticleStore(articleRoot), request, target);
+        const [{ paths }, { ArticleStore }, { exportArticleFile }] = await Promise.all([
+            requireDesktopWorkspace(), import("../articles/store.js"), import("./article-export.js"),
+        ]);
+        return exportArticleFile(new ArticleStore(join(paths.workspace, "articles")), request, target);
     });
     ipcMain.handle(DESKTOP_OPEN_LOCAL_PATH_CHANNEL, async (event, candidate) => {
         assertTrustedSender(event, target.webContents);
@@ -294,7 +401,8 @@ function installIpc(target, daemonBridge, desktopSettings, indexingSettings) {
         const update = decodeDesktopLlmSettingsUpdate(candidate);
         const indexingUpdate = indexingCandidate === undefined ? undefined : decodeDesktopIndexingSettingsUpdate(indexingCandidate);
         return withSettingsSave(async () => {
-            const saving = desktopSettings.save(update);
+            const { model, indexing: indexingSettings } = await getSettingsServices();
+            const saving = model.save(update);
             savingModelSettings = saving;
             const settings = await saving.finally(() => { savingModelSettings = undefined; });
             let indexing;
@@ -310,7 +418,7 @@ function installIpc(target, daemonBridge, desktopSettings, indexingSettings) {
                     notice += mt(" 索引设置未保存。{message}", { message: toError(error).message });
                 }
             }
-            const application = await applySavedSettings(daemonBridge, notice);
+            const application = await applySavedSettings(notice);
             return {
                 settings,
                 ...(indexing ? { indexing } : {}),
@@ -331,10 +439,11 @@ async function withSettingsSave(save) {
         savingSettings = false;
     }
 }
-async function applySavedSettings(daemonBridge, notice) {
+async function applySavedSettings(notice) {
+    const daemonBridge = bridge;
     const service = systemService;
     const supervisor = daemonSupervisor;
-    if (!service && supervisor?.ownership !== "owned") {
+    if (!daemonBridge || (!service && supervisor?.ownership !== "owned")) {
         return { applied: false, message: mt("设置已保存，将在后台助手重启后生效。{notice}", { notice }) };
     }
     try {
@@ -381,6 +490,7 @@ function sendFrame(target, frame) {
     target.webContents.send(DESKTOP_FRAME_CHANNEL, frame);
 }
 async function runSmoke(target, daemonBridge, outputDirectory, fixture) {
+    const { createDesktopSmokeState } = await import("./smoke-fixture.js");
     if (BrowserWindow.getAllWindows().length !== 1 || BrowserWindow.getAllWindows()[0] !== target)
         throw new Error("Startup window survived the handoff");
     if (!isAbsolute(outputDirectory))
@@ -1071,6 +1181,7 @@ function assertSmokeReport(report, fixture) {
         "openLocalPath",
         "pickAttachments",
         "pickIndexDirectory",
+        "retryStartup",
         "saveIndexing",
         "saveSettings",
         "subscribe",
@@ -1734,6 +1845,7 @@ export function requestShutdown(code) {
         await bridge?.stop();
         // Production GUI is only a shell. The system service intentionally keeps
         // sessions, automation, and integrations alive after every window closes.
+        await ownedDaemonStartup?.catch(() => undefined);
         await daemonSupervisor?.stop();
     })()
         .catch((error) => {

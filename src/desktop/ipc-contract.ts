@@ -16,6 +16,7 @@ import {
 import type { DesktopLocale } from "./i18n.js";
 
 export const DESKTOP_BOOTSTRAP_CHANNEL = "pspore:desktop:bootstrap";
+export const DESKTOP_RETRY_STARTUP_CHANNEL = "pspore:desktop:startup:retry";
 export const DESKTOP_DISPATCH_CHANNEL = "pspore:desktop:dispatch";
 export const DESKTOP_FRAME_CHANNEL = "pspore:desktop:frame";
 export const DESKTOP_SETTINGS_GET_CHANNEL = "pspore:desktop:settings:get";
@@ -54,6 +55,7 @@ export interface DesktopConnectionState {
   attempt: number;
   message?: string;
   instanceId?: string;
+  startupFailed?: true;
 }
 
 export interface DesktopVersions {
@@ -162,6 +164,7 @@ export interface DesktopProtocolInvocation {
 export interface DesktopApi {
   /** Reports the window's interface language, which main-process dialogs follow. */
   bootstrap(locale?: DesktopLocale): Promise<DesktopBootstrap>;
+  retryStartup(): Promise<void>;
   dispatch(command: DesktopCommand): Promise<unknown>;
   getSettings(): Promise<DesktopLlmSettings>;
   saveSettings(settings: DesktopLlmSettingsUpdate, indexing?: DesktopIndexingSettingsUpdate): Promise<DesktopSettingsSaveResult>;

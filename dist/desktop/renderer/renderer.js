@@ -54,6 +54,7 @@ let armSessionDeletionTimer;
 let renderFrame;
 let transcriptRenderFrame;
 let composerFileReferences = [];
+let submittingDraft = false;
 /** Well-known directories, filled in by the Electron main process at bootstrap. */
 let desktopPlaces;
 /** How long a delete control stays armed before it reverts on its own. */
@@ -124,6 +125,8 @@ const elements = {
     refresh: byId("refresh-button"),
     connectionBanner: byId("connection-banner"),
     connectionMessage: byId("connection-message"),
+    connectionSpinner: byId("connection-spinner"),
+    connectionRetry: byId("connection-retry-button"),
     sessionCount: byId("session-count"),
     newSession: byId("new-session-button"),
     sessionList: byId("session-list"),
@@ -337,6 +340,19 @@ function playIntroOnce() {
     introChoreography(elements.topbar, [elements.navigationPanel, elements.conversationPanel, elements.inspectorPanel]);
 }
 function bindStaticActions() {
+    elements.connectionRetry.addEventListener("click", async () => {
+        elements.connectionRetry.disabled = true;
+        try {
+            await window.pspore.retryStartup();
+        }
+        catch (error) {
+            store.setNotice(t("重试启动失败：{message}", { message: toError(error).message }));
+            render();
+        }
+        finally {
+            elements.connectionRetry.disabled = false;
+        }
+    });
     elements.navigationToggle.addEventListener("click", () => {
         setPanelState("navigation", document.documentElement.dataset["navigation"] !== "open");
     });
@@ -1027,9 +1043,13 @@ function trapDialogFocus(event, container) {
     }
 }
 async function submitComposer() {
+    if (submittingDraft)
+        return;
+    const draft = elements.composerInput.value;
+    const fileReferences = composerFileReferences;
     let text;
     try {
-        text = composeMessageWithFileReferences(elements.composerInput.value, composerFileReferences);
+        text = composeMessageWithFileReferences(draft, fileReferences);
     }
     catch (error) {
         store.setNotice(toError(error).message);
@@ -1038,8 +1058,13 @@ async function submitComposer() {
     }
     if (!text)
         return;
-    nudgeElement(elements.send);
     const snapshot = store.snapshot();
+    if (!canSendDraft(snapshot)) {
+        store.setNotice(t("草稿已保留。本地助手连接后即可发送。"));
+        render();
+        return;
+    }
+    nudgeElement(elements.send);
     const intent = conversationIntent(snapshot.kernel, snapshot.selectedSessionId, text, "auto");
     let command;
     if (intent.target === "agent") {
@@ -1053,12 +1078,26 @@ async function submitComposer() {
     else {
         command = { action: "prompt", text: intent.text, sessionId: intent.sessionId };
     }
-    await perform(t("发送到 {value}", { value: intent.target === "agent" ? intent.agentId : shortId(intent.sessionId) }), command, () => {
-        elements.composerInput.value = "";
-        composerFileReferences = [];
-        renderComposerFileReferences();
-        elements.composerInput.focus();
-    });
+    submittingDraft = true;
+    try {
+        await perform(t("发送到 {value}", { value: intent.target === "agent" ? intent.agentId : shortId(intent.sessionId) }), command, () => {
+            if (elements.composerInput.value !== draft || composerFileReferences !== fileReferences)
+                return;
+            elements.composerInput.value = "";
+            composerFileReferences = [];
+            renderComposerFileReferences();
+            elements.composerInput.focus();
+        });
+    }
+    finally {
+        submittingDraft = false;
+        elements.send.disabled = !canSendDraft(store.snapshot());
+    }
+}
+function canSendDraft(snapshot) {
+    const { connection, kernel } = snapshot;
+    return connection.phase === "connected" && connection.instanceId !== undefined
+        && connection.instanceId === kernel.daemon.instanceId;
 }
 async function perform(pendingNotice, command, onSuccess) {
     store.setNotice(t("正在{pendingNotice}…", { pendingNotice }));
@@ -1292,7 +1331,12 @@ function renderHeader(snapshot) {
     setReconnectingPulse(elements.connectionBadge, snapshot.reconnecting);
     elements.daemonInstance.textContent = connection.instanceId ? `daemon ${shortId(connection.instanceId)}` : t("等待本地守护进程");
     toggleBannerMotion(elements.connectionBanner, connection.phase !== "connected");
-    elements.connectionMessage.textContent = friendlyConnectionMessage(connection.message, connection.phase);
+    // A fatal startup error can also contain the socket path. Keep its real cause
+    // visible instead of substituting the usual transient reconnect wording.
+    elements.connectionMessage.textContent = connection.startupFailed && connection.message
+        ? connection.message : friendlyConnectionMessage(connection.message, connection.phase);
+    elements.connectionSpinner.hidden = connection.startupFailed === true;
+    elements.connectionRetry.hidden = !connection.startupFailed;
     const session = snapshot.kernel.sessions[snapshot.selectedSessionId];
     tweenMetric(elements.revision, snapshot.kernel.revision, String);
     if (session?.context) {
@@ -1468,11 +1512,14 @@ function renderConversation(snapshot) {
     if (lastSessionStatus && status !== lastSessionStatus)
         flipStatusChip(elements.sessionStatus);
     lastSessionStatus = status;
-    elements.modelName.textContent = session?.model ? `${session.model.provider}/${session.model.model}` : t("未配置模型");
-    elements.composerInput.placeholder = t("向 {value} 发送消息…", { value: child?.id ?? shortId(snapshot.selectedSessionId) });
+    const canSend = canSendDraft(snapshot);
+    elements.modelName.textContent = session?.model
+        ? `${session.model.provider}/${session.model.model}` : canSend ? t("未配置模型") : "";
+    elements.composerInput.placeholder = canSend
+        ? t("向 {value} 发送消息…", { value: child?.id ?? shortId(snapshot.selectedSessionId) })
+        : t("可以先写草稿，连接后即可发送…");
     const connected = snapshot.stableConnection.phase === "connected";
-    elements.composerInput.disabled = !connected;
-    elements.send.disabled = !connected;
+    elements.send.disabled = !canSend || submittingDraft;
     elements.abort.disabled = !connected || (!child && session?.status !== "running");
     const compacting = session?.compaction?.status === "running";
     elements.compact.disabled = !connected || Boolean(child) || !session || compacting;

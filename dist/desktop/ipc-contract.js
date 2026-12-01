@@ -2,6 +2,7 @@ import { MAX_PUBLISHED_STRING_CHARS } from "../protocol/limits.js";
 import { decodeIndexingSettingsUpdate, } from "../settings/indexing-settings.js";
 import { decodeLlmSettingsUpdate, } from "../settings/llm-settings.js";
 export const DESKTOP_BOOTSTRAP_CHANNEL = "pspore:desktop:bootstrap";
+export const DESKTOP_RETRY_STARTUP_CHANNEL = "pspore:desktop:startup:retry";
 export const DESKTOP_DISPATCH_CHANNEL = "pspore:desktop:dispatch";
 export const DESKTOP_FRAME_CHANNEL = "pspore:desktop:frame";
 export const DESKTOP_SETTINGS_GET_CHANNEL = "pspore:desktop:settings:get";
