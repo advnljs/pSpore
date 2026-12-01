@@ -83,11 +83,25 @@ async function assertWindowsX64(file) {
   }
 }
 
-async function prepareDependencies(directory) {
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    const file = join(directory, entry.name);
-    if (entry.isDirectory()) await prepareDependencies(file);
-    else if (entry.name.endsWith(".map")) await rm(file);
+function supportsTarget(list, target) {
+  if (!list) return true;
+  if (list.includes(`!${target}`)) return false;
+  return list.includes(target) || list.includes("any") || list.every((value) => value.startsWith("!"));
+}
+
+async function prepareDependencies(app, directory) {
+  for (const entry of await readdir(join(app, directory), { withFileTypes: true })) {
+    // npm lockfile paths use forward slashes, including on Windows.
+    const relativePath = `${directory}/${entry.name}`;
+    const file = join(app, relativePath);
+    if (entry.isDirectory()) {
+      const dependency = lock.packages[relativePath];
+      if (dependency?.optional && (!supportsTarget(dependency.os, "win32") || !supportsTarget(dependency.cpu, "x64"))) {
+        await rm(file, { recursive: true });
+        continue;
+      }
+      await prepareDependencies(app, relativePath);
+    } else if (entry.name.endsWith(".map")) await rm(file);
     else if (entry.name.endsWith(".node")) await assertWindowsX64(file);
   }
 }
@@ -144,7 +158,7 @@ try {
     await rm(join(prebuilds, "win32-arm64"), { recursive: true, force: true });
     await assertWindowsX64(join(prebuilds, "win32-x64", "win32-console-mode.node"));
   }
-  await prepareDependencies(join(app, "node_modules"));
+  await prepareDependencies(app, "node_modules");
   await writeFile(join(app, "package.json"), `${JSON.stringify({ ...metadata, main: "dist/desktop/main.js" }, null, 2)}\n`);
   await rm(join(app, "package-lock.json"));
   await rm(join(app, "node_modules", ".package-lock.json"), { force: true });

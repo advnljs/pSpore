@@ -1,5 +1,8 @@
 # Module: Electron Desktop
 
+Windows x64 便携包在隔离目录安装生产依赖。扫描 `node_modules` 时用 `package-lock.json` 的可选包 `os` / `cpu` 声明清理其他平台的变体，并验证保留的每个 `.node` 都是 Windows x64 PE。入口为 `scripts/windows/package.mjs`。
+
+
 ## Windows 便携桌面
 
 `pSpore.exe` 与控制台 Node 共享 `resources/app/dist`。桌面主进程用 Electron shell 打开/定位通过校验的本地目标。Windows 成品自测通过 GUI 的鼠标事件、键盘输入与窗口捕获验证和 CLI 的连接，并输出指定视口的截图。

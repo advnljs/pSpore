@@ -1,5 +1,10 @@
 # Overall Progress
 
+## 2026-12-01 10:37 CST — Windows runner 的可选原生依赖筛选
+
+- 修复测试夹具后，Windows runner 的原生测试步骤通过。随后同一 runner 在打包阶段发现 npm 安装了锁文件中可选的 macOS ARM64 剪贴板包，严格的 PE 检查中止了构建。[原生构建日志](https://github.com/advnljs/pSpore/actions/runs/46561648119)
+- `scripts/windows/package.mjs` 在隔离暂存树中根据锁文件的系统与 CPU 限制剔除不兼容的可选依赖，再逐个验证保留的原生扩展。已公开的固定 ZIP 经独立遍历，四个 `.node` 均为 x64 PE，含 Windows 剪贴板与画布，无 macOS/Linux 剪贴板包。npm 发布内容与此前冻结的 643 项一致。
+
 ## 2026-12-01 10:30 CST — 多平台源码、仓库首页与安装包复核
 
 - 默认分支 `main` 已快进至 `8cfd696`。已在公开 GitHub API 核对中英文 README、包元数据的 Git 对象和仓库简介，保留原话题并新增 `windows`、`cross-platform`。两个 README 均列出 Linux x86_64、Linux ARM64 和 Windows 10 x64 预览版的下载与启动方式。
