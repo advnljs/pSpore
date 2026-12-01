@@ -10,7 +10,7 @@
 ## 2026-12-01 17:54 CST — Windows 原生会话恢复回归接入 CI
 
 - `.github/workflows/build-windows.yml` 在 Windows 打包前运行七项 Pi JSONL 恢复契约。三种末行分别在追加消息后再打开一次，同时覆盖零字节文件、无效头、根目录外文件以及使用全新 adapter 恢复。用 Node 读写真实文件，模型响应来自内存夹具。TAP 日志通过现有 `pspore-windows-smoke` 工件归档。Windows 不运行本文件中无条件断言 Unix `0600` 的两项测试。
-- 从独立 worktree 提取并解析新增步骤，在 pSpore 专用 Linux ARM64 VM 的 ext4 上用 Node 24.22.2 与 PowerShell 7.6.10 原样执行，七项通过。零命中及无效文件路径均以非零退出。原生 Windows 运行结果等待 CI。
+- 从独立 worktree 提取并解析新增步骤，在 pSpore 专用 Linux ARM64 VM 的 ext4 上用 Node 24.22.2 与 PowerShell 7.6.10 原样执行，七项通过。选择器要求至少七项通过，并实测加入第八项仍通过。零命中时 Node 将测试文件本身计为一个通过，工作流因此返回失败；无效文件路径也以非零退出。原生 Windows 运行结果等待 CI。
 
 ## 2026-12-01 17:38 CST — Windows 同版本覆盖升级只读检查
 

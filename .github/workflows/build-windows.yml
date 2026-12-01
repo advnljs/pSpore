@@ -63,7 +63,10 @@ jobs:
           node --import tsx --test --test-reporter=tap --test-name-pattern $pattern test/contract/pi-runtime-adapter.test.ts |
             Tee-Object -FilePath $report
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ((Get-Content -LiteralPath $report) -notcontains '# pass 7') { throw 'Expected all seven Pi session recovery tests to pass' }
+          $summary = Get-Content -Raw -LiteralPath $report
+          if ($summary -notmatch '(?m)^# pass (\d+)\r?$' -or [int]$Matches[1] -lt 7) {
+            throw 'Expected at least seven Pi session recovery tests to pass'
+          }
 
       - name: Build and verify both Windows ZIPs
         id: package
