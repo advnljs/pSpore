@@ -45,7 +45,7 @@
 |---|---|---|
 | Linux x86_64 / AMD64 | [Linux 发行版](https://github.com/advnljs/pSpore/releases/latest)中的 `linux-x64` 完整包 | 运行一次 `创建桌面快捷方式.sh` |
 | Linux ARM64 / AArch64（如飞腾平台） | [Linux 发行版](https://github.com/advnljs/pSpore/releases/latest)中的 `linux-arm64` 完整包 | 运行一次 `创建桌面快捷方式.sh` |
-| Windows 10 x64（预览） | [Windows 便携包与校验文件](https://github.com/advnljs/pSpore/releases/tag/windows-v0.1.48) | 双击 `pSpore.exe` |
+| Windows 10 x64（预览） | [Windows 便携包与校验文件](https://github.com/advnljs/pSpore/releases/latest) | 双击 `pSpore.exe` 或运行 `创建桌面快捷方式.cmd` |
 
 **Linux 桌面安装步骤**
 
@@ -76,7 +76,7 @@
 
 ## Windows 10 x64 试用版
 
-下载 [Windows 10 x64 便携包](https://github.com/advnljs/pSpore/releases/tag/windows-v0.1.48)，解压后双击 `pSpore.exe`。包内带有 Electron 和控制台 Node 运行时，在解压目录执行 `.\pspore.cmd tui` 可打开终端客户端，执行 `.\pspore.cmd service stop` 可停止共用的后台进程。使用普通账户，将 pSpore 数据目录放在本机 NTFS 私有目录。随包的 Windows 原生程序通过 Win32 API 核验 NTFS 权限。显式 shell 命令支持 PowerShell 和 cmd 的管道模式。交互式 PTY 和可选 Aegis 原生索引器目前仅支持 Linux。
+在发布附件中下载文件名含 `win32-x64` 的 [Windows 10 x64 便携包](https://github.com/advnljs/pSpore/releases/latest)，解压后双击 `pSpore.exe`。双击 `创建桌面快捷方式.cmd` 即可添加桌面图标。移动解压目录后再运行一次，即可更新图标指向。包内带有 Electron 和控制台 Node 运行时，在解压目录执行 `.\pspore.cmd tui` 可打开终端客户端，执行 `.\pspore.cmd service stop` 可停止共用的后台进程。使用普通账户，将 pSpore 数据目录放在本机 NTFS 私有目录。随包的 Windows 原生程序通过 Win32 API 核验 NTFS 权限。显式 shell 命令支持 PowerShell 和 cmd 的管道模式。交互式 PTY 和可选 Aegis 原生索引器目前仅支持 Linux。
 
 Windows 后台进程按需启动，关闭窗口后继续运行，手动停止或注销用户后结束。如果希望登录 Windows 时自动启动，在解压目录运行 `.\pspore.cmd service enable`。运行 `.\pspore.cmd service uninstall` 可移除注册。从源码运行 `npm ci` 和 `npm run package:windows` 可生成便携包。在已登录的 Windows 桌面运行包内的 `windows-smoke.cmd`，终端会打印截图与报告目录。[详细设计与验收](docs/windows-10.md)
 
@@ -130,6 +130,8 @@ p-spore prompt "整理 ~/notes/本周记录.md 里的待办"
 | `/quit` | 退出 TUI，后台服务继续运行 |
 
 ## 配置模型
+
+使用 OpenAI 或 DeepSeek 预设时，若内置目录没有填写的模型，保存设置时会用当前凭据查询服务端模型列表。服务端列出该型号后即可直接使用。
 
 默认没有配置模型。后台服务仍会正常启动，方便检查状态，但在配置模型之前发出的任务会返回 `model_not_configured`。
 

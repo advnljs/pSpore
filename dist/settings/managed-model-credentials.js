@@ -86,9 +86,12 @@ export async function createPsporeModelRuntime(agentDir, credentialsDir, platfor
         const config = modelConfigRecord(providers[provider]);
         if (!config)
             continue;
-        const resolve = async (reference, path) => isManagedCredentialReference(reference, path, platform)
-            ? (await readManagedCredential(credentialsDir, path)) ?? missingReference
-            : undefined;
+        const resolve = async (reference, path) => {
+            if (!isManagedCredentialReference(reference, path, platform))
+                return undefined;
+            const value = await readManagedCredential(credentialsDir, path);
+            return value === undefined ? missingReference : escapePiConfigValue(value);
+        };
         const apiKey = await resolve(config["apiKey"], apiKeyCredentialPath(credentialsDir, provider));
         const headers = {};
         for (const [name, reference] of Object.entries(modelConfigRecord(config["headers"]) ?? {})) {
@@ -110,7 +113,7 @@ export async function createPsporeModelRuntime(agentDir, credentialsDir, platfor
     }
     return runtime;
 }
-async function readManagedCredential(directory, path) {
+export async function readManagedCredential(directory, path) {
     const metadata = await lstat(path).catch((error) => {
         if (isMissing(error))
             return undefined;
@@ -143,16 +146,16 @@ async function readManagedCredential(directory, path) {
         const value = buffer.subarray(0, offset).toString("utf8").trim();
         if (/[\u0000-\u001f\u007f]/.test(value))
             throw new Error(`Invalid managed credential contents: ${basename(path)}`);
-        if (!value)
-            return undefined;
-        // Pi interprets a leading ! as a command and parses $ templates. Escape
-        // the complete value exactly once before handing it to the provider layer.
-        const escaped = value.replaceAll("$", () => "$$");
-        return escaped.startsWith("!") ? `$${escaped}` : escaped;
+        return value || undefined;
     }
     finally {
         await handle.close();
     }
+}
+function escapePiConfigValue(value) {
+    // Pi interprets a leading ! as a command and parses $ templates.
+    const escaped = value.replaceAll("$", () => "$$");
+    return escaped.startsWith("!") ? `$${escaped}` : escaped;
 }
 function isMissing(error) {
     return error instanceof Error && "code" in error && error.code === "ENOENT";

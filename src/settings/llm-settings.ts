@@ -138,7 +138,6 @@ export function decodeLlmSettingsUpdate(value: unknown, label = "LLM settings"):
   if (baseUrl) validateBaseUrl(baseUrl, label);
   const customModel = booleanValue(input["customModel"], `${label}.customModel`);
   const api = enumeration(input["api"], MODEL_APIS, `${label}.api`);
-  if (provider === "custom-openai" && !customModel) throw new Error(`${label}.customModel must be enabled for custom-openai`);
   if (provider !== "custom-openai" && customModel) throw new Error(`${label}.customModel is only available for custom-openai`);
   if (provider === "custom-openai" && api !== "openai-completions" && api !== "openai-responses") {
     throw new Error(`${label}.api must be an OpenAI-compatible API for custom-openai`);
@@ -146,8 +145,7 @@ export function decodeLlmSettingsUpdate(value: unknown, label = "LLM settings"):
   if (provider !== "custom-openai" && (baseUrl || api !== "provider-default")) {
     throw new Error(`${label} only allows Base URL and API overrides for custom-openai`);
   }
-  if (customModel && !baseUrl) throw new Error(`${label}.baseUrl is required for a custom model`);
-  if (customModel && api === "provider-default") throw new Error(`${label}.api must be selected for a custom model`);
+  if (provider === "custom-openai" && !baseUrl) throw new Error(`${label}.baseUrl is required for custom-openai`);
   const apiKey = optionalSecret(input["apiKey"], `${label}.apiKey`);
   const cookie = optionalSecret(input["cookie"], `${label}.cookie`);
   const clearApiKey = booleanValue(input["clearApiKey"], `${label}.clearApiKey`);

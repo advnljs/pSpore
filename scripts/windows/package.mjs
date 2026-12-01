@@ -159,7 +159,9 @@ try {
     await assertWindowsX64(join(prebuilds, "win32-x64", "win32-console-mode.node"));
   }
   await prepareDependencies(app, "node_modules");
-  await writeFile(join(app, "package.json"), `${JSON.stringify({ ...metadata, main: "dist/desktop/main.js" }, null, 2)}\n`);
+  await writeFile(join(app, "package.json"), `${JSON.stringify({ ...metadata, main: "windows-main.mjs" }, null, 2)}\n`);
+  await copyFile(join(import.meta.dirname, "windows-main.mjs"), join(app, "windows-main.mjs"));
+  await copyFile(join(import.meta.dirname, "pspore.ico"), join(resource, "pSpore.ico"));
   await rm(join(app, "package-lock.json"));
   await rm(join(app, "node_modules", ".package-lock.json"), { force: true });
 
@@ -182,6 +184,10 @@ try {
     "",
   ].join("\r\n");
   for (const alias of ["pspore.cmd", "p-spore.cmd"]) await writeFile(join(bundle, alias), launcher);
+  const shortcutLauncher = await readFile(join(import.meta.dirname, "create-desktop-shortcut.cmd"), "utf8");
+  for (const alias of ["创建桌面快捷方式.cmd", "Create Desktop Shortcut.cmd"]) {
+    await writeFile(join(bundle, alias), shortcutLauncher.replace(/\r?\n/g, "\r\n"));
+  }
   const testDirectory = join(resource, "test");
   await mkdir(testDirectory);
   const clientSmoke = await readFile(join(import.meta.dirname, "client-smoke.cmd"), "utf8");
@@ -202,6 +208,8 @@ try {
     "Extract this ZIP into a short path such as D:\\Apps to keep nested file paths short.",
     "Keep all included files together in the extracted pSpore folder.",
     "Desktop: open pSpore.exe.",
+    "Desktop shortcut: double-click Create Desktop Shortcut.cmd or 创建桌面快捷方式.cmd.",
+    "After moving the extracted folder, run it again to update the pSpore shortcut.",
     "Terminal: run .\\pspore.cmd tui or .\\pspore.cmd --help from this folder.",
     "Desktop and terminal share the same background Agent and user data.",
     "Check the Agent with .\\pspore.cmd status and stop it with .\\pspore.cmd service stop.",

@@ -73,7 +73,7 @@ export function createProcessModelValidator(launch, timing = {}) {
                 timer: setTimeout(() => { void terminate(process_, new Error("Idle model validator released")); }, Math.max(0, remainingIdle(pending.idleDeadline))).unref(),
             };
             if (response.ok === true)
-                pending.resolve();
+                pending.resolve(response.found);
             else
                 pending.reject(new Error(response.error));
         });
@@ -101,7 +101,7 @@ export function createProcessModelValidator(launch, timing = {}) {
             delete process_.idle;
             process_.child.ref();
             process_.child.channel?.ref();
-            await new Promise((resolve, reject) => {
+            return new Promise((resolve, reject) => {
                 const sentAt = performance.now();
                 process_.pending = {
                     id, deadline: sentAt + validationMs, resolve, reject,
@@ -131,6 +131,7 @@ export function createProcessModelValidator(launch, timing = {}) {
 }
 function isResponse(response) {
     return typeof response === "object" && response !== null && "id" in response && typeof response.id === "number" &&
-        "ok" in response && (response.ok === true || (response.ok === false && "error" in response && typeof response.error === "string"));
+        "ok" in response && ((response.ok === true && "found" in response && typeof response.found === "boolean") ||
+        (response.ok === false && "error" in response && typeof response.error === "string"));
 }
 //# sourceMappingURL=llm-model-validator-process.js.map

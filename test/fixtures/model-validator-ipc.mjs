@@ -10,12 +10,12 @@ process.on("message", ({ id, model }) => {
     const wait = setInterval(() => {
       if (existsSync(process.env.PSPORE_TEST_VALIDATION_RELEASE)) {
         clearInterval(wait);
-        process.send({ id, ok: true });
+        process.send({ id, ok: true, found: true });
       }
     }, 10);
     return;
   }
-  if (model !== "fixture-wait") process.send({ id, ok: true });
+  if (model !== "fixture-wait") process.send({ id, ok: true, found: model !== "fixture-missing" });
 });
 
 // Replace the child module during the test without needing compiled artifacts.

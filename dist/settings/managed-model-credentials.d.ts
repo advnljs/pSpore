@@ -11,4 +11,5 @@ export declare function isManagedCredentialReference(value: unknown, path: strin
 export declare function readModelsFile(path: string, allowPiSyntax?: boolean): Promise<ModelsFile>;
 export declare function modelConfigRecord(value: unknown): Record<string, unknown> | undefined;
 export declare function createPsporeModelRuntime(agentDir: string, credentialsDir: string, platform?: NodeJS.Platform): Promise<ModelRuntime>;
+export declare function readManagedCredential(directory: string, path: string): Promise<string | undefined>;
 //# sourceMappingURL=managed-model-credentials.d.ts.map

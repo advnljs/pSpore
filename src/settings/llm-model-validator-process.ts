@@ -16,7 +16,7 @@ interface PendingValidation {
   deadline: number;
   idleDeadline: IdleDeadline;
   timer: NodeJS.Timeout;
-  resolve: () => void;
+  resolve: (found: boolean) => void;
   reject: (error: Error) => void;
 }
 
@@ -102,7 +102,7 @@ export function createProcessModelValidator(
         timer: setTimeout(() => { void terminate(process_, new Error("Idle model validator released")); },
           Math.max(0, remainingIdle(pending.idleDeadline))).unref(),
       };
-      if (response.ok === true) pending.resolve();
+      if (response.ok === true) pending.resolve(response.found);
       else pending.reject(new Error(response.error));
     });
     current = process_;
@@ -127,7 +127,7 @@ export function createProcessModelValidator(
       delete process_.idle;
       process_.child.ref();
       process_.child.channel?.ref();
-      await new Promise<void>((resolve, reject) => {
+      return new Promise<boolean>((resolve, reject) => {
         const sentAt = performance.now();
         process_.pending = {
           id, deadline: sentAt + validationMs, resolve, reject,
@@ -155,5 +155,6 @@ export function createProcessModelValidator(
 
 function isResponse(response: unknown): response is ModelValidationResponse {
   return typeof response === "object" && response !== null && "id" in response && typeof response.id === "number" &&
-    "ok" in response && (response.ok === true || (response.ok === false && "error" in response && typeof response.error === "string"));
+    "ok" in response && ((response.ok === true && "found" in response && typeof response.found === "boolean") ||
+      (response.ok === false && "error" in response && typeof response.error === "string"));
 }

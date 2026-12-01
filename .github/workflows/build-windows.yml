@@ -1,0 +1,103 @@
+name: Build and test Windows desktop
+
+on:
+  workflow_call:
+    inputs:
+      release_tag:
+        description: Attach the verified Windows ZIP to this draft release
+        type: string
+        default: ""
+
+jobs:
+  windows-x64:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Check native Windows paths, storage, IPC, and tools
+        run: |
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --import tsx --test `
+            test/unit/local-links.test.ts `
+            test/unit/markdown.test.ts `
+            test/unit/system-open.test.ts `
+            test/unit/desktop-composer-file-references.test.ts `
+            test/unit/windows-private-storage.test.ts `
+            test/unit/daemon-lock.test.ts `
+            test/unit/on-demand-startup.test.ts `
+            test/integration/on-demand-service.test.ts `
+            test/integration/windows-local-transport.test.ts `
+            test/integration/windows-model-credentials.test.ts `
+            test/integration/llm-model-discovery.test.ts `
+            test/unit/desktop-store.test.ts `
+            test/integration/local-gateway.test.ts `
+            test/integration/windows-shell.test.ts `
+            test/integration/search-service.test.ts
+
+      - name: Build and verify the Windows portable ZIP
+        run: |
+          npm run package:windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $zip = Get-Item release-dist/pspore-desktop-*-win32-x64.zip
+          $expected = ((Get-Content "$($zip.FullName).sha256") -split '\s+')[0]
+          if ((Get-FileHash -Path $zip.FullName).Hash -ne $expected) { throw 'Windows ZIP SHA-256 mismatch' }
+          $root = Join-Path $env:RUNNER_TEMP 'pSpore Windows 测试'
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($zip.FullName, $root)
+          "PSPORE_WINDOWS_TEST_DIR=$(Join-Path $root 'pSpore')" >> $env:GITHUB_ENV
+
+      - name: Run the extracted desktop and CLI with the embedded Node
+        run: |
+          $evidence = Join-Path $env:GITHUB_WORKSPACE 'release-dist/windows-smoke'
+          & (Join-Path $env:PSPORE_WINDOWS_TEST_DIR 'windows-smoke.cmd') --cli-only --output "$evidence"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $env:PSPORE_WINDOWS_TEST_DIR 'windows-smoke.cmd') --output "$evidence"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify committed JavaScript matches the build
+        run: |
+          $changes = git status --porcelain --untracked-files=all -- dist
+          if ($changes) {
+            $changes | Write-Output
+            throw 'Build output differs from committed dist'
+          }
+
+      - name: Upload Windows assets to the draft release
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_TYPE -ne 'tag' -or $env:RELEASE_TAG -ne $env:GITHUB_REF_NAME -or $env:RELEASE_TAG -cne "v$version") { throw 'Release tag mismatch' }
+          $draft = gh release view $env:RELEASE_TAG --json isDraft --jq .isDraft
+          if ($LASTEXITCODE -ne 0 -or $draft -cne 'true') { throw 'Expected a draft release' }
+          $zip = "release-dist/pspore-desktop-$version-win32-x64.zip"
+          gh release upload $env:RELEASE_TAG "$zip#Windows 10 x64 - Portable desktop preview" "${zip}.sha256#Windows 10 x64 - SHA-256"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload the Windows ZIP and checksum
+        if: inputs.release_tag == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: pspore-portable-windows-x64
+          path: |
+            release-dist/pspore-desktop-*-win32-x64.zip
+            release-dist/pspore-desktop-*-win32-x64.zip.sha256
+
+      - name: Upload Windows acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pspore-windows-smoke
+          path: |
+            release-dist/windows-smoke/**/*.json
+            release-dist/windows-smoke/**/*.png
+            release-dist/windows-smoke/**/*.log

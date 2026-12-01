@@ -1,5 +1,8 @@
 # Module: Interface and Protocol
 
+GUI 和 TUI 共用 `src/ui/shared/protocol-state.ts` 的选择规则。当前对话删除后优先回到仍存在的 main 或可见根对话；最后一个根对话删除时显示可直接输入的空 main。后台 run 和遗留子会话可以继续处理各自事件。
+
+
 ## 2026-11-24 手动压缩期间的命令并发
 
 - `src/gateway/local-gateway.ts`：`DETACHED_COMMANDS = {"session.compact"}` 不再阻塞连接的帧链；`#inflight` 按 `clientId\0commandId` 合并执行中的重复命令，`#respond` 负责生成响应。新增测试 `local-gateway.test.ts`「a long manual compaction does not hold back later commands…」（5 秒超时，旧代码会超时失败）。

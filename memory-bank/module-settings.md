@@ -1,5 +1,8 @@
 # Module: Shared LLM Settings
 
+OpenAI / DeepSeek 预设保存未收录的模型时，`src/settings/llm-model-discovery.ts` 在保存流程查询当前服务的 `/models`，核对完整 ID 并生成 Pi 可实际使用的定义。内置型号、已确认模型及手动自定义仍可离线保存。认证失败、未列出或服务不可达时保留原配置；查询禁止跟随重定向。
+
+
 ## 模块职责
 
 为 GUI、TUI 与 CLI 提供唯一的 LLM 设置 schema、严格校验、默认值、私有凭据存储和 Pi runtime 可解析性验证，避免各客户端产生不同配置语义。

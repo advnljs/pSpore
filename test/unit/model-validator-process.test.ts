@@ -96,6 +96,14 @@ test("a helper exit after receiving a validation reports the failure without rep
   assert.notEqual(received[0]?.pid, received[1]?.pid);
 });
 
+test("an SDK catalog miss is returned as a normal result and the helper remains reusable", async (t) => {
+  const { validator, receipts, input } = await fixture(t);
+  assert.equal(await validator.validate({ ...input, model: "fixture-missing" }), false);
+  assert.equal(await validator.validate(input), true);
+  const received = await receipts();
+  assert.equal(received[0]?.pid, received[1]?.pid);
+});
+
 for (const reason of ["timeout", "close"] as const) {
   test(`${reason} during model validation leaves settings and credentials untouched`, async (t) => {
     const { root, validator, receipts, waitForReceipts } = await fixture(t, { validationMs: reason === "timeout" ? 4_000 : 10_000 });

@@ -1,8 +1,10 @@
 # Todo
 
+- P1 / 待验收（2026-12-01）：发布含 Windows 快捷方式、服务端模型目录与删除会话切换修复的 0.1.49。随后优化真实首次启动，用户报告实体 Windows 约 30 秒，目标为 10 秒内工作区可操作。
+
 - P2 / Resolved（2026-11-30）：生产 `search(path=...)` 在 workspace、session 和可选 project 索引根之外明确说明检索范围，提示以具体文件路径调用 `read` 或 `document`。批准前仍走原 `fs.read` 策略。Linux 和 Windows 共用范围检查，已索引目录的 exact/BM25 行为保留。
 
-- P0 / 验证中（2026-12-01）：Windows 85d151f 已发布为 GitHub Release windows-v0.1.48，公开 ZIP 已匿名下载核对；真实无盘默认快捷方式与正式 23 项 smoke 已通过。跟进最终 NTFS 全树、同一 tarball 的 Windows 清洁安装、npm 发布及两端从公开 registry 实装。
+- P0 / 验证中（2026-12-01）：Windows 85d151f 已发布为 GitHub Release windows-v0.1.48，公开 ZIP 已匿名下载核对；真实无盘默认快捷方式与正式 23 项 smoke 已通过。普通 Win10 的 0.1.48 清洁安装已通过，原生 19,511 个文件全树核验另行记录。用户要求先修三项问题再发一版，npm 转为发布 0.1.49 并从公开 registry 双端实装。
 - P2 / 待处理（2026-11-30）：显式安装的登录任务启动后，控制台版 Node 在交互式 Windows 桌面保留一个空窗口。普通按需启动的后台 Node 使用 windowsHide。
 
 - P1 / Pending（2026-11-26，演示录制发现，未改代码）：`edit` 在不存在的父目录里新建文件时策略评估抛错并“failed closed”，模型拿到失败后这一轮直接结束、没有任何回复（复现：让智能体把脚本写到 `~/Desktop/x.py` 而该目录不存在）。建议父目录不存在时给出明确错误或先请求创建，并保证失败后模型继续回复。

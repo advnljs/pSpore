@@ -50,6 +50,8 @@ Open desktop and terminal clients reconnect when their Agent becomes available. 
 
 ## Run the portable candidate
 
+Double-click `创建桌面快捷方式.cmd` or `Create Desktop Shortcut.cmd` to create a shortcut in the current user’s Windows desktop folder. Moving the extracted bundle and running the creator again updates the shortcut.
+
 Extract the ZIP into a short path, for example `D:\Apps`. The archive has a single `pSpore` directory. Compare the ZIP against its adjacent SHA-256 file before extraction.
 
 | Entry in the extracted directory | Operation |

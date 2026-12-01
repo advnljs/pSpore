@@ -667,6 +667,34 @@ describe("first-run model setup offer", () => {
   });
 });
 
+test("deletion keeps another selected root and falls back to a selectable conversation", () => {
+  const store = new TuiStore();
+  const bootstrap = hello();
+  const template = bootstrap.snapshot.sessions["main"]!;
+  const session = (sessionId: string): SessionView => ({ ...template, sessionId });
+  const sessions = {
+    "run:nightly": session("run:nightly"),
+    "agent:child-1": session("agent:child-1"),
+    alpha: session("alpha"), beta: session("beta"), gamma: session("gamma"),
+  };
+  store.applyHello({ ...bootstrap, snapshot: { ...bootstrap.snapshot, sessions } });
+  let seq = bootstrap.latestSeq;
+  const close = (sessionId: string) => store.applyEvent({
+    v: 1, kind: "event", id: `close-${sessionId}`, streamId: bootstrap.streamId, seq: ++seq,
+    ts: "2026-08-09T00:00:00.000Z", durable: true, type: "session.closed", payload: { sessionId, revision: seq },
+  });
+  store.selectSession("gamma");
+  close("beta");
+  assert.equal(store.snapshot().selectedSessionId, "gamma");
+  close("gamma");
+  assert.equal(store.snapshot().selectedSessionId, "alpha");
+  close("alpha");
+  assert.equal(store.snapshot().selectedSessionId, "main");
+  assert.equal(store.selectSession("child-1"), "agent:child-1");
+  assert.equal(store.selectSession("main"), "main");
+  assert.throws(() => store.selectSession("gamma"), /not active/);
+});
+
 function hello(): ServerHelloFrame {
   const session: SessionView = {
     sessionId: "main",

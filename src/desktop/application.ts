@@ -815,7 +815,11 @@ async function runSmoke(
     };
     // Deleting a session destroys its transcript, so one click may only arm the
     // control: the row it belongs to has to survive it.
+    const neighbour = rootRows[1]?.querySelector('.session-item strong');
     first?.click();
+    if (rootRows.length > 1 && !neighbour?.isConnected) {
+      throw new Error("Refreshing the delete control detached another conversation's click target");
+    }
     return {
       ...probe,
       armedLabel: document.querySelector('#session-list .session-delete.armed')?.textContent ?? '',

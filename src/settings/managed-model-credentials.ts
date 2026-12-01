@@ -96,9 +96,11 @@ export async function createPsporeModelRuntime(
   for (const provider of PROVIDER_OPTIONS) {
     const config = modelConfigRecord(providers[provider]);
     if (!config) continue;
-    const resolve = async (reference: unknown, path: string) => isManagedCredentialReference(reference, path, platform)
-      ? (await readManagedCredential(credentialsDir, path)) ?? missingReference
-      : undefined;
+    const resolve = async (reference: unknown, path: string) => {
+      if (!isManagedCredentialReference(reference, path, platform)) return undefined;
+      const value = await readManagedCredential(credentialsDir, path);
+      return value === undefined ? missingReference : escapePiConfigValue(value);
+    };
     const apiKey = await resolve(config["apiKey"], apiKeyCredentialPath(credentialsDir, provider));
     const headers: Record<string, string> = {};
     for (const [name, reference] of Object.entries(modelConfigRecord(config["headers"]) ?? {})) {
@@ -119,7 +121,7 @@ export async function createPsporeModelRuntime(
   return runtime;
 }
 
-async function readManagedCredential(directory: string, path: string): Promise<string | undefined> {
+export async function readManagedCredential(directory: string, path: string): Promise<string | undefined> {
   const metadata = await lstat(path).catch((error: unknown) => {
     if (isMissing(error)) return undefined;
     throw error;
@@ -147,14 +149,16 @@ async function readManagedCredential(directory: string, path: string): Promise<s
     if (offset > current.size) throw new Error(`Managed credential changed while being read: ${basename(path)}`);
     const value = buffer.subarray(0, offset).toString("utf8").trim();
     if (/[\u0000-\u001f\u007f]/.test(value)) throw new Error(`Invalid managed credential contents: ${basename(path)}`);
-    if (!value) return undefined;
-    // Pi interprets a leading ! as a command and parses $ templates. Escape
-    // the complete value exactly once before handing it to the provider layer.
-    const escaped = value.replaceAll("$", () => "$$");
-    return escaped.startsWith("!") ? `$${escaped}` : escaped;
+    return value || undefined;
   } finally {
     await handle.close();
   }
+}
+
+function escapePiConfigValue(value: string): string {
+  // Pi interprets a leading ! as a command and parses $ templates.
+  const escaped = value.replaceAll("$", () => "$$");
+  return escaped.startsWith("!") ? `$${escaped}` : escaped;
 }
 
 function isMissing(error: unknown): boolean {

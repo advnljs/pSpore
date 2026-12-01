@@ -1,5 +1,7 @@
 # Project Navigation
 
+`.github/workflows/build-windows.yml` 构建并实际启动 Windows 便携包，普通 Windows 检查和正式 tag 发布复用。Windows 用户从 ZIP 根目录双击 `创建桌面快捷方式.cmd` 或 `Create Desktop Shortcut.cmd`，包内 `windows-main.mjs` 调用 Electron 的桌面路径与快捷方式 API。
+
 [Windows 10 x64 预览版下载](https://github.com/advnljs/pSpore/releases/tag/windows-v0.1.48) 提供 0.1.48 便携 ZIP 与独立校验文件。
 
 ## 本机 Windows 10 图形验证

@@ -1,6 +1,7 @@
 import type { RuntimeMessage, RuntimeToolCall, SessionMetadata, SessionView } from "../../domain/runtime.js";
 import { initialKernelState, type KernelState } from "../../kernel/state.js";
 import type { EventEnvelope } from "../../protocol/schema.js";
+import { presentSessions } from "./presentation.js";
 
 export interface ProtocolUiState {
   kernel: KernelState;
@@ -97,6 +98,11 @@ function mergeScrollback(existing: SessionView | undefined, incoming: SessionVie
 }
 
 export function selectProtocolSession(current: ProtocolUiState, id: string): ProtocolUiState {
+  // An empty workspace shows a writable main conversation. The daemon creates
+  // its session on the first prompt, so it can be selected before it exists.
+  if (id === "main" && selectAvailable("main", current.kernel) === "main") {
+    return { ...current, selectedSessionId: "main" };
+  }
   const sessionId = current.kernel.sessions[id] ? id : current.kernel.agents[id]?.sessionId;
   if (!sessionId || !current.kernel.sessions[sessionId]) throw new Error(`Session is not active: ${id}`);
   return { ...current, selectedSessionId: sessionId };
@@ -338,7 +344,8 @@ function numericRevision(payload: Record<string, unknown>, fallback: number): nu
 
 function selectAvailable(selected: string, kernel: KernelState): string {
   if (kernel.sessions[selected]) return selected;
-  return kernel.sessions["main"] ? "main" : (Object.keys(kernel.sessions)[0] ?? "main");
+  if (kernel.sessions["main"]) return "main";
+  return presentSessions(kernel, "main").find((item) => item.kind === "main")?.sessionId ?? "main";
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

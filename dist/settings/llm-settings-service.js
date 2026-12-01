@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { parseConfig } from "../config/config.js";
 import { atomicWriteFile, atomicWriteJson } from "../storage/atomic.js";
 import { loadConfig } from "../storage/home.js";
+import { discoverProviderModel, modelCatalogEndpoint } from "./llm-model-discovery.js";
 import { validateModel } from "./llm-model-validation.js";
 import { decodeLlmSettingsUpdate, isCustomHeaderName, PROVIDER_OPTIONS, RESERVED_HEADER_NAMES, } from "./llm-settings.js";
 import { apiKeyCredentialPath, cookieCredentialPath, credentialReference, headerCredentialPath, isManagedCredentialReference, modelConfigRecord as record, readModelsFile, } from "./managed-model-credentials.js";
@@ -98,6 +99,12 @@ export class LlmSettingsService {
         const currentConfig = await loadConfig(this.#home);
         const models = await this.#readModels();
         const providerConfig = { ...(record(models.providers[update.provider]) ?? {}) };
+        const previousBaseUrl = typeof providerConfig["baseUrl"] === "string" ? providerConfig["baseUrl"] : undefined;
+        const previousModel = currentConfig.model;
+        const sameCompatibleSelection = update.provider === "custom-openai" && previousModel?.provider === update.provider &&
+            previousModel.model === update.model && previousModel.customModel === false && previousBaseUrl === update.baseUrl &&
+            providerConfig["api"] === update.api;
+        const endpoint = modelCatalogEndpoint(update);
         const credentialPath = this.#credentialPath(update.provider);
         const cookiePath = this.#cookiePath(update.provider);
         const credentialExists = await exists(credentialPath);
@@ -115,11 +122,18 @@ export class LlmSettingsService {
                 delete providerConfig["api"];
             else
                 providerConfig["api"] = update.api;
-            const remainingModels = removeCustomModel(providerConfig["models"], update.model);
-            if (Array.isArray(remainingModels) && remainingModels.length > 0)
-                providerConfig["models"] = remainingModels;
-            else
-                delete providerConfig["models"];
+            if (Array.isArray(providerConfig["models"])) {
+                const remainingModels = providerConfig["models"].filter(candidate => {
+                    const definition = record(candidate);
+                    return definition?.["id"] !== update.model ||
+                        (update.provider === "custom-openai" ? sameCompatibleSelection :
+                            definition["baseUrl"] === endpoint.baseUrl && definition["api"] === endpoint.api);
+                });
+                if (remainingModels.length > 0)
+                    providerConfig["models"] = remainingModels;
+                else
+                    delete providerConfig["models"];
+            }
         }
         if (update.apiKey || (credentialExists && !update.clearApiKey)) {
             providerConfig["apiKey"] = credentialReference(credentialPath, this.#platform);
@@ -207,7 +221,30 @@ export class LlmSettingsService {
                 },
             },
         }, this.#home);
-        await this.#validateModel(nextModels, update.provider, update.model);
+        if (!(await this.#validateModel(nextModels, update.provider, update.model))) {
+            if (update.customModel)
+                throw new Error(`Could not register ${update.provider}/${update.model}`);
+            const stagedCredentials = new Map(headerWrites.map(({ path, value }) => [path, value]));
+            if (update.apiKey)
+                stagedCredentials.set(credentialPath, update.apiKey);
+            if (update.cookie)
+                stagedCredentials.set(cookiePath, update.cookie);
+            const discovered = await discoverProviderModel({
+                provider: update.provider,
+                model: update.model,
+                endpoint,
+                previousBaseUrl,
+                providerConfig,
+                credentialsDir: this.#paths.credentials,
+                platform: this.#platform,
+                stagedCredentials,
+            });
+            providerConfig["models"] = [...(Array.isArray(providerConfig["models"]) ? providerConfig["models"] : []), discovered];
+            nextModels.providers[update.provider] = providerConfig;
+            if (!(await this.#validateModel(nextModels, update.provider, update.model))) {
+                throw new Error(`Could not register ${update.provider}/${update.model}`);
+            }
+        }
         if (update.apiKey || update.cookie || headerWrites.length > 0) {
             await mkdir(this.#paths.credentials, { recursive: true, mode: 0o700 });
         }
@@ -239,7 +276,7 @@ export class LlmSettingsService {
             const authPath = join(temporaryDirectory, "auth.json");
             await atomicWriteJson(modelsPath, models, 0o600);
             await atomicWriteJson(authPath, {}, 0o600);
-            await this.#validator({ authPath, modelsPath, provider, model });
+            return await this.#validator({ authPath, modelsPath, provider, model });
         }
         finally {
             await rm(temporaryDirectory, { recursive: true, force: true });
@@ -278,11 +315,6 @@ function upsertCustomModel(value, model) {
     else
         models.push(next);
     return models;
-}
-function removeCustomModel(value, model) {
-    if (!Array.isArray(value))
-        return value;
-    return value.filter((candidate) => record(candidate)?.["id"] !== model);
 }
 function modelApi(value) {
     return typeof value === "string" && SUPPORTED_APIS.has(value) ? value : "provider-default";

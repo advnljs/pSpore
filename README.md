@@ -46,7 +46,7 @@ If pSpore is useful to you, a [star on GitHub](https://github.com/advnljs/pSpore
 
 ## Windows 10 x64 preview
 
-Download the [Windows 10 x64 portable ZIP](https://github.com/advnljs/pSpore/releases/tag/windows-v0.1.48), extract it, and open `pSpore.exe`. The package includes Electron and a console Node runtime. From its folder, `.\pspore.cmd tui` opens the terminal client and `.\pspore.cmd service stop` stops the shared background process. Use an ordinary Windows account with a private home on a local NTFS volume. The bundled native Windows helper verifies NTFS permissions through Win32 APIs. Explicit pipe commands can use PowerShell or cmd. Interactive shell PTY and the optional Aegis indexer binary are Linux features in this preview.
+In the release assets, choose the [Windows 10 x64 (`win32-x64`) portable ZIP](https://github.com/advnljs/pSpore/releases/latest), extract it, and open `pSpore.exe`. To add a desktop icon, double-click `Create Desktop Shortcut.cmd`. Run it again after moving the extracted folder. The package includes Electron and a console Node runtime. From its folder, `.\pspore.cmd tui` opens the terminal client and `.\pspore.cmd service stop` stops the shared background process. Use an ordinary Windows account with a private home on a local NTFS volume. The bundled native Windows helper verifies NTFS permissions through Win32 APIs. Explicit pipe commands can use PowerShell or cmd. Interactive shell PTY and the optional Aegis indexer binary are Linux features in this preview.
 
 The Windows daemon starts on demand and stays available after closing a client, until you stop it or sign out. To start it automatically when you sign in, run `.\pspore.cmd service enable` from the extracted folder. Remove the registration with `.\pspore.cmd service uninstall`. To build the ZIP, run `npm ci` and `npm run package:windows`. For screenshots and a test report, run `windows-smoke.cmd` in a signed-in Windows desktop. [Windows design and acceptance](docs/windows-10.md)
 
@@ -114,7 +114,7 @@ The desktop ZIP includes Electron and the terminal client. The npm package provi
 |---|---|---|
 | Linux x86_64 / AMD64 | [Linux release](https://github.com/advnljs/pSpore/releases/latest), full `linux-x64` ZIP | Run `创建桌面快捷方式.sh` once |
 | Linux ARM64 / AArch64 | [Linux release](https://github.com/advnljs/pSpore/releases/latest), full `linux-arm64` ZIP | Run `创建桌面快捷方式.sh` once |
-| Windows 10 x64 (preview) | [Windows portable ZIP and checksum](https://github.com/advnljs/pSpore/releases/tag/windows-v0.1.48) | Double-click `pSpore.exe` |
+| Windows 10 x64 (preview) | [Windows portable ZIP and checksum](https://github.com/advnljs/pSpore/releases/latest) | Open `pSpore.exe` or run `Create Desktop Shortcut.cmd` |
 
 **Linux desktop setup**
 
@@ -168,6 +168,8 @@ The desktop app uses the same service as the TUI. It also adds a few things of i
 No model is configured out of the box. The service still starts, so you can check its health,
 but prompts return `model_not_configured` until you set one up. The quickest way is the guided
 `p-spore setup` (also `/config wizard` in the TUI, or the **Settings** button in the desktop app).
+When a model ID is missing from the built-in list, saving an OpenAI or DeepSeek preset checks the provider’s current model list using your configured credentials. A listed model can then be used directly.
+
 You can also configure everything directly:
 
 ```bash

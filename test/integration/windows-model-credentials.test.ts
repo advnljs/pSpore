@@ -27,7 +27,7 @@ const modelSettings = {
 
 test("Windows managed credentials stay on disk as references and reach the actual SDK request literally", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "pSpore Windows 凭据 ' "));
-  t.after(() => rm(home, { recursive: true, force: true }));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
   const { paths } = await initializePsporeHome(home);
   const requests: IncomingHttpHeaders[] = [];
   const server = createServer((request, response) => {
@@ -85,7 +85,7 @@ test("Windows managed credentials stay on disk as references and reach the actua
 
 test("Windows resolves existing managed cat references and migrates them on save without reentering credentials", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "pSpore upgrade ' "));
-  t.after(() => rm(home, { recursive: true, force: true }));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
   const { paths } = await initializePsporeHome(home);
   const legacy = new LlmSettingsService(home, paths, "linux");
   const update = { ...modelSettings, baseUrl: "http://127.0.0.1:50123/v1" };

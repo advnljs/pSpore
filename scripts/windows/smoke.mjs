@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { homedir, release, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -83,6 +83,82 @@ async function startTwice() {
   for (const start of starts) {
     if (start.status === "rejected") throw start.reason;
     assert.match(start.value, /^Active: yes\r?$/m);
+  }
+}
+
+async function checkShortcut() {
+  const desktop = await mkdtemp(join(results, "测试桌面 & ! "));
+  const shortcut = join(desktop, "pSpore.lnk");
+  const timeout = 30_000 * timeoutScale;
+  function runLauncher(name) {
+    return exec(join(system32, "cmd.exe"), ["/d", "/v:off", "/s", "/c", '""%PSPORE_SMOKE_SHORTCUT_LAUNCHER%""'], {
+      cwd: desktop,
+      env: {
+        ...environment,
+        PSPORE_SMOKE_SHORTCUT_LAUNCHER: join(bundle, name),
+        PSPORE_WINDOWS_SHORTCUT_SMOKE_DESKTOP: desktop,
+      },
+      windowsHide: true, windowsVerbatimArguments: true, timeout,
+    });
+  }
+  async function inspectLink(edit = "", editEnvironment = {}) {
+    // Independently read Windows Shell Link fields with the built-in COM object.
+    const script = `
+      $ErrorActionPreference = 'Stop'
+      [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+      $link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:PSPORE_SMOKE_LINK)
+      ${edit}
+      @{
+        TargetPath = $link.TargetPath
+        WorkingDirectory = $link.WorkingDirectory
+        IconLocation = $link.IconLocation
+        Arguments = $link.Arguments
+      } | ConvertTo-Json -Compress
+    `;
+    const { stdout } = await exec(join(system32, "WindowsPowerShell", "v1.0", "powershell.exe"), [
+      "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64"),
+    ], { env: { ...environment, PSPORE_SMOKE_LINK: shortcut, ...editEnvironment }, windowsHide: true, timeout });
+    return JSON.parse(stdout);
+  }
+  try {
+    await runLauncher("创建桌面快捷方式.cmd");
+    const properties = await inspectLink();
+    assert.equal(properties.TargetPath.toLowerCase(), join(bundle, "pSpore.exe").toLowerCase());
+    assert.equal(properties.WorkingDirectory.toLowerCase(), bundle.toLowerCase());
+    assert.equal(properties.IconLocation.replace(/,\s*0$/, ",0").toLowerCase(), `${join(bundle, "resources", "pSpore.ico")},0`.toLowerCase());
+    assert.equal(properties.Arguments, "");
+
+    // Give the existing link an obsolete installation path and obsolete arguments.
+    const oldBundle = join(desktop, "旧位置");
+    const staleProperties = await inspectLink(`
+      $link.TargetPath = Join-Path $env:PSPORE_SMOKE_OLD_BUNDLE 'pSpore.exe'
+      $link.WorkingDirectory = $env:PSPORE_SMOKE_OLD_BUNDLE
+      $link.IconLocation = (Join-Path $env:PSPORE_SMOKE_OLD_BUNDLE 'pSpore.ico') + ',0'
+      $link.Arguments = '--obsolete'
+      $link.Save()
+    `, { PSPORE_SMOKE_OLD_BUNDLE: oldBundle });
+    assert.equal(staleProperties.TargetPath.toLowerCase(), join(oldBundle, "pSpore.exe").toLowerCase());
+    assert.equal(staleProperties.Arguments, "--obsolete");
+    await runLauncher("Create Desktop Shortcut.cmd");
+    assert.deepEqual(await inspectLink(), properties);
+    assert.deepEqual(await readdir(desktop), ["pSpore.lnk"]);
+
+    await inspectLink(`
+      $link.TargetPath = $env:PSPORE_SMOKE_FOREIGN_TARGET
+      $link.Description = 'Unrelated shortcut'
+      $link.Save()
+    `, { PSPORE_SMOKE_FOREIGN_TARGET: process.execPath });
+    const foreignLink = await readFile(shortcut);
+    await assert.rejects(runLauncher("创建桌面快捷方式.cmd"), { code: 1 });
+    assert.deepEqual(await readFile(shortcut), foreignLink);
+    const foreignFile = Buffer.from("An unrelated file named pSpore.lnk\n");
+    await writeFile(shortcut, foreignFile);
+    await assert.rejects(runLauncher("创建桌面快捷方式.cmd"), { code: 1 });
+    assert.deepEqual(await readFile(shortcut), foreignFile);
+    assert.deepEqual(await readdir(desktop), ["pSpore.lnk"]);
+    return { created: true, refreshed: true, preservedUnrelatedItems: true };
+  } finally {
+    await rm(desktop, { recursive: true, force: true, maxRetries: 4 });
   }
 }
 
@@ -170,11 +246,13 @@ try {
   await cli("service stop");
   assert.match(await cli("service status"), /^Active: no\r?$/m);
   stopped = true;
+  const shortcutReport = cliOnly ? undefined : await step("Verify both desktop shortcut launchers", checkShortcut);
   report = {
     version: sig.split("\n")[0], windowsBuild: release(), embeddedNode: process.version, timeoutScale,
     instance, restartedInstance,
     mode: cliOnly ? "cli-only" : "desktop-and-cli", sameAgent: true, concurrentStart: true, sessionPersisted: true,
     gracefulStop: true, ...(desktopReport ? { daemonSurvivesDesktopExit: true, desktop: desktopReport } : {}),
+    ...(shortcutReport ? { shortcut: shortcutReport } : {}),
   };
 } catch (error) {
   smokeFailed = true;

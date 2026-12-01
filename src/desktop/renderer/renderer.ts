@@ -94,7 +94,17 @@ let responsiveMode: "expansive" | "wide" | "compact" | "narrow" | undefined;
 let introPlayed = false;
 let lastConnectionPhase = "";
 let settleTimer: number | undefined;
-let lastSessionSignature = "";
+interface SessionRowView {
+  node: HTMLElement;
+  select: HTMLButtonElement;
+  idText: Text;
+  title: HTMLElement;
+  status: HTMLElement;
+  time: HTMLTimeElement;
+  remove?: HTMLButtonElement;
+  signature: string;
+}
+let sessionRows = new Map<string, SessionRowView>();
 let lastSessionStatus = "";
 let lastActivitySignature = "";
 let lastReferenceCount = 0;
@@ -1397,15 +1407,20 @@ function renderHeader(snapshot: DesktopStoreSnapshot): void {
 function renderSessions(snapshot: DesktopStoreSnapshot): void {
   const sessions = presentSessions(snapshot.kernel, snapshot.selectedSessionId);
   const connected = snapshot.stableConnection.phase === "connected";
-  const nodes = sessions.map((session) => sessionRow(session, connected));
-  const sessionSignature = sessions
-    .map((session) => `${session.id}:${session.status}:${session.selected}:${session.id === armedSessionDeletion}`)
-    .join("|");
-  elements.sessionList.replaceChildren(...nodes);
-  if (sessionSignature !== lastSessionSignature) {
-    if (lastSessionSignature) revealListItems(nodes, { distance: 6 });
-    lastSessionSignature = sessionSignature;
+  const nextRows = new Map<string, SessionRowView>();
+  const added: HTMLElement[] = [];
+  for (const session of sessions) {
+    let row = sessionRows.get(session.sessionId);
+    if (!row) {
+      row = createSessionRow(session.sessionId);
+      added.push(row.node);
+    }
+    updateSessionRow(row, session, connected, Object.hasOwn(snapshot.kernel.sessions, session.sessionId));
+    nextRows.set(session.sessionId, row);
   }
+  reconcileChildren(elements.sessionList, Array.from(nextRows.values(), (row) => row.node));
+  if (sessionRows.size && added.length) revealListItems(added, { distance: 6 });
+  sessionRows = nextRows;
   tweenMetric(elements.sessionCount, sessions.length, String);
   elements.newSession.disabled = snapshot.stableConnection.phase !== "connected";
   const child = selectedAgent(snapshot);
@@ -1428,50 +1443,67 @@ function renderSessions(snapshot: DesktopStoreSnapshot): void {
  * nest another — so the row wraps both and the control is positioned over the
  * button's trailing edge.
  */
-function sessionRow(session: SessionListItem, connected: boolean): HTMLElement {
-  const row = element("div", `session-row${session.id === armedSessionDeletion ? " arming" : ""}`);
-  row.append(sessionButton(
-    session.id,
-    session.title,
-    session.status,
-    session.depth,
-    session.selected,
-    session.active,
-    session.createdAt,
-  ));
-  // Child agents belong to their root session and are cancelled, not deleted;
-  // a placeholder row for a session the daemon does not hold has nothing to
-  // delete either.
-  if (session.kind === "main" && session.active) {
-    row.append(sessionDeleteButton(session, connected));
-  }
-  return row;
+function createSessionRow(sessionId: string): SessionRowView {
+  const node = element("div", "session-row");
+  const select = element("button", "session-item") as HTMLButtonElement;
+  select.type = "button";
+  select.addEventListener("click", () => {
+    try {
+      store.selectSession(sessionId);
+      articles.onSessionChanged();
+    } catch (error) {
+      store.setNotice(toError(error).message);
+    }
+    render();
+  });
+  const copy = element("span", "session-copy");
+  const strong = element("strong");
+  const idText = document.createTextNode("");
+  const time = element("time", "session-time") as HTMLTimeElement;
+  const title = element("small");
+  const status = element("span", "session-status-mark");
+  strong.append(idText);
+  copy.append(strong, title);
+  select.append(element("i", "node-dot"), copy, status);
+  node.append(select);
+  return { node, select, idText, time, title, status, signature: "" };
 }
 
-/**
- * Deleting a session destroys its transcript, so the first click only arms the
- * control and the second one confirms. An inline two-step control keeps the
- * confirmation in the rail, where the row being deleted is still visible.
- */
-function sessionDeleteButton(session: SessionListItem, connected: boolean): HTMLButtonElement {
+function updateSessionRow(row: SessionRowView, session: SessionListItem, connected: boolean, exists: boolean): void {
   const armed = session.id === armedSessionDeletion;
-  const button = element("button", `session-delete${armed ? " armed" : ""}`) as HTMLButtonElement;
-  button.type = "button";
-  button.disabled = !connected;
-  button.textContent = armed ? t("确认删除") : "✕";
-  const label = session.id === "main" ? "main" : shortId(session.id);
-  button.title = armed ? t("确认删除会话 {label}（包括聊天记录）", { label }) : t("删除会话 {label}", { label });
-  button.setAttribute("aria-label", button.title);
-  button.addEventListener("click", (event) => {
-    event.stopPropagation();
-    if (!armed) {
-      armSessionDeletion(session.id);
-      return;
-    }
-    disarmSessionDeletion();
-    void perform(t("删除会话 {label}", { label }), { action: "session.delete", sessionId: session.id });
-  });
-  return button;
+  const canDelete = session.kind === "main" && exists;
+  const signature = JSON.stringify([session, armed, canDelete, connected]);
+  if (row.signature === signature) return;
+  row.signature = signature;
+  row.node.classList.toggle("arming", armed);
+  updateSessionButton(row, session);
+
+  if (!canDelete) {
+    row.remove?.remove();
+    delete row.remove;
+    return;
+  }
+  if (!row.remove) {
+    const remove = element("button", "session-delete") as HTMLButtonElement;
+    remove.type = "button";
+    remove.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (armedSessionDeletion !== session.id) {
+        armSessionDeletion(session.id);
+        return;
+      }
+      disarmSessionDeletion();
+      void perform(t("删除会话 {label}", { label: shortId(session.id) }), { action: "session.delete", sessionId: session.id });
+    });
+    row.node.append(remove);
+    row.remove = remove;
+  }
+  row.remove.classList.toggle("armed", armed);
+  row.remove.disabled = !connected;
+  row.remove.textContent = armed ? t("确认删除") : "✕";
+  const label = shortId(session.id);
+  row.remove.title = armed ? t("确认删除会话 {label}（包括聊天记录）", { label }) : t("删除会话 {label}", { label });
+  row.remove.setAttribute("aria-label", row.remove.title);
 }
 
 /** Arms one row at a time and disarms it again if the user walks away. */
@@ -1492,49 +1524,22 @@ function disarmSessionDeletion(): void {
   armedSessionDeletion = undefined;
 }
 
-function sessionButton(
-  id: string,
-  title: string,
-  status: string,
-  depth: number,
-  selected: boolean,
-  active: boolean,
-  createdAt?: string,
-): HTMLButtonElement {
-  const button = element("button", `session-item ${status}${selected ? " selected" : ""}`) as HTMLButtonElement;
-  button.type = "button";
-  button.disabled = !active;
-  // The rail draws the agent tree as hyphae branching off main; depth feeds both the indent and the connector.
-  button.dataset["depth"] = String(depth);
-  button.style.setProperty("--session-depth", String(depth));
-  const copy = element("span", "session-copy");
-  const strong = element("strong");
-  strong.textContent = id === "main" ? "main" : shortId(id);
-  const small = element("small");
-  small.textContent = title;
-  copy.append(strong, small);
-  // The creation time sits beside the id, which is what the list is ordered by,
-  // so the ordering is legible instead of something the reader has to infer.
-  if (createdAt !== undefined) {
-    const when = element("time", "session-time");
-    when.textContent = listTime(createdAt);
-    when.setAttribute("datetime", createdAt);
-    strong.append(when);
+function updateSessionButton(row: SessionRowView, session: SessionListItem): void {
+  const { id, title, status, depth, selected, active, createdAt } = session;
+  row.select.className = `session-item ${status}${selected ? " selected" : ""}`;
+  row.select.disabled = !active;
+  row.select.dataset["depth"] = String(depth);
+  row.select.style.setProperty("--session-depth", String(depth));
+  row.idText.data = shortId(id);
+  row.title.textContent = title;
+  row.status.textContent = status;
+  if (createdAt === undefined) {
+    row.time.remove();
+  } else {
+    row.time.textContent = listTime(createdAt);
+    row.time.dateTime = createdAt;
+    if (!row.time.parentNode) row.idText.after(row.time);
   }
-  const statusMark = element("span", "session-status-mark");
-  statusMark.textContent = status;
-  button.append(element("i", "node-dot"), copy, statusMark);
-  button.addEventListener("click", () => {
-    try {
-      store.selectSession(id);
-      articles.onSessionChanged();
-      render();
-    } catch (error) {
-      store.setNotice(toError(error).message);
-      render();
-    }
-  });
-  return button;
 }
 
 function renderConversation(snapshot: DesktopStoreSnapshot): void {

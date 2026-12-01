@@ -4,7 +4,7 @@ export interface ModelValidation {
     provider: string;
     model: string;
 }
-export type ModelValidator = (request: ModelValidation) => Promise<void>;
+export type ModelValidator = (request: ModelValidation) => Promise<boolean>;
 export declare const modelValidatorIdleMs = 30000;
 export interface ModelValidationRequest extends ModelValidation {
     id: number;
@@ -12,6 +12,7 @@ export interface ModelValidationRequest extends ModelValidation {
 export type ModelValidationResponse = {
     id: number;
     ok: true;
+    found: boolean;
 } | {
     id: number;
     ok: false;

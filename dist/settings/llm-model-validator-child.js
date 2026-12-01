@@ -16,8 +16,8 @@ process.on("message", async (request) => {
     validating = true;
     let response;
     try {
-        await validateModel(request);
-        response = { id: request.id, ok: true };
+        const found = await validateModel(request);
+        response = { id: request.id, ok: true, found };
     }
     catch (error) {
         response = { id: request.id, ok: false, error: error instanceof Error ? error.message : String(error) };

@@ -67,7 +67,7 @@ jobs:
           # Assets go straight onto a draft instead of through build artifacts:
           # Actions storage is a metered 500 MB, and one release of this size
           # filled it, which failed every subsequent release until it was purged.
-          # A draft is invisible until the publish job verifies both halves.
+          # A draft is invisible until the publish job verifies all platforms.
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
             if [[ "$(gh release view "${GITHUB_REF_NAME}" --json isDraft --jq .isDraft)" != "true" ]]; then
               echo "Release ${GITHUB_REF_NAME} is already published; refusing to overwrite it"
@@ -192,12 +192,22 @@ jobs:
       expected_version: ${{ needs.validate-release.outputs.version }}
       release_tag: ${{ github.ref_name }}
 
+  package-windows:
+    name: Build Windows x64 desktop preview
+    needs: validate-release
+    uses: ./.github/workflows/build-windows.yml
+    permissions:
+      contents: write
+    with:
+      release_tag: ${{ github.ref_name }}
+
   publish-release:
-    name: Publish immutable dual-architecture Release
+    name: Publish verified Linux and Windows desktop packages
     needs:
       - validate-release
       - package-x64
       - package-arm64
+      - package-windows
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -239,11 +249,14 @@ jobs:
               sha256sum --check "${OVERLAY_ZIP}.sha256"
             )
           done
+          WINDOWS_ZIP="pspore-desktop-${VERSION}-win32-x64.zip"
+          (cd release-dist && sha256sum --check "${WINDOWS_ZIP}.sha256")
+          unzip -tq "release-dist/${WINDOWS_ZIP}"
           file "release-dist/pspore-${VERSION}-linux-x64" | grep -F "x86-64"
           file "release-dist/pspore-${VERSION}-linux-arm64" | grep -F "ARM aarch64"
 
           NOTES="$(printf '%s\n' \
-            "Linux ARM64 and x86_64 desktop packages for pSpore ${TAG}. Assets are labeled by architecture below." \
+            "pSpore ${TAG} for Linux ARM64, Linux x86_64 and Windows 10 x64 (preview)." \
             "" \
             "### ARM64 / Kylin V10" \
             "" \
@@ -259,7 +272,12 @@ jobs:
             "- Overlay upgrade: \`pspore-desktop-${VERSION}-linux-x64-overlay.zip\`" \
             "- Standalone CLI: \`pspore-${VERSION}-linux-x64\`" \
             "" \
-            "### Install and upgrade" \
+            "### Windows 10 x64 preview" \
+            "" \
+            "- Portable desktop: \`pspore-desktop-${VERSION}-win32-x64.zip\`" \
+            "- Extract the ZIP, open \`pSpore.exe\`, or run \`Create Desktop Shortcut.cmd\` to add a desktop shortcut." \
+            "" \
+            "### Linux install and upgrade" \
             "" \
             "For a full install, extract the matching full zip and run the included \`创建桌面快捷方式.sh\`." \
             "The matching overlay zip contains the verified app payload but no Electron/Chromium runtime." \

@@ -1,4 +1,5 @@
 import { initialKernelState } from "../../kernel/state.js";
+import { presentSessions } from "./presentation.js";
 export function initialProtocolUiState() {
     return {
         kernel: initialKernelState(),
@@ -71,6 +72,11 @@ function mergeScrollback(existing, incoming) {
     };
 }
 export function selectProtocolSession(current, id) {
+    // An empty workspace shows a writable main conversation. The daemon creates
+    // its session on the first prompt, so it can be selected before it exists.
+    if (id === "main" && selectAvailable("main", current.kernel) === "main") {
+        return { ...current, selectedSessionId: "main" };
+    }
     const sessionId = current.kernel.sessions[id] ? id : current.kernel.agents[id]?.sessionId;
     if (!sessionId || !current.kernel.sessions[sessionId])
         throw new Error(`Session is not active: ${id}`);
@@ -301,7 +307,9 @@ function numericRevision(payload, fallback) {
 function selectAvailable(selected, kernel) {
     if (kernel.sessions[selected])
         return selected;
-    return kernel.sessions["main"] ? "main" : (Object.keys(kernel.sessions)[0] ?? "main");
+    if (kernel.sessions["main"])
+        return "main";
+    return presentSessions(kernel, "main").find((item) => item.kind === "main")?.sessionId ?? "main";
 }
 function asRecord(value) {
     return isRecord(value) ? value : {};

@@ -59,7 +59,7 @@ export function presentSessions(kernel: KernelState, selectedSessionId: string):
       status: session?.status ?? "idle",
       depth: 0,
       selected: selectedSessionId === id,
-      active: Boolean(session) || selectedSessionId === id,
+      active: true,
       kind: "main",
       ...(session?.rootSession?.createdAt === undefined ? {} : { createdAt: session.rootSession.createdAt }),
     });
