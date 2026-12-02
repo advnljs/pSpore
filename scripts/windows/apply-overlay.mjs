@@ -361,7 +361,7 @@ async function assertIdle(target, _progress, { unchanged } = {}) {
   }
 }
 
-async function processCheck(closeRunning) {
+async function processCheck(closeRunning, confirmedLegacyProcesses) {
   const helper = new URL("./overlay-processes.mjs", import.meta.url);
   if (!await statEntry(fileURLToPath(helper), "file")) {
     if (closeRunning) throw new Error("This upgrade cannot close the running application. Close pSpore and retry.");
@@ -381,6 +381,7 @@ async function processCheck(closeRunning) {
     const payload = await verifiedPayload();
     progress.begin("close");
     const { remaining } = await closeOverlayProcesses(target, { excludePid: process.pid, verifiedPayload: payload,
+      forceLegacyDesktop: confirmedLegacyProcesses.length > 0, confirmedLegacyProcesses,
       onProgress: event => progress.update(event) });
     if (remaining.length > 0) throw new InstallationInUse(remaining);
   };
@@ -645,17 +646,27 @@ function reportSuccess({ backup, version }, rollback) {
   }
 }
 
-async function main() {
-  const args = process.argv.slice(2);
-  const targetArg = args.pop();
-  const flags = new Set(args);
+export function parseOverlayArguments(args) {
+  const targetArg = args.at(-1);
+  const options = args.slice(0, -1);
+  const forcePrefix = "--force-legacy-desktop=";
+  const force = options.find(option => option.startsWith(forcePrefix));
+  const confirmedLegacyProcesses = force === undefined ? [] : force.slice(forcePrefix.length).split(",");
+  const flags = new Set(options);
   const gui = flags.has("--gui");
   const rollback = flags.has("--rollback");
   const closeRunning = flags.has("--close-running");
-  if (!targetArg || targetArg.startsWith("--") || flags.size !== args.length || args.some(flag =>
-    !["--gui", "--rollback", "--close-running"].includes(flag)) || (closeRunning && !gui)) {
-    throw new Error("Usage: node apply-overlay.mjs [--gui [--close-running]] [--rollback] <existing installation directory>");
+  if (!targetArg || targetArg.startsWith("--") || flags.size !== options.length ||
+      options.some(flag => flag !== force && !["--gui", "--rollback", "--close-running"].includes(flag)) ||
+      (closeRunning && !gui) || (force !== undefined && !closeRunning) ||
+      confirmedLegacyProcesses.some(identity => !/^[1-9]\d*:[1-9]\d*$/.test(identity))) {
+    throw new Error("Usage: node apply-overlay.mjs [--gui [--close-running [--force-legacy-desktop=PID:FILETIME,...]]] [--rollback] <existing installation directory>");
   }
+  return { gui, rollback, closeRunning, confirmedLegacyProcesses, targetArg };
+}
+
+async function main() {
+  const { gui, rollback, closeRunning, confirmedLegacyProcesses, targetArg } = parseOverlayArguments(process.argv.slice(2));
   if (process.platform !== "win32" || process.arch !== "x64") throw new Error("This updater requires Windows x64.");
   const target = await realpath(resolve(targetArg));
   const embedded = join(target, "resources", "node", "node.exe");
@@ -666,7 +677,7 @@ async function main() {
   try {
     const writeEvent = event => console.log(JSON.stringify(event));
     try {
-      const result = await runInstallation(import.meta.dirname, target, rollback, await processCheck(closeRunning), gui ? writeEvent : reportText);
+      const result = await runInstallation(import.meta.dirname, target, rollback, await processCheck(closeRunning, confirmedLegacyProcesses), gui ? writeEvent : reportText);
       if (!gui) reportSuccess(result, rollback);
     } catch (error) {
       if (!(error instanceof InstallationInUse)) throw error;

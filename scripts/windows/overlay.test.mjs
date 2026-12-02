@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, win32 } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { contains, updateInstallation } from "./apply-overlay.mjs";
+import { contains, parseOverlayArguments, updateInstallation } from "./apply-overlay.mjs";
 import { LEGACY_OVERLAY_ENTRIES, OVERLAY_ENTRIES, WINDOWS_LOCALE_PACKS } from "./overlay-layout.mjs";
 
 const electronVersion = "43.3.0";
@@ -15,6 +15,20 @@ const newVersion = "0.1.52-rc.2";
 const oldVersion = "0.1.51";
 const pendingName = ".pspore-overlay-pending.json";
 const omitted = "Create Desktop Shortcut.cmd";
+
+test("force-close requires the GUI confirmation and the exact legacy process instances", () => {
+  const id = "4431:134406773499537975";
+  const force = "--force-legacy-desktop=" + id;
+  const target = "D:\\Apps\\pSpore";
+  const parse = (...options) => parseOverlayArguments([...options, target]);
+  assert.deepEqual(parse("--gui", "--close-running", force).confirmedLegacyProcesses, [id]);
+  assert.deepEqual(parse("--rollback").confirmedLegacyProcesses, []);
+  assert.throws(() => parse(force), /Usage/);
+  assert.throws(() => parse("--gui", force), /Usage/);
+  assert.throws(() => parse("--gui", "--close-running", "--force-legacy-desktop"), /Usage/);
+  assert.throws(() => parse("--gui", "--close-running", force + ",old"), /Usage/);
+  assert.throws(() => parse("--gui", "--close-running", force, force + "1"), /Usage/);
+});
 
 function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
