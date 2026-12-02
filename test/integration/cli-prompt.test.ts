@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +23,36 @@ import { interceptTranscriptSync, syncGate } from "../fixtures/transcript-sync.j
 const cli = fileURLToPath(new URL("../../src/cli/main.ts", import.meta.url));
 const tsx = import.meta.resolve("tsx");
 const promptCorrelationCapability = "prompt-correlation.v1";
+
+test("SIGTERM cleans up the Agent after Pi was loaded by its first session", { skip: process.platform !== "linux", timeout: 30_000 }, async (t) => {
+  const home = await temporaryHome(t);
+  const api = await articleApi();
+  t.after(() => api.close());
+  const paths = await api.configure(home);
+  const daemon = spawn(process.execPath, ["--import", tsx, cli, "--home", home, "daemon"], {
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, PI_OFFLINE: "1" },
+  });
+  const exited = once(daemon, "exit");
+  const client = new ProtocolClient({ socketPath: paths.socket, clientId: "signal-test" });
+  try {
+    let output = "";
+    daemon.stdout.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
+    await waitFor(() => output.includes("service process ready"), "daemon ready");
+    await client.connect();
+    await client.command("session.create", { title: "Load Pi" });
+    await client.close();
+    daemon.kill("SIGTERM");
+    assert.deepEqual(await exited, [0, null]);
+    for (const path of [paths.endpoint, paths.socket, paths.lock]) {
+      await assert.rejects(access(path), { code: "ENOENT" });
+    }
+  } finally {
+    await client.close();
+    if (daemon.exitCode === null && daemon.signalCode === null) daemon.kill("SIGKILL");
+    await exited;
+  }
+});
 
 test("CLI ignores replay still arriving after hello and accepts a reply before the command acknowledgement", { timeout: 30_000 }, async (t) => {
   const home = await temporaryHome(t);

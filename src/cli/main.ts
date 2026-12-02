@@ -179,8 +179,10 @@ async function runDaemon(home: string, scheduled = false, report?: ReportAgentSt
     writeLog(`pSpore service process ${daemon.kernel.snapshot().daemon.phase} (PID ${process.pid})\nSocket: ${daemon.paths.socket}\n`, process.stdout);
     const stop = () => { void daemon.stop().catch(() => undefined); };
     process.on("unhandledRejection", reportRejection);
-    process.once("SIGINT", stop);
-    process.once("SIGTERM", stop);
+    // Lazily loaded dependencies may re-raise an otherwise unhandled signal.
+    // Keep the daemon handlers registered until asynchronous shutdown completes.
+    process.on("SIGINT", stop);
+    process.on("SIGTERM", stop);
     try {
       await daemon.whenStopped();
       return 0;
