@@ -4,7 +4,8 @@ param(
   [switch] $Rollback,
   [Parameter(Mandatory = $true, ParameterSetName = 'Target')][string] $Target,
   [Parameter(ParameterSetName = 'Target')][switch] $GuiProtocol,
-  [Parameter(ParameterSetName = 'Target')][switch] $CloseRunning
+  [Parameter(ParameterSetName = 'Target')][switch] $CloseRunning,
+  [Parameter(ParameterSetName = 'Target')][string] $ForceLegacyDesktop
 )
 
 $ErrorActionPreference = 'Stop'
@@ -57,6 +58,13 @@ if ($PSCmdlet.ParameterSetName -eq 'Target') {
     $arguments = @(Join-Path $PSScriptRoot 'apply-overlay.mjs')
     if ($GuiProtocol) { $arguments += '--gui' }
     if ($CloseRunning) { $arguments += '--close-running' }
+    if ($ForceLegacyDesktop) {
+      if (!$GuiProtocol -or !$CloseRunning -or
+          $ForceLegacyDesktop -cnotmatch '^[1-9][0-9]{0,9}:[1-9][0-9]{0,19}(?:,[1-9][0-9]{0,9}:[1-9][0-9]{0,19}){0,23}$') {
+        throw 'A forced desktop close requires a confirmed graphical upgrade with process identities.'
+      }
+      $arguments += "--force-legacy-desktop=$ForceLegacyDesktop"
+    }
     if ($Rollback) { $arguments += '--rollback' }
     $arguments += $installation
     & $runtime @arguments
@@ -92,7 +100,7 @@ $form.FormBorderStyle = 'FixedDialog'
 $form.MinimizeBox = $false
 $form.MaximizeBox = $false
 $form.AutoScaleMode = 'Dpi'
-$form.ClientSize = [Drawing.Size]::new(744, 352)
+$form.ClientSize = [Drawing.Size]::new(744, 369)
 
 function Add-Control($Control, [string] $Name, [int] $X, [int] $Y, [int] $Width, [int] $Height) {
   $Control.Name = $Name
@@ -119,20 +127,27 @@ $currentFile.ReadOnly = $true
 $currentFile.TabStop = $false
 $currentFile.AccessibleName = Text-ForWindow '当前文件' 'Current file'
 $currentFile.Visible = $false
-$details = Add-Control ([Windows.Forms.TextBox]::new()) 'UpgradeDetails' 20 232 704 64
+$details = Add-Control ([Windows.Forms.TextBox]::new()) 'UpgradeDetails' 20 232 704 55
 $details.Multiline = $true
 $details.ReadOnly = $true
 $details.ScrollBars = 'Vertical'
 $details.AccessibleName = Text-ForWindow '升级详情' 'Upgrade details'
 $details.Visible = $false
-$action = Add-Control ([Windows.Forms.Button]::new()) 'ApplyUpgrade' 424 308 196 31
-$close = Add-Control ([Windows.Forms.Button]::new()) 'CloseUpgrade' 628 308 96 31
+$forceWarning = Add-Control ([Windows.Forms.Label]::new()) 'ForceCloseWarning' 20 290 704 28
+$forceWarning.ForeColor = [Drawing.Color]::DarkRed
+$forceWarning.Text = Text-ForWindow '请先保存旧窗口中的草稿。此操作只会强制关闭所选旧版窗口。' 'Save drafts in the old window first. This only forces the selected older desktop to close.'
+$action = Add-Control ([Windows.Forms.Button]::new()) 'ApplyUpgrade' 424 325 196 31
+$close = Add-Control ([Windows.Forms.Button]::new()) 'CloseUpgrade' 628 325 96 31
+$force = Add-Control ([Windows.Forms.Button]::new()) 'ForceLegacyDesktop' 20 325 360 31
+$force.Text = Text-ForWindow '强制关闭旧版并继续' 'Force the older desktop closed and continue'
+$force.ForeColor = [Drawing.Color]::DarkRed
+$force.AccessibleDescription = $forceWarning.Text
 $form.AcceptButton = $action
 $form.CancelButton = $close
 $installations = [Collections.Generic.List[object]]::new()
 $state = @{
   Process = $null; Stdout = $null; Stderr = $null; Errors = ''; Running = @()
-  NeedsClose = $false; CloseRequested = $false; ManualRetry = $false
+  NeedsClose = $false; CloseRequested = $false; ManualRetry = $false; ForceTargets = ''; ForceRequested = $false
   Succeeded = $false; Outcome = ''; ExitCode = 0
 }
 $runtimePreflight = Text-ForWindow '正在校验所选安装的 Node 运行时…' 'Verifying the embedded Node runtime…'
@@ -153,6 +168,9 @@ function Update-Controls {
   $browse.Enabled = !$busy
   $close.Enabled = !$busy
   $action.Enabled = !$busy -and !$state.Succeeded -and $selection.SelectedIndex -ge 0
+  $forceWarning.Visible = !$busy -and $state.ForceTargets.Length -gt 0
+  $force.Visible = $forceWarning.Visible
+  $force.Enabled = $force.Visible
   $operation = if ($Rollback) { Text-ForWindow '还原上次安装' 'Restore previous install' } else { Text-ForWindow '升级' 'Upgrade' }
   if ($state.NeedsClose) {
     $operation = if ($Rollback) { Text-ForWindow '关闭运行中应用并还原' 'Close running pSpore and restore' }
@@ -180,16 +198,23 @@ function Add-Installation($Item) {
   return $selection.Items.Add([string]$Item.Path)
 }
 
+function Is-LegacyCloseCandidate($Process) {
+  return $Process.kind -eq 'desktop' -and $Process.canForceLegacyDesktop -is [bool] -and $Process.canForceLegacyDesktop
+}
+
 function Get-RunningDetails {
   $lines = foreach ($process in ($state.Running | Select-Object -First 24)) {
     $hint = switch ($process.kind) {
-      'desktop' { Text-ForWindow '桌面应用：从系统托盘菜单退出 pSpore。' 'Desktop: Quit pSpore from the system tray.' }
+      'desktop' {
+        if (Is-LegacyCloseCandidate $process) { Text-ForWindow '旧版桌面：先从系统托盘菜单退出 pSpore。' 'Older desktop: First try quitting pSpore from the system tray.' }
+        else { Text-ForWindow '桌面应用：从系统托盘菜单退出 pSpore。' 'Desktop: Quit pSpore from the system tray.' }
+      }
       'agent' { Text-ForWindow '后台助手：从所选安装目录运行 .\pspore.cmd service stop。' 'Agent: Run .\pspore.cmd service stop from the selected installation.' }
       'terminal' { Text-ForWindow '终端或命令行：关闭此安装的终端客户端，或等命令运行结束。' 'Terminal or CLI: Close the client for this installation or let its command finish.' }
       'other-session' { Text-ForWindow '其他 Windows 会话：请在对应的 Windows 登录会话中退出 pSpore。' 'Other Windows session: Quit pSpore from the Windows session that started it.' }
       default { Text-ForWindow '未识别的进程：确认进程后手动退出。' 'Unidentified process: Identify it and close it manually.' }
     }
-    if (!$zh -and $process.detail) { $hint = $process.detail }
+    if (!$zh -and $process.detail -and !(Is-LegacyCloseCandidate $process)) { $hint = $process.detail }
     if ($process.pid -match '^[1-9]\d*$') { 'PID {0}  {1}' -f $process.pid, $hint } else { $hint }
   }
   if ($state.Running.Count -gt 24) {
@@ -200,7 +225,9 @@ function Get-RunningDetails {
 
 function Show-Progress($Frame) {
   if ($Frame.type -eq 'running') {
-    $state.Running = @($Frame.processes | Where-Object { $null -ne $_ })
+    # Keep the exact instances involved in a force confirmation visible first.
+    $state.Running = @($Frame.processes | Where-Object { $null -ne $_ } |
+      Sort-Object -Property @{ Expression = { if (Is-LegacyCloseCandidate $_) { 0 } else { 1 } } })
     return
   }
   if ($Frame.type -ne 'progress' -or !$phaseText.ContainsKey([string]$Frame.phase)) { return }
@@ -278,6 +305,15 @@ function Complete-Operation([int] $Code) {
       $canClose = $state.Running.Count -eq 0 -or @($state.Running | Where-Object { $_.kind -in @('desktop', 'agent') -or !$_.kind }).Count -gt 0
       $state.NeedsClose = !$state.CloseRequested -and $canClose
       $state.ManualRetry = !$state.NeedsClose
+      $cannotForce = @($state.Running | Where-Object { $_.kind -notin @('desktop', 'agent') }).Count -gt 0
+      if ($state.CloseRequested -and !$state.ForceRequested -and !$cannotForce) {
+        $legacy = @($state.Running | Where-Object { Is-LegacyCloseCandidate $_ })
+        $valid = @($legacy | Where-Object { $_.pid -cmatch '^[1-9][0-9]{0,9}$' -and $_.creationTime -is [string] -and
+          $_.creationTime -cmatch '^[1-9][0-9]{0,19}$' })
+        if ($legacy.Count -le 24 -and $valid.Count -eq $legacy.Count) {
+          $state.ForceTargets = ($valid | ForEach-Object { '{0}:{1}' -f $_.pid, $_.creationTime }) -join ','
+        }
+      }
       $status.Text = if ($state.ManualRetry) {
         Text-ForWindow '升级仍受占用。请按下方提示退出相关进程，再重试。' 'The update is still blocked. Follow the instructions below, then retry.'
       } elseif ($state.Running.Count -gt 0) {
@@ -294,10 +330,12 @@ function Complete-Operation([int] $Code) {
     }
   }
   Update-Controls
+  if ($state.ForceTargets) { $action.Select() }
 }
 
-function Start-Operation {
+function Start-Operation([switch] $ForceLegacy) {
   if ($state.Process -or $selection.SelectedIndex -lt 0) { return }
+  if ($ForceLegacy -and !$state.ForceTargets) { return }
   $targetPath = [string]$installations[$selection.SelectedIndex].Path
   $quotedTarget = '"' + ($targetPath -replace '(\\+)$', '$1$1') + '"'
   $info = [Diagnostics.ProcessStartInfo]::new()
@@ -305,8 +343,10 @@ function Start-Operation {
   $info.Arguments = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $workerScript + '" -GuiProtocol -ExpectedNodeSha256 ' +
     $ExpectedNodeSha256 + ' -Target ' + $quotedTarget
   if ($Rollback) { $info.Arguments += ' -Rollback' }
-  $state.CloseRequested = $state.NeedsClose
+  $state.ForceRequested = [bool]$ForceLegacy
+  $state.CloseRequested = $state.NeedsClose -or $state.ForceRequested
   if ($state.CloseRequested) { $info.Arguments += ' -CloseRunning' }
+  if ($state.ForceRequested) { $info.Arguments += ' -ForceLegacyDesktop ' + $state.ForceTargets }
   $info.UseShellExecute = $false
   $info.CreateNoWindow = $true
   $info.RedirectStandardOutput = $true
@@ -325,6 +365,7 @@ function Start-Operation {
     $state.Stderr = $process.StandardError.ReadLineAsync()
     $state.NeedsClose = $false
     $state.ManualRetry = $false
+    $state.ForceTargets = ''
     $state.OperationClock = [Diagnostics.Stopwatch]::StartNew()
     $state.PhaseStatus = $runtimePreflight
     $bar.Style = 'Marquee'
@@ -355,6 +396,7 @@ $timer.Add_Tick({
 $selection.Add_SelectedIndexChanged({
   $state.NeedsClose = $false
   $state.ManualRetry = $false
+  $state.ForceTargets = ''
   $state.Succeeded = $false
   $state.ExitCode = 0
   $bar.Visible = $true
@@ -383,6 +425,7 @@ $browse.Add_Click({
   finally { $picker.Dispose() }
 })
 $action.Add_Click({ Start-Operation })
+$force.Add_Click({ Start-Operation -ForceLegacy })
 $close.Add_Click({ $form.Close() })
 $form.Add_FormClosing({ param($Sender, $Event) if ($state.Process) { $Event.Cancel = $true } })
 $form.Add_Shown({
