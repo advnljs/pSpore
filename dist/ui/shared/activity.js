@@ -205,6 +205,7 @@ function compactionReason(payload) {
 }
 export function toolLabel(toolName, status) {
     const labels = {
+        list: ["Listing directory", "Listed directory"],
         read: ["Reading file", "Read file"],
         document: ["Reading document", "Read document"],
         article: ["Writing article", "Wrote article"],
@@ -252,7 +253,7 @@ export function formatDuration(durationMs) {
 function toolTarget(toolName, input) {
     if (toolName === "article")
         return stringValue(input["title"]) ?? stringValue(input["id"]) ?? "article";
-    if (toolName === "read" || toolName === "document" || toolName === "edit") {
+    if (toolName === "list" || toolName === "read" || toolName === "document" || toolName === "edit") {
         return compactPath(stringValue(input["path"]) ?? "file");
     }
     if (toolName === "search") {

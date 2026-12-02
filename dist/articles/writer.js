@@ -1,4 +1,3 @@
-import { buildSessionContext, convertToLlm } from "@earendil-works/pi-coding-agent";
 import { MAX_ARTICLE_CHARS } from "./store.js";
 import { articleWritingReference, isArticleCompletionReceipt } from "./writer-context.js";
 /** Generate prose on the provider's text stream, never inside tool arguments. */
@@ -6,6 +5,7 @@ export async function writeArticleText(options) {
     const { context, models, onText } = options;
     if (!context.model)
         throw new Error("Article writing requires a configured model");
+    const { buildSessionContext, convertToLlm } = await import("@earendil-works/pi-coding-agent");
     const controller = new AbortController();
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
     signal.throwIfAborted();

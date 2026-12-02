@@ -1,5 +1,5 @@
 import type { Usage } from "@earendil-works/pi-ai";
-import { buildSessionContext, convertToLlm, type ExtensionContext, type ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, ModelRuntime } from "@earendil-works/pi-coding-agent";
 
 import { MAX_ARTICLE_CHARS } from "./store.js";
 import { articleWritingReference, isArticleCompletionReceipt } from "./writer-context.js";
@@ -19,6 +19,7 @@ export async function writeArticleText(options: {
 }): Promise<{ text: string; usage: Usage }> {
   const { context, models, onText } = options;
   if (!context.model) throw new Error("Article writing requires a configured model");
+  const { buildSessionContext, convertToLlm } = await import("@earendil-works/pi-coding-agent");
   const controller = new AbortController();
   const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
   signal.throwIfAborted();

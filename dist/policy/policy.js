@@ -66,6 +66,7 @@ export class PolicyEngine {
     async #classify(request) {
         const input = request.input;
         switch (request.toolName) {
+            case "list":
             case "read":
             case "search":
             case "document": {

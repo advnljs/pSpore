@@ -1,8 +1,6 @@
 import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 
-import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
-
 import { BUNDLED_MARKER } from "./bundled-skills.js";
 import type { SessionSkill, SkillCatalogEntry, SkillSource } from "./types.js";
 
@@ -154,7 +152,7 @@ async function resolveCandidate(candidate: Candidate): Promise<Resolution | unde
   }
 
   const notes: string[] = [];
-  const { frontmatter, body, lenient } = readFrontmatter(source);
+  const { frontmatter, body, lenient } = await readFrontmatter(source);
   if (candidate.rootFile && typeof frontmatter["description"] !== "string") return undefined;
   if (lenient) notes.push("frontmatter is not valid YAML, so it was read line by line");
 
@@ -196,7 +194,8 @@ async function resolveCandidate(candidate: Candidate): Promise<Resolution | unde
  * line-by-line `key: value` read when YAML rejects it, which recovers the
  * common unquoted-colon mistake without guessing at anything more structured.
  */
-function readFrontmatter(source: string): { frontmatter: Record<string, unknown>; body: string; lenient: boolean } {
+async function readFrontmatter(source: string): Promise<{ frontmatter: Record<string, unknown>; body: string; lenient: boolean }> {
+  const { parseFrontmatter } = await import("@earendil-works/pi-coding-agent");
   try {
     const parsed = parseFrontmatter<Record<string, unknown>>(source);
     const frontmatter = isRecord(parsed.frontmatter) ? parsed.frontmatter : {};

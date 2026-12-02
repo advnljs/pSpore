@@ -1,4 +1,4 @@
-import { defineTool } from "@earendil-works/pi-coding-agent";
+import { defineTool } from "../pi/define-tool.js";
 import { Type } from "typebox";
 import { NotificationService } from "./notification-service.js";
 const parameters = Type.Object({

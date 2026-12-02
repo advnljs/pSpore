@@ -32,6 +32,7 @@ let exitCode = 0;
 let shuttingDown = false;
 let savingSettings = false;
 let startupFailure;
+let connectionStage = "正在整理工作空间";
 let startupAttempt;
 const desktopVersions = {
     pspore: PSPORE_VERSION,
@@ -104,6 +105,7 @@ function connectDesktopBackend(target, windowsSmoke) {
         return startupAttempt;
     startupAttempt = (async () => {
         startupFailure = undefined;
+        connectionStage = "正在整理工作空间";
         sendFrame(target, { version: 1, kind: "connection", connection: desktopBootstrap().connection });
         try {
             // Preserve the same home checks on a retry, and retire any settings clients
@@ -154,6 +156,8 @@ async function startDesktopAgent(target, windowsSmoke) {
     const { home, paths, launch } = await requireDesktopWorkspace();
     if (shuttingDown)
         return;
+    connectionStage = "正在唤醒本地助手";
+    sendFrame(target, { version: 1, kind: "connection", connection: desktopBootstrap().connection });
     if (launch) {
         const { createUserService } = await import("../service/user-service.js");
         if (shuttingDown)
@@ -202,7 +206,7 @@ function desktopBootstrap() {
         connection: startupFailure
             ? { phase: "disconnected", attempt: 0, startupFailed: true,
                 message: mt("本地助手启动失败。{message}", { message: startupFailure.message }) }
-            : { phase: "connecting", attempt: 0, message: mt("正在唤醒本地助手") },
+            : { phase: "connecting", attempt: 0, message: mt(connectionStage) },
         snapshot: null,
         cursors: {},
         versions: desktopVersions,
@@ -1353,7 +1357,7 @@ function assertSmokeReport(report, fixture) {
         if (!report.runActivity.hiddenWhenIdle)
             failures.push("run activity was visible while nothing was running");
         // The panel has to answer "what can this agent do", not only "what was added".
-        for (const expected of ["read", "document", "edit", "search", "shell"]) {
+        for (const expected of ["list", "read", "document", "edit", "search", "shell"]) {
             if (!report.integrations.builtinTools.includes(expected)) {
                 failures.push(`integrations tab is missing the ${expected} tool`);
             }

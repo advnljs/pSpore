@@ -1,4 +1,4 @@
-import { defineTool } from "@earendil-works/pi-coding-agent";
+import { defineTool } from "../pi/define-tool.js";
 import { Type } from "typebox";
 import { ArticleStore, cleanTitle, MAX_ARTICLE_CHARS } from "./store.js";
 import { writeArticleText } from "./writer.js";

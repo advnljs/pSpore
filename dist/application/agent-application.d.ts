@@ -17,7 +17,7 @@ export interface BuiltinToolSummary {
     description?: string;
 }
 export interface AgentApplicationOptions {
-    runtime: AgentRuntimePort;
+    runtime: AgentRuntimePort | (() => Promise<AgentRuntimePort>);
     kernel: KernelLoop;
     approvals: ApprovalService;
     notifications: Pick<NotificationService, "list">;

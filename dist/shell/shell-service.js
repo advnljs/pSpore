@@ -84,7 +84,12 @@ export class ShellService {
         request.signal?.throwIfAborted();
         if (process.platform === "win32" && request.mode === "pty")
             throw new Error(WINDOWS_PTY_UNAVAILABLE);
-        const shell = await this.#shell();
+        const useNode = process.platform === "win32" && request.interpreter === "node";
+        if (useNode)
+            await this.#prepareArtifacts();
+        const shell = useNode
+            ? { family: "node", path: process.execPath, source: "runtime" }
+            : await this.#shell();
         const taskkill = process.platform === "win32" ? await validateExecutable(windowsTaskkillPath(this.#baseEnv)) : undefined;
         const cwd = await realpath(request.cwd);
         const cwdStat = await stat(cwd);
@@ -95,7 +100,7 @@ export class ShellService {
         const processArtifactDir = join(this.#artifactRoot, processId);
         await mkdir(processArtifactDir, { recursive: false, mode: 0o700 });
         const artifactPath = join(processArtifactDir, "output.log");
-        const commandPath = join(processArtifactDir, "command.txt");
+        const commandPath = join(processArtifactDir, shell.family === "node" ? "command.mjs" : "command.txt");
         const artifact = await open(artifactPath, "wx", 0o600);
         const started = this.#clock();
         let child;
@@ -247,7 +252,7 @@ export class ShellService {
                 }
                 finally {
                     await artifact.close();
-                    if (shell.family === "powershell")
+                    if (shell.family === "powershell" || shell.family === "node")
                         await rm(commandPath, { force: true });
                 }
                 const ended = this.#clock();

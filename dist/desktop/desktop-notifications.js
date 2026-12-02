@@ -1,6 +1,6 @@
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { BrowserWindow, ipcMain, Menu, screen, Tray } from "electron";
-import { NotificationFeed, ReplyCompletionFeed, notificationBounds, notificationSession, shouldPresentNotification } from "./notification-model.js";
+import { NotificationFeed, ReplyCompletionFeed, notificationBounds, notificationPreview, notificationSession, shouldPresentNotification } from "./notification-model.js";
 import { DESKTOP_ICON, isTrustedRendererUrl } from "./security.js";
 import { hardenWindow } from "./window-security.js";
 import { interfaceLocale, mt } from "./main-i18n.js";
@@ -116,15 +116,16 @@ export class DesktopNotifications {
         }
         if (frame.kind !== "event")
             return;
-        const sessionId = this.#replies.accept(frame.event);
-        if (!sessionId)
+        const reply = this.#replies.accept(frame.event);
+        if (!reply)
             return;
         const state = this.#bootstrap().snapshot;
         if (!state)
             return;
+        const { sessionId, body } = reply;
         this.#present([{
                 version: 1, id: frame.event.id, ts: frame.event.ts, level: "success",
-                title: mt("回复已完成"), body: mt("打开会话查看回复。"),
+                title: mt("回复已完成"), body: body || mt("打开会话查看回复。"),
                 source: { kind: "agent", sessionId }, target: { kind: "session", sessionId },
             }], state);
     }
@@ -161,7 +162,8 @@ export class DesktopNotifications {
     #makeCard(record, state) {
         const sessionId = notificationSession(record, state);
         const session = sessionId ? state.sessions[sessionId] : undefined;
-        return { id: record.id, title: record.title, body: record.body, level: record.level, ts: record.ts,
+        const body = notificationPreview(record.body) ?? mt(sessionId ? "打开会话查看通知。" : "查看通知详情。");
+        return { id: record.id, title: record.title, body, level: record.level, ts: record.ts,
             sessionTitle: session?.rootSession?.title || session?.firstUserText || sessionId || (interfaceLocale() === "en" ? "Activity & notifications" : "活动与通知"),
             hasSession: Boolean(sessionId), count: this.#count, locale: interfaceLocale() };
     }

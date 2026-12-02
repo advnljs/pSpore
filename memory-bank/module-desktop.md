@@ -1,5 +1,9 @@
 # Module: Electron Desktop
 
+## 2026-12-02 唤醒进度条
+
+`application.ts` 在工作区与后台连接步骤之间发送真实阶段，`renderer/renderer.ts` 复用稳定连接状态，显示有文字标签的进行中进度条。启用减少动态效果时显示静止的轨道标记。连接、启动失败和重试状态与现有草稿和发送逻辑独立；`scripts/electron-smoke.mjs` 的提前输入用例覆盖了连接前后进度。
+
 Windows 升级包位于独立的 `upgrade` 目录。两个 CMD 入口选择原安装并调用其中的 Node。`scripts/windows/apply-overlay.mjs` 校验两套运行时的 SHA-256 和清单中每个程序文件，将新文件放到安装目录同一卷的暂存区。退出占用该安装的进程后才交换文件。安装目录中的事务记录用于恢复，备份位于 `.pspore-backup-*`。从升级包运行 `覆盖升级.cmd --rollback "原安装目录"` 可还原。正常用户数据位于独立 home，更新时继续沿用。回归用例由 `node --test scripts/windows/overlay.test.mjs` 执行。
 
 Windows 0.1.57 完整和升级包携带相同的四个中英文 Chromium 语言文件。旧安装的整个 `locales` 随应用事务进入回滚备份。版本 2 的备份用 `.pspore-backup-v2-*` 目录，旧更新器仍能读取它自己的历史备份。新更新器同时识别两种事务，恢复旧事务时保留当时未受管理的语言目录。

@@ -24,7 +24,9 @@ exit 1`,
 
 export const WINDOWS_PTY_UNAVAILABLE = "PTY mode is unavailable on Windows. Use pipe mode for non-interactive commands.";
 export const WINDOWS_PIPE_SYNTAX_GUIDELINES = [
-  "Use Windows PowerShell syntax by default. When configured for Command Prompt, use cmd.exe syntax.",
+  "On Windows use the built-in Node tools first: list for directory inventories, read for text, document for Office/PDF, search for indexed content and edit for files.",
+  "For other operations the shell tool defaults to the bundled Node runtime: pass JavaScript ES module source directly, with node: imports and process.cwd() for the working directory. Do not wrap it in node -e, PowerShell or cmd.",
+  "Select host-shell only for an operation the Node runtime cannot perform or when the user explicitly requests that interpreter. State the reason and pass the command directly in the configured interpreter's syntax; do not nest shells.",
 ] as const;
 
 function isFullyQualifiedPath(path: string): boolean {
@@ -88,6 +90,13 @@ export async function spawnWindowsShell(
     [...Object.entries(baseEnv), ...Object.entries(envDelta ?? {})].map(([key, value]) => [key.toUpperCase(), value]),
   );
   const options = { cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] as ["pipe", "pipe", "pipe"] };
+  if (shell.family === "node") {
+    await writeFile(commandPath, command, { flag: "wx", encoding: "utf8", mode: 0o600 });
+    signal?.throwIfAborted();
+    const child = spawn(shell.path, ["--", commandPath], options);
+    await once(child, "spawn");
+    return child;
+  }
   if (shell.family === "cmd") {
     if (!/^[a-z]:[\\/]/i.test(cwd)) throw new Error("Command Prompt requires a working directory on a drive");
     const switches = ["/d", "/s", "/v:off", "/u", "/c"];

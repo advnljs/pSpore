@@ -96,6 +96,7 @@ async function run() {
     const popupReady = async (title) => {
       await waitFor(() => visible() && popup().webContents.executeJavaScript(`document.querySelector('#title').textContent === ${JSON.stringify(title)}`), `notification ${title}`);
     };
+    const popupBody = () => popup().webContents.executeJavaScript("document.querySelector('#body').textContent");
     const check = (name) => { report.checks.push(name); console.log(`PASS ${name}`); };
     const capture = async (name) => {
       await delay(400);
@@ -124,8 +125,10 @@ async function run() {
     await waitFor(() => selectedSession === destination.sessionId, "renderer selected the destination session");
     await notify("Already reading", { source: { kind: "agent", sessionId: destination.sessionId } }); await delay(250);
     assert.equal(visible(), false); check("focused workspace suppresses popup");
-    await notify("Another conversation", { source: { kind: "agent", sessionId: other.sessionId } });
+    const foregroundBody = "服务器已完成核对。\n三个测试文件都通过了。";
+    await notify("Another conversation", { body: foregroundBody, source: { kind: "agent", sessionId: other.sessionId } });
     await popupReady("Another conversation");
+    assert.equal(await popupBody(), foregroundBody);
     assert.equal(target.isFocused(), true); assert.equal(popup().isFocused(), false);
     assert.equal(selectedSession, destination.sessionId);
     await capture("foreground-other-session");
@@ -134,6 +137,8 @@ async function run() {
     check("foreground notification opens its own session only when clicked");
     await bridge.dispatch({ action: "prompt", sessionId: destination.sessionId, text: "Finish the reply in the other conversation." });
     await popupReady("回复已完成");
+    assert.equal(await popupBody(), "Notification acceptance reply.");
+    await capture("foreground-ordinary-reply-preview");
     assert.equal(target.isFocused(), true); assert.equal(selectedSession, other.sessionId);
     await click(popup(), "#dismiss");
     assert.equal(selectedSession, other.sessionId);
@@ -209,9 +214,23 @@ async function run() {
     await bridge.stop(); bridge.start();
     await waitFor(() => bridge.bootstrap().connection.phase === "connected", "reconnected");
     await delay(300); assert.equal(visible(), false); check("reconnect recovers only unseen notifications");
-    await notify("<img src=x onerror=alert(1)>", { body: "长消息安全预览".repeat(400), source: { kind: "agent", sessionId: other.sessionId } });
+    // Exercise the desktop compatibility path for a notification without a body.
+    const legacy = { version: 1, id: randomUUID(), ts: new Date().toISOString(), title: "No message body",
+      level: "info", source: { kind: "agent", sessionId: other.sessionId }, target: { kind: "local-notification" } };
+    await daemon.kernel.dispatch({ id: randomUUID(), ts: legacy.ts, type: "notification.created", notification: legacy });
+    await popupReady("No message body");
+    assert.equal(await popupBody(), "Open the conversation to view the notification.");
+    await click(popup(), "#dismiss"); assert.equal(visible(), false);
+    check("a notification without a body shows the localized action");
+    const untrusted = "<img src=x onerror=alert(1)>";
+    await notify(untrusted, { body: untrusted + "长消息安全预览".repeat(400), source: { kind: "agent", sessionId: other.sessionId } });
     await popupReady("<img src=x onerror=alert(1)>");
-    assert.equal(await popup().webContents.executeJavaScript("document.querySelector('#title img') === null"), true);
+    const longBody = await popupBody();
+    assert.ok(longBody.startsWith(untrusted)); assert.ok(longBody.endsWith("…"));
+    assert.equal(await popup().webContents.executeJavaScript(`(() => {
+      const body = document.querySelector('#body');
+      return !document.querySelector('#title img, #body img') && body.scrollHeight > body.clientHeight;
+    })()`), true);
     await capture("05-long-text-safe");
     await bridge.dispatch({ action: "session.delete", sessionId: other.sessionId });
     await click(popup(), "#open");
@@ -227,6 +246,7 @@ async function run() {
     target.minimize(); await waitFor(() => target.isMinimized(), "minimized before a regular reply");
     await bridge.dispatch({ action: "prompt", sessionId: destination.sessionId, text: "Send the acceptance reply." });
     await popupReady("Reply ready");
+    assert.equal(await popupBody(), "Notification acceptance reply.");
     assert.equal(target.isMinimized(), true); assert.equal(popup().isFocused(), false);
     assert.equal(selectedSession, destination.sessionId);
     await capture("minimized-ordinary-reply");

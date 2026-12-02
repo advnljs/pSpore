@@ -5,7 +5,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { syncDirectory } from "../storage/atomic.js";
-import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 const execFileAsync = promisify(execFile);
 const MAX_FILES = 256;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -47,6 +46,7 @@ export async function inspectResourceDirectory(directory) {
         lifecycleScripts: packageMetadata.lifecycleScripts,
     };
     if (hasSkill) {
+        const { loadSkillsFromDir } = await import("@earendil-works/pi-coding-agent");
         const loaded = loadSkillsFromDir({ dir: canonical, source: "pspore-staging" });
         const expectedPath = await realpath(join(canonical, "SKILL.md"));
         const skill = loaded.skills.find((candidate) => resolve(candidate.filePath) === expectedPath);

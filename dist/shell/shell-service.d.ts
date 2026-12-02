@@ -2,6 +2,8 @@ export type ShellMode = "pipe" | "pty";
 export type ShellStream = "stdout" | "stderr";
 export interface ShellRequest {
     command: string;
+    /** Opt in at the model tool boundary. Persisted shell jobs retain host syntax. */
+    interpreter?: "node" | "host-shell";
     cwd: string;
     envDelta?: Readonly<Record<string, string>>;
     mode: ShellMode;
@@ -51,8 +53,8 @@ export interface ShellProcessHandle {
 }
 export interface ResolvedShell {
     path: string;
-    family: "posix" | "powershell" | "cmd";
-    source: "config" | "environment" | "passwd" | "fallback";
+    family: "posix" | "powershell" | "cmd" | "node";
+    source: "config" | "environment" | "passwd" | "fallback" | "runtime";
 }
 export interface ResolveShellOptions {
     configuredShell?: string;

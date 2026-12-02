@@ -108,6 +108,28 @@ describe("native Windows shell", { skip: process.platform !== "win32" }, () => {
     assert.match(result.stdout, /命令 中文/);
   });
 
+  test("model commands run directly in Node and require a reason for host-shell fallback", async () => {
+    const { service, request } = await fixture();
+    await writeFile(join(request.cwd, "中文 路径.txt"), "结果");
+    const tool = createCoreTools({
+      workspaceRoot: request.cwd, shell: service, defaultShellTimeoutMs: 10_000, maxShellOutputBytes: 4_096,
+    }).find((candidate) => candidate.name === "shell");
+    assert.ok(tool);
+    const call = (params: Record<string, unknown>) => tool.execute("w", params, undefined, undefined, {} as never);
+    const result = await call({ command: "import { readFile } from 'node:fs/promises'; console.log(await readFile('中文 路径.txt', 'utf8'));" });
+    assert.ok(result.content[0]?.type === "text");
+    const info = JSON.parse(result.content[0].text);
+    assert.equal(info.shell, process.execPath);
+    assert.equal(info.stdout.trim(), "结果");
+    assert.deepEqual(await readdir(dirname(info.artifactPath)), ["output.log"]);
+    await assert.rejects(call({ interpreter: "host-shell", command: "Get-Date" }), /requires fallbackReason/);
+    const fallback = await call({ interpreter: "host-shell", fallbackReason: "User explicitly requested PowerShell.", command: "Write-Output 'OK'" });
+    assert.ok(fallback.content[0]?.type === "text");
+    const shellInfo = JSON.parse(fallback.content[0].text);
+    assert.match(shellInfo.shell, /powershell\.exe$/i);
+    assert.equal(shellInfo.stdout.trim(), "OK");
+  });
+
   test("the standalone search tool uses Node on Windows", async () => {
     const { service, request } = await fixture();
     const path = join(request.cwd, "测试 目录.cmd");

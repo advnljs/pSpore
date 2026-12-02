@@ -14,7 +14,6 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { promisify } from "node:util";
 
 import { syncDirectory } from "../storage/atomic.js";
-import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 
 import type {
   HostPluginManifest,
@@ -76,6 +75,7 @@ export async function inspectResourceDirectory(directory: string): Promise<Resou
   };
 
   if (hasSkill) {
+    const { loadSkillsFromDir } = await import("@earendil-works/pi-coding-agent");
     const loaded = loadSkillsFromDir({ dir: canonical, source: "pspore-staging" });
     const expectedPath = await realpath(join(canonical, "SKILL.md"));
     const skill = loaded.skills.find((candidate) => resolve(candidate.filePath) === expectedPath);

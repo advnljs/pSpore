@@ -39,7 +39,7 @@ export interface BuiltinToolSummary {
 }
 
 export interface AgentApplicationOptions {
-  runtime: AgentRuntimePort;
+  runtime: AgentRuntimePort | (() => Promise<AgentRuntimePort>);
   kernel: KernelLoop;
   approvals: ApprovalService;
   notifications: Pick<NotificationService, "list">;
@@ -144,7 +144,9 @@ export class AgentRunBudgetError extends Error {
 }
 
 export class AgentApplication implements AgentSessionHost {
-  readonly #runtime: AgentRuntimePort;
+  readonly #createRuntime: () => Promise<AgentRuntimePort>;
+  #loadedRuntime: AgentRuntimePort | undefined;
+  #loadingRuntime: Promise<AgentRuntimePort> | undefined;
   readonly #kernel: KernelLoop;
   readonly #approvals: ApprovalService;
   readonly #notifications: Pick<NotificationService, "list">;
@@ -170,7 +172,9 @@ export class AgentApplication implements AgentSessionHost {
   #resources: ResourceControl | undefined;
 
   constructor(options: AgentApplicationOptions) {
-    this.#runtime = options.runtime;
+    const runtime = options.runtime;
+    this.#createRuntime = typeof runtime === "function" ? runtime : () => Promise.resolve(runtime);
+    this.#loadedRuntime = typeof runtime === "function" ? undefined : runtime;
     this.#kernel = options.kernel;
     this.#approvals = options.approvals;
     this.#notifications = options.notifications;
@@ -499,7 +503,8 @@ export class AgentApplication implements AgentSessionHost {
       case "article.preview": {
         const payload = exactPayload(command.payload, ["toolCallId", "offset", "limit"], command.type);
         const sessionId = requiredSessionId(command);
-        const draft = this.#runtime.articlePreview?.(nonEmptyString(payload["toolCallId"], "payload.toolCallId"));
+        const toolCallId = nonEmptyString(payload["toolCallId"], "payload.toolCallId");
+        const draft = this.#loadedRuntime?.articlePreview?.(toolCallId);
         if (!draft || draft.sessionId !== sessionId) return null;
         const offset = optionalBoundedIndex(payload["offset"], "payload.offset") ?? 0;
         const limit = optionalBoundedIndex(payload["limit"], "payload.limit", MAX_MESSAGE_SLICE) ?? MAX_MESSAGE_SLICE;
@@ -634,7 +639,7 @@ export class AgentApplication implements AgentSessionHost {
       const abortSession = (reason: string): Promise<void> => {
         abortTask ??= Promise.allSettled([
           this.#approvals.cancelSession(sessionId),
-          this.#runtime.abort(sessionId, reason),
+          this.#loadedRuntime?.abort(sessionId, reason),
         ]).then(() => undefined);
         return abortTask;
       };
@@ -747,7 +752,8 @@ export class AgentApplication implements AgentSessionHost {
   ): Promise<void> {
     if (this.#sessions.has(sessionId)) return;
     this.#assertModelConfigured();
-    await this.#runtime.create({
+    const runtime = await this.#readyRuntime();
+    await runtime.create({
       sessionId,
       ...this.#sessionTemplate,
       ...(cwd === undefined ? {} : { cwd }),
@@ -777,7 +783,8 @@ export class AgentApplication implements AgentSessionHost {
       throw new CommandError("session_exists", `Root session already exists: ${sessionId}`);
     }
     this.#assertModelConfigured();
-    const handle = await this.#runtime.create({ sessionId, ...this.#sessionTemplate });
+    const runtime = await this.#readyRuntime();
+    const handle = await runtime.create({ sessionId, ...this.#sessionTemplate });
     let rootRegistered = false;
     try {
       const now = this.#clock().toISOString();
@@ -847,7 +854,8 @@ export class AgentApplication implements AgentSessionHost {
   async #resumeRootSession(record: RootSessionRecord): Promise<void> {
     if (this.#sessions.has(record.id)) return;
     this.#assertModelConfigured();
-    await this.#runtime.resume({
+    const runtime = await this.#readyRuntime();
+    await runtime.resume({
       sessionId: record.id,
       ...this.#sessionTemplate,
       cwd: record.cwd,
@@ -865,6 +873,20 @@ export class AgentApplication implements AgentSessionHost {
       await this.#runtime.dispose(record.id).catch(() => undefined);
       throw error;
     }
+  }
+
+  get #runtime(): AgentRuntimePort {
+    if (!this.#loadedRuntime) throw new Error("Agent runtime has no loaded sessions");
+    return this.#loadedRuntime;
+  }
+
+  #readyRuntime(): Promise<AgentRuntimePort> {
+    if (this.#loadedRuntime) return Promise.resolve(this.#loadedRuntime);
+    this.#loadingRuntime ??= this.#createRuntime().then((runtime) => {
+      this.#loadedRuntime = runtime;
+      return runtime;
+    }).finally(() => { this.#loadingRuntime = undefined; });
+    return this.#loadingRuntime;
   }
 
   async #attachSession(sessionId: SessionId): Promise<void> {

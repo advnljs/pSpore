@@ -1,5 +1,10 @@
 # Project Navigation
 
+## 2026-12-02 跨平台验收入口
+
+- 共享文件工具和 Windows 通用命令入口位于 `src/tools/core-tools.ts`，解释器适配位于 `src/shell/windows-shell.ts`。通知预览处理见 `src/desktop/notification-model.ts`。
+- 本机 `.cache/win10-gui/evidence/0.1.58/physical-win10/` 包含两端长程和文件一致性记录；`0.1.59/physical-win10/notification-preview` 与 `wake-progress` 包含实体桌面截图。
+
 ## 2026-12-01 Windows 便携包体积与解压
 
 - `scripts/windows/app-dependencies.mjs` 在 Windows 暂存树选择运行时文件，`scripts/windows/app-dependencies.test.mjs` 检查声明、导出条件、独立 worker、许可和 PDF 资源。

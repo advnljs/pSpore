@@ -4,6 +4,7 @@ import type { EventEnvelope } from "../protocol/schema.js";
 /** The destination is resolved from authoritative state, never from popup IPC. */
 export declare function notificationSession(record: NotificationRecord, state: KernelState): string | undefined;
 export declare function shouldPresentNotification(workspaceActive: boolean, selectedSessionId: string | undefined, destination: string | undefined): boolean;
+export declare function notificationPreview(body: unknown): string | undefined;
 /** First connection is a baseline; subsequent snapshots recover missed notifications. */
 export declare class NotificationFeed {
     #private;
@@ -14,7 +15,10 @@ export declare class ReplyCompletionFeed {
     #private;
     noteNotifications(records: readonly NotificationRecord[]): void;
     reset(): void;
-    accept(event: EventEnvelope): string | undefined;
+    accept(event: EventEnvelope): {
+        sessionId: string;
+        body: string;
+    } | undefined;
 }
 export declare function notificationBounds(area: {
     x: number;

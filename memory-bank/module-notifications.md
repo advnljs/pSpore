@@ -6,6 +6,11 @@
 
 `scripts/notification-smoke.mjs` 在 Linux 和 Windows 复用相同的 Electron 断言，覆盖前台同/异会话、最小化、托盘、焦点和打开原会话，并以回环模型经真实 Daemon 完成普通回复。Linux 1920×1080 验收记录位于 `.cache/win10-gui/evidence/0.1.53/notifications-linux/`。
 
+## 2026-12-02 通知正文预览
+
+- 普通根会话使用本次已完成的最终助手回复。Agent 主动通知使用其通知正文。仅有空白或正文缺失时显示本地化操作提示。
+- 主进程截取正文预览，卡片以纯文本最多显示三行。普通回复的思考、工具内容和未完成输出不进入预览。通知入口仍按来源会话解析点击目标，并保持前台同会话免打扰及去重。
+
 ## 2026-11-24 通知卡片配色统一
 
 - `notification/styles.css` 改用主界面 Cobalt Paper 色值（浅色 accent #2563eb、深色 #5f8dff 配深色文字），级别色复用 live/honey/rust，倒计时条随级别着色；时间与计数为胶囊，`#count` 为空时隐藏。来源图标由 `↳` 改为内联 SVG 对话气泡（CSP 不变）。

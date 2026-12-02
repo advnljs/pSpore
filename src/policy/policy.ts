@@ -116,6 +116,7 @@ export class PolicyEngine {
   async #classify(request: ToolAuthorizationRequest): Promise<Omit<PolicyEvaluation, "decision">> {
     const input = request.input;
     switch (request.toolName) {
+      case "list":
       case "read":
       case "search":
       case "document": {

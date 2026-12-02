@@ -21,6 +21,12 @@ Windows 按需启动持有原始子进程。子进程在取得启动许可后报
 
 初始化私有 pSpore home/workspace/state，提供同目录原子替换与 append-only JSONL，使用 PID + Linux process start identity 实现单实例锁，并组装/关闭 Daemon 与 CLI。
 
+## SDK 启动顺序
+
+- Daemon 打开并校验会话目录后决定何时载入 Pi SDK。没有已保存根会话时，先提供已就绪的本地协议、设置、工作区和工具目录，首次创建会话或启动 Agent 任务时再载入 SDK。并发触发共享同一次初始化，失败后可由下一次操作重试。
+- 已有根会话时仍先初始化模型运行时并恢复可用会话，然后发布就绪状态。工具定义依赖 Pi 的类型，正文写作和技能解析在各自操作执行时使用原 SDK 接口。
+- 实体 Win10 的 0.1.58 同机对照中，配置模型但无已保存会话的服务启动中位数从 2.13 秒降至 0.80 秒。含一个或三个已保存会话的两组中位数均约 2.1 秒，历史文件哈希保持一致。启动加立即发出首问的总耗时约 2.5 秒。
+
 ## Linux 桌面与 TUI 复用同一服务
 
 - 包内 CLI 在 Electron-as-Node 下使用 `process.versions.electron` 识别运行器。生成的 systemd 单元显式设定 `ELECTRON_RUN_AS_NODE=1`，让后台继续执行 CLI JavaScript。普通 Node 和 SEA 由各自的运行时身份生成单元。

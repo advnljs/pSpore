@@ -17,6 +17,8 @@ export type ShellStream = "stdout" | "stderr";
 
 export interface ShellRequest {
   command: string;
+  /** Opt in at the model tool boundary. Persisted shell jobs retain host syntax. */
+  interpreter?: "node" | "host-shell";
   cwd: string;
   envDelta?: Readonly<Record<string, string>>;
   mode: ShellMode;
@@ -69,8 +71,8 @@ export interface ShellProcessHandle {
 
 export interface ResolvedShell {
   path: string;
-  family: "posix" | "powershell" | "cmd";
-  source: "config" | "environment" | "passwd" | "fallback";
+  family: "posix" | "powershell" | "cmd" | "node";
+  source: "config" | "environment" | "passwd" | "fallback" | "runtime";
 }
 
 export interface ResolveShellOptions {
@@ -181,7 +183,11 @@ export class ShellService {
     validateRequest(request);
     request.signal?.throwIfAborted();
     if (process.platform === "win32" && request.mode === "pty") throw new Error(WINDOWS_PTY_UNAVAILABLE);
-    const shell = await this.#shell();
+    const useNode = process.platform === "win32" && request.interpreter === "node";
+    if (useNode) await this.#prepareArtifacts();
+    const shell: ResolvedShell = useNode
+      ? { family: "node", path: process.execPath, source: "runtime" }
+      : await this.#shell();
     const taskkill = process.platform === "win32" ? await validateExecutable(windowsTaskkillPath(this.#baseEnv)) : undefined;
     const cwd = await realpath(request.cwd);
     const cwdStat = await stat(cwd);
@@ -193,7 +199,7 @@ export class ShellService {
     const processArtifactDir = join(this.#artifactRoot, processId);
     await mkdir(processArtifactDir, { recursive: false, mode: 0o700 });
     const artifactPath = join(processArtifactDir, "output.log");
-    const commandPath = join(processArtifactDir, "command.txt");
+    const commandPath = join(processArtifactDir, shell.family === "node" ? "command.mjs" : "command.txt");
     const artifact = await open(artifactPath, "wx", 0o600);
     const started = this.#clock();
     let child: ChildProcessWithoutNullStreams;
@@ -334,7 +340,7 @@ export class ShellService {
           await artifact.sync();
         } finally {
           await artifact.close();
-          if (shell.family === "powershell") await rm(commandPath, { force: true });
+          if (shell.family === "powershell" || shell.family === "node") await rm(commandPath, { force: true });
         }
         const ended = this.#clock();
         resolve({

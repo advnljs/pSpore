@@ -320,7 +320,12 @@ kbd {
 .connection-banner { display: none; align-items: center; justify-content: center; gap: 9px; min-height: 36px; padding: 8px 13px; border: 1px solid color-mix(in srgb, var(--honey) 38%, var(--border)); border-radius: var(--radius-md); background: var(--honey-soft); color: var(--honey); font-size: 13.5px; }
 .connection-banner.visible { display: flex; }
 .connection-banner #connection-message { min-width: 0; overflow-wrap: anywhere; }
-.spinner { width: 12px; height: 12px; border: 2px solid color-mix(in srgb, var(--honey) 24%, transparent); border-top-color: var(--honey); border-radius: 50%; animation: spin 900ms cubic-bezier(0.5, 0, 0.5, 1) infinite; }
+#connection-progress { flex: 0 1 100px; min-width: 40px; height: 5px; overflow: hidden; border-radius: 4px; background: color-mix(in srgb, currentColor 21%, transparent); }
+#connection-progress::before { content: ""; display: block; width: 40%; height: 100%; border-radius: inherit; background: currentColor; animation: wake-progress 1.2s ease-in-out infinite alternate; }
+@keyframes wake-progress { to { transform: translateX(150%); } }
+@media (prefers-reduced-motion: reduce) {
+  #connection-progress::before { animation: none; }
+}
 
 .workspace-grid {
   position: relative;

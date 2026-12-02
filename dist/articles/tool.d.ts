@@ -1,4 +1,4 @@
-import { type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { type ToolDefinition } from "../pi/define-tool.js";
 import { ArticleStore } from "./store.js";
 import { type ArticleWriterModels } from "./writer.js";
 /**

@@ -1,4 +1,4 @@
-import { defineTool } from "@earendil-works/pi-coding-agent";
+import { defineTool } from "../pi/define-tool.js";
 import { Type } from "typebox";
 const discoverParameters = Type.Object({ serverId: Type.String({ minLength: 1, maxLength: 64 }) }, { additionalProperties: false });
 const callParameters = Type.Object({

@@ -1,5 +1,11 @@
 # Module: Policy and Shell
 
+## 2026-12-02 目录清单和 Windows 默认 Node
+
+- `src/tools/core-tools.ts` 的 `list` 通过 readdir/lstat 返回有序的一层目录、类型、文件大小和更新时间；使用 offset/limit 分页，不递归跟随符号链接。它适用于索引外路径，使用与 read 相同的策略分类。Windows 模型收到的系统提示和工具描述都说明优先使用这些结构化入口。
+- Windows 对话调用 `shell` 时，默认将 ES module 源码作为临时私有文件直接传给当前 Node 可执行程序。运行结束时清理源码。显式 `interpreter: host-shell` 需要给出 fallbackReason。两种解释器都使用现有命令审批、输出上限和取消流程。底层定时命令和其他显式 shell API 继续使用原有解释器。
+- 回归位于 `test/integration/core-tools.test.ts`、`test/integration/windows-shell.test.ts` 和 `test/unit/policy-approval.test.ts`。
+
 ## Windows 管道模式
 
 `src/shell/host-policy.ts` 为策略提供解释器特有的风险与执行能力信息。通用执行拒绝覆盖 Windows 提权 shell，显式规则优先级由同一个 `PolicyEngine` 评估。绝对路径规则使用本机路径比较接口，非文件标签保留原有大小写。

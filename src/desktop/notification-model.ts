@@ -14,6 +14,19 @@ export function shouldPresentNotification(workspaceActive: boolean, selectedSess
   return !workspaceActive || (destination !== undefined && selectedSessionId !== undefined && destination !== selectedSessionId);
 }
 
+const PREVIEW_LENGTH = 512;
+
+export function notificationPreview(body: unknown): string | undefined {
+  if (typeof body !== "string") return undefined;
+  const text = body.trim();
+  if (!text) return undefined;
+  if (text.length <= PREVIEW_LENGTH) return text;
+  const prefix = text.slice(0, PREVIEW_LENGTH - 1);
+  // Leave room for the ellipsis without splitting a UTF-16 surrogate pair.
+  const last = prefix.charCodeAt(prefix.length - 1);
+  return (last >= 0xd800 && last <= 0xdbff ? prefix.slice(0, -1) : prefix).trimEnd() + "…";
+}
+
 /** First connection is a baseline; subsequent snapshots recover missed notifications. */
 export class NotificationFeed {
   readonly #seen = new Set<string>();
@@ -35,7 +48,7 @@ export class NotificationFeed {
 
 /** Tracks replies observed during this connection. Explicit agent notices take precedence. */
 export class ReplyCompletionFeed {
-  readonly #running = new Map<string, { hasReply: boolean; notified: boolean }>();
+  readonly #running = new Map<string, { reply?: string; notified: boolean }>();
 
   noteNotifications(records: readonly NotificationRecord[]): void {
     for (const record of records) {
@@ -47,7 +60,7 @@ export class ReplyCompletionFeed {
 
   reset(): void { this.#running.clear(); }
 
-  accept(event: EventEnvelope): string | undefined {
+  accept(event: EventEnvelope): { sessionId: string; body: string } | undefined {
     // DaemonBridge validates runtime events before forwarding them.
     const { sessionId, session, item, aborted } = event.payload as {
       sessionId?: string;
@@ -59,16 +72,19 @@ export class ReplyCompletionFeed {
     const run = this.#running.get(sessionId);
     switch (event.type) {
       case "run.started":
-        if (session?.rootSession) this.#running.set(sessionId, { hasReply: false, notified: false });
+        if (session?.rootSession) this.#running.set(sessionId, { notified: false });
         break;
       case "transcript.item.finished":
         if (run) {
-          run.hasReply = item?.role === "assistant" && item.status === "complete"
-            && item.text.trim().length > 0 && !item.toolCalls?.length;
+          if (item?.role === "assistant" && item.status === "complete" && !item.toolCalls?.length) {
+            run.reply = notificationPreview(item.text) ?? "";
+          } else {
+            delete run.reply;
+          }
         }
         break;
       case "compaction.completed":
-        if (run && aborted) run.hasReply = false;
+        if (run && aborted) delete run.reply;
         break;
       case "runtime.error":
       case "session.closed":
@@ -77,7 +93,7 @@ export class ReplyCompletionFeed {
         break;
       case "run.settled":
         this.#running.delete(sessionId);
-        if (run?.hasReply && !run.notified && session?.status === "idle") return sessionId;
+        if (run?.reply !== undefined && !run.notified && session?.status === "idle") return { sessionId, body: run.reply };
         break;
     }
     return undefined;

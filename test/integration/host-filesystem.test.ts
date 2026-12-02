@@ -24,9 +24,7 @@ test("uses the native spelling, glob dialect and read flags for both supported p
   assert.equal(readOnlyOpenFlags("nonblocking", "linux"), constants.O_RDONLY | constants.O_NONBLOCK);
   assert.equal(readOnlyOpenFlags("no-follow", "linux"), constants.O_RDONLY | constants.O_NOFOLLOW);
   assert.deepEqual(pipeShellSyntaxGuidelines("linux"), []);
-  assert.deepEqual(pipeShellSyntaxGuidelines("win32"), [
-    "Use Windows PowerShell syntax by default. When configured for Command Prompt, use cmd.exe syntax.",
-  ]);
+  assert.match(pipeShellSyntaxGuidelines("win32").join(" "), /defaults to the bundled Node runtime/);
 });
 
 test("the Windows standalone adapter retains the Node search text, limits and aborts", async (context) => {

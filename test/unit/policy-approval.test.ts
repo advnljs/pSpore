@@ -95,6 +95,10 @@ describe("policy", () => {
     });
     assert.equal(document.decision, "allow");
     assert.equal(document.capability, "fs.read");
+    const list = await policy.evaluate({ sessionId: "s", toolCallId: "dir", toolName: "list", input: { path: root } });
+    assert.equal(list.capability, "fs.read");
+    const blocked = await PolicyEngine.create({ mode: "allow_all", rules: [{ effect: "deny", capability: "fs.read" }], workspaceRoot: root, cwd: root });
+    assert.equal((await blocked.evaluate({ sessionId: "s", toolCallId: "dir", toolName: "list", input: { path: root } })).decision, "deny");
   });
 
   test("asks for risky shell, allows low-risk reads, and keeps explicit deny under allow_all", async () => {

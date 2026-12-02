@@ -126,7 +126,7 @@ const elements = {
     refresh: byId("refresh-button"),
     connectionBanner: byId("connection-banner"),
     connectionMessage: byId("connection-message"),
-    connectionSpinner: byId("connection-spinner"),
+    connectionProgress: byId("connection-progress"),
     connectionRetry: byId("connection-retry-button"),
     sessionCount: byId("session-count"),
     newSession: byId("new-session-button"),
@@ -1352,7 +1352,7 @@ function renderHeader(snapshot) {
     // visible instead of substituting the usual transient reconnect wording.
     elements.connectionMessage.textContent = connection.startupFailed && connection.message
         ? connection.message : friendlyConnectionMessage(connection.message, connection.phase);
-    elements.connectionSpinner.hidden = connection.startupFailed === true;
+    elements.connectionProgress.hidden = connection.phase === "connected" || connection.startupFailed === true;
     elements.connectionRetry.hidden = !connection.startupFailed;
     const session = snapshot.kernel.sessions[snapshot.selectedSessionId];
     tweenMetric(elements.revision, snapshot.kernel.revision, String);

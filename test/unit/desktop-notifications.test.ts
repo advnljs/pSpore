@@ -4,7 +4,7 @@ import type { TranscriptItem } from "../../src/domain/runtime.js";
 import { initialKernelState } from "../../src/kernel/state.js";
 import type { NotificationRecord } from "../../src/notifications/notification-service.js";
 import { toEventEnvelope } from "../../src/protocol/schema.js";
-import { NotificationFeed, ReplyCompletionFeed, notificationBounds, notificationSession, shouldPresentNotification } from "../../src/desktop/notification-model.js";
+import { NotificationFeed, ReplyCompletionFeed, notificationBounds, notificationPreview, notificationSession, shouldPresentNotification } from "../../src/desktop/notification-model.js";
 import { createDesktopSmokeState } from "../../src/desktop/smoke-fixture.js";
 import { DesktopStore } from "../../src/desktop/renderer/store.js";
 
@@ -46,7 +46,7 @@ test("a normal root reply produces one completion after the run settles", () => 
   assert.equal(feed.accept(event("run.started")), undefined);
   assert.equal(feed.accept(event("transcript.item.finished", { item })), undefined);
   feed.noteNotifications([{ ...notification("other"), source: { kind: "agent", sessionId: "other" } }]);
-  assert.equal(feed.accept(event("run.settled")), "main");
+  assert.deepEqual(feed.accept(event("run.settled")), { sessionId: "main", body: item.text });
   assert.equal(feed.accept(event("run.settled")), undefined);
 });
 
@@ -58,7 +58,7 @@ test("a tool notice replaces the automatic completion for only its own run", () 
   assert.equal(feed.accept(event("run.settled")), undefined);
   feed.accept(event("run.started"));
   feed.accept(event("transcript.item.finished", { item }));
-  assert.equal(feed.accept(event("run.settled")), "main");
+  assert.deepEqual(feed.accept(event("run.settled")), { sessionId: "main", body: item.text });
 });
 
 test("aborted, failed, tool-only, internal and historical runs do not produce replies", () => {
@@ -66,7 +66,6 @@ test("aborted, failed, tool-only, internal and historical runs do not produce re
   for (const incomplete of [
     { ...item, status: "aborted" },
     { ...item, status: "error" },
-    { ...item, text: "  " },
     { ...item, toolCalls: [{ id: "tool-call", name: "read", input: "{}" }] },
   ]) {
     feed.accept(event("run.started"));
@@ -81,6 +80,28 @@ test("aborted, failed, tool-only, internal and historical runs do not produce re
   feed.accept(event("transcript.item.finished", { item }));
   feed.reset();
   assert.equal(feed.accept(event("run.settled")), undefined);
+});
+
+test("reply previews use only the final assistant text, with an empty body for a successful blank reply", () => {
+  const { feed, event, item } = replyFixture();
+  feed.accept(event("run.started"));
+  feed.accept(event("transcript.item.finished", { item: { ...item, text: "Previous update" } }));
+  feed.accept(event("transcript.item.finished", { item: {
+    ...item, text: "Final result\nAnother detail", thinking: "Private reasoning",
+  } }));
+  assert.deepEqual(feed.accept(event("run.settled")), { sessionId: "main", body: "Final result\nAnother detail" });
+
+  feed.accept(event("run.started"));
+  feed.accept(event("transcript.item.finished", { item: { ...item, text: " \n ", thinking: "Private reasoning" } }));
+  assert.deepEqual(feed.accept(event("run.settled")), { sessionId: "main", body: "" });
+});
+
+test("notification previews discard surrounding blank lines and shorten long text at a Unicode boundary", () => {
+  assert.equal(notificationPreview("\n\n\n  \nResult\nCompleted.\n  "), "Result\nCompleted.");
+  assert.equal(notificationPreview(undefined), undefined);
+  assert.equal(notificationPreview(" \t\n "), undefined);
+  const prefix = "中".repeat(510);
+  assert.equal(notificationPreview(prefix + "😀 and more"), prefix + "…");
 });
 
 function replyFixture() {

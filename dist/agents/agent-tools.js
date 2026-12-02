@@ -1,4 +1,4 @@
-import { defineTool } from "@earendil-works/pi-coding-agent";
+import { defineTool } from "../pi/define-tool.js";
 import { Type } from "typebox";
 const budget = Type.Object({
     maxTurns: Type.Integer({ minimum: 1, maximum: 10_000 }),

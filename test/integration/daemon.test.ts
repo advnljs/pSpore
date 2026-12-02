@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, test } from "node:test";
 
+import { AgentApplication } from "../../src/application/agent-application.js";
 import { defaultConfig } from "../../src/config/config.js";
 import { PsporeDaemon } from "../../src/daemon/daemon.js";
 import { ArticleStore } from "../../src/articles/store.js";
@@ -23,9 +24,12 @@ import type {
 } from "../../src/domain/runtime.js";
 import type { JobDefinition, RunRecord } from "../../src/automation/types.js";
 import { DaemonBridge } from "../../src/desktop/daemon-bridge.js";
+import { KernelLoop } from "../../src/kernel/loop.js";
+import { ApprovalService } from "../../src/policy/approval-service.js";
 import { ProtocolClient } from "../../src/protocol/client.js";
 import { MAX_PUBLISHED_STRING_CHARS, publishedTextTruncation } from "../../src/protocol/limits.js";
 import type { EventEnvelope } from "../../src/protocol/schema.js";
+import { SessionCatalog } from "../../src/sessions/session-catalog.js";
 import { atomicWriteJson } from "../../src/storage/atomic.js";
 import { initializePsporeHome } from "../../src/storage/home.js";
 
@@ -61,6 +65,7 @@ describe("daemon vertical slice", () => {
     assert.equal(hello.snapshot.daemon.phase, "ready");
     assert.equal(Object.keys(hello.snapshot.sessions).length, 0);
     assert.deepEqual(toolNames, [
+      "list",
       "read",
       "document",
       "edit",
@@ -102,6 +107,65 @@ describe("daemon vertical slice", () => {
     await assert.rejects(access(daemon.paths.endpoint));
     await assert.rejects(access(daemon.paths.lock));
     assert.match(await readFile(join(home, "config.json"), "utf8"), /"fake"/);
+  });
+
+  test("parallel first sessions share runtime loading and can retry an unsuccessful load", async () => {
+    const home = await configuredHome();
+    const { paths } = await initializePsporeHome(home);
+    const kernel = new KernelLoop(() => undefined);
+    const approvals = new ApprovalService({
+      pendingPath: join(paths.approvals, "pending.json"),
+      auditPath: join(paths.audit, "approvals.jsonl"),
+      timeoutMs: 30_000,
+    });
+    const catalog = await SessionCatalog.open({
+      path: paths.sessionCatalog, sessionsRoot: paths.sessions, workspaceId: "test", cwd: paths.workspace,
+    });
+    let failLoad!: (error: Error) => void;
+    let finishLoad!: (runtime: AgentRuntimePort) => void;
+    let attempts = 0;
+    const application = new AgentApplication({
+      runtime: () => new Promise((resolve, reject) => {
+        attempts += 1;
+        failLoad = reject;
+        finishLoad = resolve;
+      }),
+      kernel,
+      approvals,
+      notifications: { list: () => [] },
+      sessionCatalog: catalog,
+      sessionTemplate: { workspaceId: "test", cwd: paths.workspace, model: { provider: "fake", model: "fake" } },
+      modelConfigured: true,
+      builtinTools: [],
+    });
+    cleanups.push(async () => {
+      finishLoad?.(new FakeRuntime());
+      await application.dispose();
+      await approvals.close();
+      await rm(home, { recursive: true, force: true });
+    });
+    const create = (title: string): Promise<unknown> => application.handleCommand({
+      v: 1, kind: "command", id: title, clientId: "lazy-runtime-test", type: "session.create", payload: { title },
+    });
+
+    await application.restoreRootSessions();
+    assert.equal(attempts, 0);
+    const first = Promise.allSettled([create("First"), create("Second")]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(attempts, 1);
+    const error = new Error("test runtime load failed");
+    failLoad(error);
+    assert.deepEqual(await first, [{ status: "rejected", reason: error }, { status: "rejected", reason: error }]);
+    assert.deepEqual(kernel.snapshot().sessions, {});
+
+    const retry = Promise.all([create("Third"), create("Fourth")]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(attempts, 2);
+    finishLoad(new FakeRuntime());
+    await retry;
+    await create("Fifth");
+    assert.equal(attempts, 2);
+    assert.equal(Object.keys(kernel.snapshot().sessions).length, 3);
   });
 
   test("runs a persisted command job through UDS and exposes its durable run state", async () => {

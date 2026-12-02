@@ -1,4 +1,4 @@
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ToolDefinition } from "../pi/define-tool.js";
 import { Type } from "typebox";
 
 import type { AgentManager } from "./agent-manager.js";

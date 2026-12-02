@@ -1,6 +1,5 @@
 import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
-import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { BUNDLED_MARKER } from "./bundled-skills.js";
 const SKILL_FILE = "SKILL.md";
 /** How far below a top-level entry `SKILL.md` is looked for, matching real-world nesting like `suite/tool/SKILL.md`. */
@@ -112,7 +111,7 @@ async function resolveCandidate(candidate) {
         return unreadable(error instanceof TypeError ? "is not UTF-8 text; save it as UTF-8" : "cannot be read");
     }
     const notes = [];
-    const { frontmatter, body, lenient } = readFrontmatter(source);
+    const { frontmatter, body, lenient } = await readFrontmatter(source);
     if (candidate.rootFile && typeof frontmatter["description"] !== "string")
         return undefined;
     if (lenient)
@@ -152,7 +151,8 @@ async function resolveCandidate(candidate) {
  * line-by-line `key: value` read when YAML rejects it, which recovers the
  * common unquoted-colon mistake without guessing at anything more structured.
  */
-function readFrontmatter(source) {
+async function readFrontmatter(source) {
+    const { parseFrontmatter } = await import("@earendil-works/pi-coding-agent");
     try {
         const parsed = parseFrontmatter(source);
         const frontmatter = isRecord(parsed.frontmatter) ? parsed.frontmatter : {};

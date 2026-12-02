@@ -163,7 +163,7 @@ export class SearchService {
     if (prefix && !(await this.#includesPath(prefix))) {
       throw new Error(
         "Search path is outside the indexed workspace, sessions and optional project. " +
-          "Use read for an individual text file or document for a supported document file. Pass the file's path.",
+          "Use list for a directory inventory. Use read for an individual text file or document for a supported document file. Pass the path directly.",
       );
     }
     await this.ensureIndexed(signal);

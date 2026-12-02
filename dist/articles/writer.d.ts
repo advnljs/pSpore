@@ -1,5 +1,5 @@
 import type { Usage } from "@earendil-works/pi-ai";
-import { type ExtensionContext, type ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, ModelRuntime } from "@earendil-works/pi-coding-agent";
 export type ArticleWriterModels = Pick<ModelRuntime, "streamSimple">;
 /** Generate prose on the provider's text stream, never inside tool arguments. */
 export declare function writeArticleText(options: {

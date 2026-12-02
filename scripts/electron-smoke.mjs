@@ -204,6 +204,10 @@ async function verifyEarlyDraft() {
           target.focus();
           const contents = target.webContents;
           contents.focus();
+          const progress = "document.querySelector('#connection-progress')";
+          await waitForRenderer(target, progress + ".getBoundingClientRect().width > 0", 5_000);
+          assert.equal(await contents.executeJavaScript(progress + ".getAttribute('role')"), "progressbar");
+          assert.equal(await contents.executeJavaScript(progress + ".getAttribute('aria-valuenow')"), null);
           await waitForRenderer(target, "getComputedStyle(document.querySelector('#composer-input')).visibility === 'visible'", 5_000);
           assert.ok(await contents.executeJavaScript("(" + focusComposer + ")()"),
             "The visible composer must accept a draft while Send is disabled");
@@ -218,6 +222,7 @@ async function verifyEarlyDraft() {
           await agent.start();
           void (async () => {
             await waitForRenderer(target, "document.querySelector('.connection-badge').classList.contains('connected')", 15_000);
+            assert.equal(await contents.executeJavaScript(progress + ".hidden"), true);
             assert.equal(await contents.executeJavaScript(value), draft);
             assert.equal(globalThis.earlyDraftPrompts, 0, "Connecting must not send the saved draft");
             await contents.executeJavaScript("document.querySelector('#composer-input').value = ''");

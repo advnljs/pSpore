@@ -38,7 +38,9 @@ export class AgentRunBudgetError extends Error {
     }
 }
 export class AgentApplication {
-    #runtime;
+    #createRuntime;
+    #loadedRuntime;
+    #loadingRuntime;
     #kernel;
     #approvals;
     #notifications;
@@ -63,7 +65,9 @@ export class AgentApplication {
     #mcp;
     #resources;
     constructor(options) {
-        this.#runtime = options.runtime;
+        const runtime = options.runtime;
+        this.#createRuntime = typeof runtime === "function" ? runtime : () => Promise.resolve(runtime);
+        this.#loadedRuntime = typeof runtime === "function" ? undefined : runtime;
         this.#kernel = options.kernel;
         this.#approvals = options.approvals;
         this.#notifications = options.notifications;
@@ -379,7 +383,8 @@ export class AgentApplication {
             case "article.preview": {
                 const payload = exactPayload(command.payload, ["toolCallId", "offset", "limit"], command.type);
                 const sessionId = requiredSessionId(command);
-                const draft = this.#runtime.articlePreview?.(nonEmptyString(payload["toolCallId"], "payload.toolCallId"));
+                const toolCallId = nonEmptyString(payload["toolCallId"], "payload.toolCallId");
+                const draft = this.#loadedRuntime?.articlePreview?.(toolCallId);
                 if (!draft || draft.sessionId !== sessionId)
                     return null;
                 const offset = optionalBoundedIndex(payload["offset"], "payload.offset") ?? 0;
@@ -521,7 +526,7 @@ export class AgentApplication {
             const abortSession = (reason) => {
                 abortTask ??= Promise.allSettled([
                     this.#approvals.cancelSession(sessionId),
-                    this.#runtime.abort(sessionId, reason),
+                    this.#loadedRuntime?.abort(sessionId, reason),
                 ]).then(() => undefined);
                 return abortTask;
             };
@@ -626,7 +631,8 @@ export class AgentApplication {
         if (this.#sessions.has(sessionId))
             return;
         this.#assertModelConfigured();
-        await this.#runtime.create({
+        const runtime = await this.#readyRuntime();
+        await runtime.create({
             sessionId,
             ...this.#sessionTemplate,
             ...(cwd === undefined ? {} : { cwd }),
@@ -654,7 +660,8 @@ export class AgentApplication {
             throw new CommandError("session_exists", `Root session already exists: ${sessionId}`);
         }
         this.#assertModelConfigured();
-        const handle = await this.#runtime.create({ sessionId, ...this.#sessionTemplate });
+        const runtime = await this.#readyRuntime();
+        const handle = await runtime.create({ sessionId, ...this.#sessionTemplate });
         let rootRegistered = false;
         try {
             const now = this.#clock().toISOString();
@@ -723,7 +730,8 @@ export class AgentApplication {
         if (this.#sessions.has(record.id))
             return;
         this.#assertModelConfigured();
-        await this.#runtime.resume({
+        const runtime = await this.#readyRuntime();
+        await runtime.resume({
             sessionId: record.id,
             ...this.#sessionTemplate,
             cwd: record.cwd,
@@ -743,6 +751,20 @@ export class AgentApplication {
             await this.#runtime.dispose(record.id).catch(() => undefined);
             throw error;
         }
+    }
+    get #runtime() {
+        if (!this.#loadedRuntime)
+            throw new Error("Agent runtime has no loaded sessions");
+        return this.#loadedRuntime;
+    }
+    #readyRuntime() {
+        if (this.#loadedRuntime)
+            return Promise.resolve(this.#loadedRuntime);
+        this.#loadingRuntime ??= this.#createRuntime().then((runtime) => {
+            this.#loadedRuntime = runtime;
+            return runtime;
+        }).finally(() => { this.#loadingRuntime = undefined; });
+        return this.#loadingRuntime;
     }
     async #attachSession(sessionId) {
         this.#sessions.add(sessionId);

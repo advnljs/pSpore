@@ -1,4 +1,4 @@
-import { defineTool } from "@earendil-works/pi-coding-agent";
+import { defineTool } from "../pi/define-tool.js";
 import { Type } from "typebox";
 const parameters = Type.Object({
     action: Type.Union([Type.Literal("list"), Type.Literal("put")]),

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { open, realpath, stat } from "node:fs/promises";
+import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { defineTool } from "@earendil-works/pi-coding-agent";
+import { defineTool } from "../pi/define-tool.js";
 import { Type } from "typebox";
 import { DEFAULT_MAX_DOCUMENT_BYTES, extractDocument, UnsupportedDocumentError, } from "../documents/extract.js";
 import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js";
@@ -9,6 +9,11 @@ import { searchStandaloneText } from "../memory/standalone-search.js";
 import { localPathKey, readOnlyOpenFlags } from "../platform/local-filesystem.js";
 import { pipeShellSyntaxGuidelines } from "../shell/shell-service.js";
 import { atomicWriteFile } from "../storage/atomic.js";
+const listParameters = Type.Object({
+    path: Type.String({ minLength: 1, description: "Directory path, relative to the workspace or absolute." }),
+    offset: Type.Optional(Type.Integer({ minimum: 0, description: "Zero-based offset. Continue with nextOffset." })),
+    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })),
+}, { additionalProperties: false });
 const readParameters = Type.Object({
     path: Type.String({ minLength: 1 }),
     offset: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -48,16 +53,65 @@ const documentParameters = Type.Object({
     offset: Type.Optional(Type.Integer({ minimum: 0 })),
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200_000 })),
 }, { additionalProperties: false });
-const shellParameters = Type.Object({
+const shellFields = {
     command: Type.String({ minLength: 1, maxLength: 131_072 }),
     cwd: Type.Optional(Type.String({ minLength: 1 })),
     timeoutMs: Type.Optional(Type.Integer({ minimum: 1, maximum: 3_600_000 })),
-}, { additionalProperties: false });
+};
+const shellParameters = process.platform === "win32"
+    ? Type.Object({
+        ...shellFields,
+        interpreter: Type.Optional(Type.Union([Type.Literal("node"), Type.Literal("host-shell")], {
+            description: "Defaults to node. Pass JavaScript directly. Select host-shell only for a required Windows-specific operation or an explicit user request.",
+        })),
+        fallbackReason: Type.Optional(Type.String({
+            minLength: 1, maxLength: 512,
+            description: "Required for host-shell. Explain why Node cannot perform the operation or which interpreter the user explicitly requested.",
+        })),
+    }, { additionalProperties: false })
+    : Type.Object(shellFields, { additionalProperties: false });
+export function coreToolSystemPrompt(platform = process.platform) {
+    return [
+        "You are pSpore, a careful local agent. Explain side effects. Start directory analysis with list, including external directories. Pass paths as tool arguments. Use read for text, document for Office/PDF, search for indexed content and edit for files.",
+        ...pipeShellSyntaxGuidelines(platform),
+    ].join(" ");
+}
 export function createCoreTools(options) {
     const maxReadBytes = options.maxReadBytes ?? 1_048_576;
     const maxDocumentBytes = options.maxDocumentBytes ?? DEFAULT_MAX_DOCUMENT_BYTES;
     const maxSearchOutputBytes = options.maxSearchOutputBytes ?? 256 * 1024;
     const pendingEdits = new Map();
+    const list = defineTool({
+        name: "list",
+        label: "List directory",
+        description: "List one directory using Node, including hidden entries, names, kinds, file sizes and modification times. Works outside the search index. Page with nextOffset; list child directories by path.",
+        parameters: listParameters,
+        executionMode: "parallel",
+        execute: async (_toolCallId, params, signal) => {
+            throwIfAborted(signal);
+            const path = absolutePath(params.path, options.workspaceRoot);
+            const names = (await readdir(path)).sort();
+            const offset = params.offset ?? 0;
+            const page = names.slice(offset, offset + (params.limit ?? 100));
+            const entries = await Promise.all(page.map(async (name) => {
+                throwIfAborted(signal);
+                try {
+                    const info = await lstat(join(path, name));
+                    const kind = info.isDirectory() ? "directory" : info.isFile() ? "file" : info.isSymbolicLink() ? "link" : "other";
+                    return { name, kind, ...(info.isFile() ? { sizeBytes: info.size } : {}), modifiedAt: info.mtime.toISOString() };
+                }
+                catch (error) {
+                    if (!(error instanceof Error && "code" in error && ["ENOENT", "EACCES", "EPERM"].includes(String(error.code))))
+                        throw error;
+                    return { name, kind: "unavailable", error: error.code };
+                }
+            }));
+            throwIfAborted(signal);
+            const next = offset + page.length;
+            const result = { path, entries, total: names.length, nextOffset: next < names.length ? next : null };
+            return { content: [{ type: "text", text: JSON.stringify(result) }], details: { path, returnedEntries: entries.length } };
+        },
+    });
     const read = defineTool({
         name: "read",
         label: "Read",
@@ -256,18 +310,26 @@ export function createCoreTools(options) {
     const shell = defineTool({
         name: "shell",
         label: "Shell",
-        description: "Run a command in the resolved host shell. Captured output is stored as a private artifact.",
+        description: process.platform === "win32"
+            ? "Run JavaScript directly in pSpore's Node runtime by default. Use list/read/document/search/edit first. Explicit host-shell fallback requires fallbackReason. Captured output is stored as a private artifact."
+            : "Run a command in the resolved host shell. Captured output is stored as a private artifact.",
         promptSnippet: "Run commands in the host shell",
         promptGuidelines: [
-            "Use shell only when read, edit, or search cannot perform the task more safely.",
+            "Use shell only when the dedicated tools cannot perform the task.",
             ...pipeShellSyntaxGuidelines(),
         ],
         parameters: shellParameters,
         executionMode: "sequential",
         execute: async (_toolCallId, params, signal) => {
             throwIfAborted(signal);
+            const interpreter = "interpreter" in params && params.interpreter === "host-shell" ? "host-shell" : "node";
+            if (process.platform === "win32" && interpreter === "host-shell"
+                && !("fallbackReason" in params && typeof params.fallbackReason === "string" && params.fallbackReason.trim())) {
+                throw new Error("host-shell requires fallbackReason. Use the built-in tools or pass JavaScript for the default Node interpreter.");
+            }
             const handle = await options.shell.start({
                 command: params.command,
+                ...(process.platform === "win32" ? { interpreter } : {}),
                 cwd: absolutePath(params.cwd ?? options.workspaceRoot, options.workspaceRoot),
                 mode: "pipe",
                 timeoutMs: params.timeoutMs ?? options.defaultShellTimeoutMs,
@@ -299,7 +361,7 @@ export function createCoreTools(options) {
             };
         },
     });
-    return [read, document, edit, search, shell];
+    return [list, read, document, edit, search, shell];
 }
 async function currentFile(path, maxBytes, signal) {
     try {

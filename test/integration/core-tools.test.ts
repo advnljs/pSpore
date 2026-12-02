@@ -17,6 +17,32 @@ const roots: string[] = [];
 afterEach(async () => Promise.all(roots.splice(0).map(async (root) => rm(root, { recursive: true, force: true }))));
 
 describe("core tools", () => {
+  test("inventories an unindexed Unicode directory with stable pages and no shell", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "pspore-list-")));
+    roots.push(root);
+    const workspace = join(root, "workspace");
+    const desktop = join(root, "桌面 演示");
+    await mkdir(workspace);
+    await mkdir(desktop);
+    await mkdir(join(desktop, "子目录"));
+    await writeFile(join(desktop, "草稿 甲.txt"), "中文");
+    await writeFile(join(desktop, ".hidden"), "");
+    const { list } = fileTools(workspace);
+    const page = async (offset: number) => JSON.parse(text(await execute(list, { path: desktop, limit: 2, offset })));
+    const first = await page(0);
+    assert.deepEqual(first.entries.map((entry: { name: string }) => entry.name), [".hidden", "子目录"]);
+    assert.equal(first.total, 3);
+    assert.equal(first.entries[1].kind, "directory");
+    assert.equal(first.nextOffset, 2);
+    const last = await page(first.nextOffset);
+    assert.equal(last.entries[0].kind, "file");
+    assert.equal(last.entries[0].name, "草稿 甲.txt");
+    assert.equal(last.entries[0].sizeBytes, 6);
+    assert.ok(Number.isFinite(Date.parse(last.entries[0].modifiedAt)));
+    assert.equal(last.nextOffset, null);
+    await assert.rejects(execute(list, { path: join(desktop, "missing") }), { code: "ENOENT" });
+  });
+
   test("reports unindexed external paths and retains indexed project BM25 search", async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "pspore-search-path-")));
     roots.push(root);
@@ -179,7 +205,7 @@ function fileTools(root: string, maxReadBytes?: number) {
     assert.ok(tool);
     return tool;
   };
-  return { read: byName("read"), edit: byName("edit"), document: byName("document") };
+  return { list: byName("list"), read: byName("read"), edit: byName("edit"), document: byName("document") };
 }
 
 async function execute(tool: ToolDefinition, params: Record<string, unknown>) {

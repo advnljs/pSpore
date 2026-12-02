@@ -27,7 +27,6 @@ import { McpManager } from "../mcp/mcp-manager.js";
 import { createMcpTools } from "../mcp/mcp-tools.js";
 import { NotificationService } from "../notifications/notification-service.js";
 import { createNotificationTools } from "../notifications/notification-tools.js";
-import { PiRuntimeAdapter } from "../pi/pi-runtime-adapter.js";
 import { resolveBundledSkillsRoot } from "../plugins/bundled-skills.js";
 import { bundledIndexerPath, IndexService } from "../indexing/index-service.js";
 import { ExtensionManager } from "../plugins/extension-manager.js";
@@ -40,7 +39,7 @@ import { SessionCatalog } from "../sessions/session-catalog.js";
 import { ArticleStore } from "../articles/store.js";
 import { createArticleTools } from "../articles/tool.js";
 import type { ArticleWriterModels } from "../articles/writer.js";
-import { createCoreTools } from "../tools/core-tools.js";
+import { coreToolSystemPrompt, createCoreTools } from "../tools/core-tools.js";
 
 export interface DaemonRuntimeFactoryContext {
   paths: PsporePaths;
@@ -282,19 +281,22 @@ export class PsporeDaemon {
         ...createMcpTools(mcpControl),
       ];
       const tools = toolsFor("main");
-      options.onStartupProgress?.("load-model-runtime");
-      const runtime = options.runtimeFactory
-        ? await options.runtimeFactory({ paths, config, toolGate, tools, skillPaths: () => extensions?.skillPaths() ?? Promise.resolve([]) })
-        : await PiRuntimeAdapter.create({
-            modelRuntime: await createPsporeModelRuntime(paths.agentDir, paths.credentials),
-            agentDir: paths.agentDir,
-            sessionRoot: paths.sessions,
-            toolGate,
-            createTools: toolsFor,
-            createSkillPaths: () => extensions?.skillPaths() ?? [],
-            createSkills: () => extensions?.sessionSkills() ?? [],
-            autoCompaction: config.context.autoCompaction,
-          });
+      const createRuntime = async (): Promise<AgentRuntimePort> => {
+        if (options.runtimeFactory) {
+          return options.runtimeFactory({ paths, config, toolGate, tools, skillPaths: () => extensions?.skillPaths() ?? Promise.resolve([]) });
+        }
+        const { PiRuntimeAdapter } = await import("../pi/pi-runtime-adapter.js");
+        return PiRuntimeAdapter.create({
+          modelRuntime: await createPsporeModelRuntime(paths.agentDir, paths.credentials),
+          agentDir: paths.agentDir,
+          sessionRoot: paths.sessions,
+          toolGate,
+          createTools: toolsFor,
+          createSkillPaths: () => extensions?.skillPaths() ?? [],
+          createSkills: () => extensions?.sessionSkills() ?? [],
+          autoCompaction: config.context.autoCompaction,
+        });
+      };
       const context = await new PinnedContextLoader({
         workspaceRoot: paths.workspace,
         pinnedFiles: config.context.pinnedFiles,
@@ -308,8 +310,11 @@ export class PsporeDaemon {
         cwd: paths.workspace,
         clock,
       });
+      // Existing histories still restore before the Daemon publishes readiness.
+      const restoreRuntime = options.runtimeFactory !== undefined || sessionCatalog.list().length > 0;
+      if (restoreRuntime) options.onStartupProgress?.("load-model-runtime");
       application = new AgentApplication({
-        runtime,
+        runtime: restoreRuntime ? await createRuntime() : createRuntime,
         kernel,
         approvals,
         notifications,
@@ -332,7 +337,7 @@ export class PsporeDaemon {
                 model: { provider: config.model.provider, model: config.model.model },
                 thinking: config.model.thinking,
               }),
-          systemPrompt: "You are pSpore, a careful local agent. Prefer read/edit/search over shell and explain side effects.",
+          systemPrompt: coreToolSystemPrompt(),
           contextFiles: context.files,
         },
         clock,
