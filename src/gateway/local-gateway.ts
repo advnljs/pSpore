@@ -57,6 +57,13 @@ export interface LocalGatewayOptions {
 const DEFAULT_MAX_OUTGOING_BYTES = 64 * 1_048_576;
 
 /**
+ * One big frame can exceed a socket's high-water mark even when the client is
+ * reading normally. Let short bursts queue in order, and shed transient
+ * events if that connection accumulates more than a MiB of pending writes.
+ */
+const MAX_TRANSIENT_BACKLOG_BYTES = 1_048_576;
+
+/**
  * Durable events carry session snapshots, so a replay window counted only in
  * events retains one transcript copy per entry — hundreds of megabytes over a
  * long run. A reconnecting client whose cursor falls outside the window simply
@@ -85,8 +92,8 @@ interface ConnectionState {
   supportsServerFrameChunks: boolean;
   failed: boolean;
   /**
-   * Transient events this connection did not receive because its socket was
-   * still draining. The count rides along on the next event so the client can
+   * Transient events this connection missed while its outgoing backlog was
+   * over budget. The count rides along on the next event so the client can
    * advance its cursor instead of reading the jump as a lost-event gap and
    * tearing the connection down mid-task.
    */
@@ -356,20 +363,14 @@ export class LocalGateway {
   #write(connection: ConnectionState, frame: ServerHelloFrame | ResponseEnvelope | EventEnvelope): void {
     if (connection.socket.destroyed) return;
     const transient = frame.kind === "event" && !frame.durable;
-    // Transient frames are droppable by design; a client that cannot keep up sheds
-    // them rather than being torn down, which is what used to make long runs
-    // flap between connected and reconnecting.
-    if (transient && connection.socket.writableNeedDrain) {
+    const queuedBytes = connection.socket.writableLength;
+    if (transient && queuedBytes > Math.min(this.#maxOutgoingBytes, MAX_TRANSIENT_BACKLOG_BYTES)) {
       connection.skippedEvents += 1;
       return;
     }
-    if (connection.socket.writableLength > this.#maxOutgoingBytes) {
-      if (transient) {
-        connection.skippedEvents += 1;
-        return;
-      }
+    if (queuedBytes > this.#maxOutgoingBytes) {
       this.#drop(connection, `client ${connection.clientId ?? "unknown"} stopped reading with `
-        + `${connection.socket.writableLength} bytes queued`);
+        + `${queuedBytes} bytes queued`);
       return;
     }
     // Only an event can carry the pending skip count forward, so hello and
