@@ -5,8 +5,8 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { cp, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
-import path, { basename, dirname, join, relative, resolve } from "node:path";
-import { pipeline } from "node:stream/promises";
+import path, { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { finished, pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { LEGACY_OVERLAY_ENTRIES, OVERLAY_ENTRIES, WINDOWS_LOCALE_PACKS } from "./overlay-layout.mjs";
@@ -21,9 +21,61 @@ const runtimeVersion = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9a-z-]+(?:\.[0-9a-z-]+)*))?(?:\+[0-9a-z-]+(?:\.[0-9a-z-]+)*)?$/i;
 const chinese = Intl.DateTimeFormat().resolvedOptions().locale.toLowerCase().startsWith("zh");
 const runFile = promisify(execFile);
+const progressInterval = 250;
+const heartbeatInterval = 1_000;
+const hashConcurrency = 4;
 
-function say(english, chineseText) {
-  console.log(chinese ? chineseText : english);
+class OverlayProgress {
+  #report;
+  #event;
+  #last = -Infinity;
+  #dirty = false;
+  #timer;
+
+  constructor(report) {
+    this.#report = report;
+    if (report) this.#timer = setInterval(() => this.#emit(heartbeatInterval), progressInterval).unref();
+  }
+
+  begin(phase, total, completed = 0, path) {
+    if (this.#dirty) this.#emit(0);
+    this.#event = { type: "progress", phase, path, ...(total === undefined ? {} : { completed, total }) };
+    this.#emit(0);
+  }
+
+  get completed() { return this.#event.completed; }
+
+  update(fields) {
+    Object.assign(this.#event, fields);
+    if (!this.#report) return;
+    this.#dirty = true;
+    this.#emit(progressInterval);
+  }
+
+  track(path) { this.update({ path }); }
+
+  advance() { this.update({ completed: this.completed + 1 }); }
+
+  stop() {
+    clearInterval(this.#timer);
+    if (this.#dirty) this.#emit(0);
+  }
+
+  #emit(interval) {
+    const now = performance.now();
+    if (!this.#report || !this.#event || now - this.#last < interval) return;
+    this.#last = now;
+    this.#dirty = false;
+    const { path, ...event } = this.#event;
+    try {
+      this.#report(path === undefined ? event : { ...event, path });
+    } catch (error) {
+      // A failing status display must not interrupt a file exchange or recovery.
+      this.#report = undefined;
+      clearInterval(this.#timer);
+      console.warn(`Could not report overlay progress: ${error.message}`);
+    }
+  }
 }
 
 async function optionalEntry(path) {
@@ -50,19 +102,40 @@ async function readJson(path) {
 
 async function digest(path) {
   if (!await statEntry(path, "file")) throw new Error(`Required file is missing: ${path}`);
-  return hashFile(path);
+  return hashFile(path, undefined, 1024 * 1024);
 }
 
-async function hashFile(path, destination) {
+async function hashFile(path, destination, highWaterMark) {
   const hash = createHash("sha256");
-  const input = createReadStream(path);
+  const input = createReadStream(path, { highWaterMark });
   if (destination === undefined) {
-    for await (const chunk of input) hash.update(chunk);
+    const read = finished(input);
+    input.on("data", chunk => hash.update(chunk));
+    await read;
   } else {
     input.on("data", chunk => hash.update(chunk));
     await pipeline(input, createWriteStream(destination, { flags: "wx" }));
   }
   return hash.digest("hex");
+}
+
+async function verifyBatch(paths, progress, verify) {
+  const remaining = new Set(paths);
+  progress.track(paths[0]);
+  const results = await Promise.allSettled(paths.map(async path => {
+    try {
+      const matches = await verify(path);
+      if (matches !== false) progress.advance();
+      return matches;
+    } finally {
+      remaining.delete(path);
+      if (remaining.size > 0) progress.track(remaining.values().next().value);
+    }
+  }));
+  // Never remove the staging directory until every writer in this batch closes.
+  const failure = results.find(result => result.status === "rejected");
+  if (failure) throw failure.reason;
+  return results.every(result => result.value !== false);
 }
 
 function isRecord(value) {
@@ -138,26 +211,35 @@ async function readManifest(root) {
 }
 
 // Stage the same bytes that are hashed when a replacement is needed.
-async function verifyPayload(source, manifest, stage) {
+async function verifyPayload(source, manifest, stage, progress) {
   if (!await statEntry(source, "directory")) throw new Error("The upgrade payload directory is missing.");
   let checked = 0;
+  const paths = [];
+  async function flush() {
+    await verifyBatch(paths.splice(0), progress, async path => {
+      const to = stage === undefined ? undefined : join(stage, path);
+      if (await hashFile(join(source, path), to) !== manifest.files.get(path)) throw new Error(`Upgrade payload hash mismatch: ${path}`);
+      checked++;
+    });
+  }
   async function walk(parent, prefix) {
     for (const entry of await readdir(parent, { withFileTypes: true })) {
       const from = join(parent, entry.name);
       const path = `${prefix}${entry.name}`;
-      const to = stage === undefined ? undefined : join(stage, path);
       if (entry.isDirectory() && manifest.directories.has(path)) {
-        if (to !== undefined) await mkdir(to);
+        progress.track(path);
+        if (stage !== undefined) await mkdir(join(stage, path));
         await walk(from, `${path}/`);
       } else if (entry.isFile() && manifest.files.has(path)) {
-        if (await hashFile(from, to) !== manifest.files.get(path)) throw new Error(`Upgrade payload hash mismatch: ${path}`);
-        checked++;
+        paths.push(path);
+        if (paths.length === hashConcurrency) await flush();
       } else {
         throw new Error(`Unexpected or unsafe item in the upgrade payload: ${path}`);
       }
     }
   }
   await walk(source, "");
+  if (paths.length > 0) await flush();
   if (checked !== manifest.files.size) throw new Error("Files listed in the upgrade manifest are missing from the payload.");
 }
 
@@ -179,13 +261,16 @@ async function verifyAppVersion(root, version, electronVersion) {
   }
 }
 
-async function verifyRuntime(target, manifest) {
+async function verifyRuntime(target, manifest, progress) {
   await statEntry(join(target, "resources"), "directory");
   await statEntry(join(target, "resources", "node"), "directory");
+  progress.begin("check", runtimeEntries.length);
   for (const path of runtimeEntries) {
+    progress.track(path);
     if (await digest(join(target, path)) !== manifest.runtimeSha256[path]) {
       throw new Error(`Incompatible Windows runtime (${path}). Download the full portable ZIP for this version.`);
     }
+    progress.advance();
   }
 }
 
@@ -210,31 +295,48 @@ async function assertSafeLocations(packageRoot, target) {
   }
 }
 
-async function installedMatches(target, manifest) {
-  let count = 0;
-  async function matchesFile(path) {
-    const expected = manifest.files.get(path);
-    const installed = await optionalEntry(join(target, path));
-    if (!expected || !installed?.isFile() || await digest(join(target, path)) !== expected) return false;
-    count++;
-    return true;
+async function installedMatches(target, manifest, progress) {
+  const paths = [];
+  let checked = 0;
+  async function flush() {
+    return verifyBatch(paths.splice(0), progress, async path => {
+      const file = join(target, path);
+      if (!(await optionalEntry(file))?.isFile()) return false;
+      return await hashFile(file) === manifest.files.get(path);
+    });
+  }
+  async function enqueue(path) {
+    if (!manifest.files.has(path)) return false;
+    checked++;
+    paths.push(path);
+    return paths.length < hashConcurrency || await flush();
   }
   async function matchesTree(path) {
+    progress.track(path);
     if (!manifest.directories.has(path) || !(await optionalEntry(join(target, path)))?.isDirectory()) return false;
     for (const entry of await readdir(join(target, path), { withFileTypes: true })) {
       const child = `${path}/${entry.name}`;
-      if (!(entry.isDirectory() ? await matchesTree(child) : await matchesFile(child))) return false;
+      if (!(entry.isDirectory() ? await matchesTree(child) : entry.isFile() && await enqueue(child))) return false;
     }
     return true;
   }
   for (const path of OVERLAY_ENTRIES) {
-    if (!(treeEntries.has(path) ? await matchesTree(path) : await matchesFile(path))) return false;
+    if (!(treeEntries.has(path) ? await matchesTree(path) : await enqueue(path))) return false;
   }
-  return count === manifest.files.size;
+  return checked === manifest.files.size && (paths.length === 0 || await flush());
 }
 
 function entryKind(path) {
   return treeEntries.has(path) ? "directory" : "file";
+}
+
+class InstallationInUse extends Error {
+  constructor(processes = []) {
+    super(chinese
+      ? "请退出该安装目录中正在运行的 pSpore 桌面（含托盘）、终端和命令行，运行 pspore.cmd service stop 停止后台 Agent 后重试。"
+      : "Close pSpore desktop (including the tray), terminals and CLI for this installation. Run pspore.cmd service stop, then retry.");
+    this.processes = processes;
+  }
 }
 
 async function assertIdle(target) {
@@ -253,11 +355,33 @@ async function assertIdle(target) {
       windowsHide: true, timeout: 30_000,
     });
   } catch (error) {
-    if (error.code === 10) throw new Error(chinese
-      ? "请退出该安装目录中正在运行的 pSpore 桌面（含托盘）、终端和命令行，运行 pspore.cmd service stop 停止后台 Agent 后重试。"
-      : "Close pSpore desktop (including the tray), terminals and CLI for this installation. Run pspore.cmd service stop, then retry.");
+    if (error.code === 10) throw new InstallationInUse();
     throw new Error("Windows could not check whether this installation is in use. Retry after closing pSpore.", { cause: error });
   }
+}
+
+async function processCheck(closeRunning) {
+  const helper = new URL("./overlay-processes.mjs", import.meta.url);
+  if (!await statEntry(fileURLToPath(helper), "file")) {
+    if (closeRunning) throw new Error("This upgrade cannot close the running application. Close pSpore and retry.");
+    return assertIdle;
+  }
+  const { inspectOverlayProcesses, closeOverlayProcesses } = await import(helper.href);
+  return async (target, progress, { prepareOnly, interrupted, verifiedPayload }) => {
+    const { gui, agents, blockers } = await inspectOverlayProcesses(target);
+    const processes = [...gui, ...agents, ...blockers];
+    if (processes.length === 0) return;
+    if (!closeRunning) throw new InstallationInUse(processes);
+    if (prepareOnly) {
+      if (interrupted) throw new Error("Close pSpore normally before recovering the interrupted upgrade.");
+      return;
+    }
+    const payload = await verifiedPayload();
+    progress.begin("close");
+    const { remaining } = await closeOverlayProcesses(target, { verifiedPayload: payload,
+      onProgress: event => progress.update(event) });
+    if (remaining.length > 0) throw new InstallationInUse(remaining);
+  };
 }
 
 async function lockInstallation(target) {
@@ -290,10 +414,11 @@ async function readPlan(file, expectedDirectory) {
   return plan;
 }
 
-async function recover(target) {
+async function recover(target, progress) {
   const journal = join(target, pendingName);
   if (!await statEntry(journal, "file")) return false;
   const plan = await readPlan(journal);
+  progress.begin("rollback", plan.units.length);
   const backup = join(target, plan.directory);
   for (const directory of [backup, join(backup, "old"), join(backup, "new"),
     join(backup, "old", "resources"), join(backup, "new", "resources")]) {
@@ -302,6 +427,7 @@ async function recover(target) {
   // A move from target to before, or from after to target, is atomic on this volume.
   // The presence of each copy identifies progress even if the updater was killed.
   for (const unit of [...plan.units].reverse()) {
+    progress.track(unit.path);
     const live = join(target, unit.path);
     const before = join(backup, "old", unit.path);
     const after = join(backup, "new", unit.path);
@@ -319,6 +445,7 @@ async function recover(target) {
     } else if (unit.before && !installed) {
       throw new Error(`Neither the installed file nor its backup is present: ${live}`);
     }
+    progress.advance();
   }
   await rename(journal, join(backup, "recovered.json"));
   await rm(backup, { recursive: true, force: true }).catch(error => console.warn(error.message));
@@ -339,7 +466,7 @@ async function latestBackup(target, version) {
   return latest;
 }
 
-async function switchFiles(target, backup, plan) {
+async function switchFiles(target, backup, plan, progress) {
   const journal = join(target, pendingName);
   if (await optionalEntry(journal)) throw new Error(`An upgrade journal already exists: ${journal}`);
   if (!await statEntry(join(target, "resources"), "directory")) throw new Error("The installation resources directory is missing.");
@@ -354,17 +481,19 @@ async function switchFiles(target, backup, plan) {
   await rename(temporary, journal);
   try {
     for (const unit of plan.units) {
+      progress.track(unit.path);
       const current = join(target, unit.path);
       if (Boolean(await statEntry(current, entryKind(unit.path))) !== unit.before) {
         throw new Error(`The installation changed during the upgrade: ${current}`);
       }
       if (unit.before) await rename(current, join(backup, "old", unit.path));
       if (unit.after) await rename(join(backup, "new", unit.path), current);
+      progress.advance();
     }
     await rename(journal, join(backup, "committed.json"));
   } catch (error) {
     try {
-      await recover(target);
+      await recover(target, progress);
     } catch (recovery) {
       throw new Error(`Upgrade interrupted: ${error.message}. Automatic recovery could not finish (${recovery.message}). Close pSpore and run this upgrade again. The backup is at ${backup}.`, { cause: recovery });
     }
@@ -373,19 +502,30 @@ async function switchFiles(target, backup, plan) {
 }
 
 /** Build and verify the complete replacement before moving any installed file. */
-export async function updateInstallation(packageRoot, target, rollback, checkIdle = assertIdle) {
+export async function updateInstallation(packageRoot, target, rollback, checkIdle = assertIdle, report) {
+  const progress = new OverlayProgress(report);
+  try {
+    progress.begin("check");
+    const backup = await update(packageRoot, target, rollback, checkIdle, progress);
+    progress.begin("complete", undefined, 0, backup ? basename(backup) : undefined);
+    return backup;
+  } finally {
+    progress.stop();
+  }
+}
+
+async function update(packageRoot, target, rollback, checkIdle, progress) {
   [packageRoot, target] = await Promise.all([realpath(packageRoot), realpath(target)]);
+  progress.track("overlay-manifest.json");
   const manifest = await readManifest(packageRoot);
   await assertSafeLocations(packageRoot, target);
   if (process.versions.node !== manifest.nodeVersion) {
     throw new Error("The installed Node version does not match. Download the full portable ZIP.");
   }
-  await verifyRuntime(target, manifest);
-  await checkIdle(target);
-  if (await recover(target)) {
-    say("The interrupted upgrade was rolled back.", "已恢复中断的升级。");
-    if (rollback) return;
-  }
+  await verifyRuntime(target, manifest, progress);
+  progress.track(undefined);
+  await checkIdle(target, progress, { prepareOnly: true, interrupted: Boolean(await optionalEntry(join(target, pendingName))) });
+  if (await recover(target, progress) && rollback) return;
   await statEntry(join(target, "resources", "app"), "directory");
   const installed = await appPackage(target);
   if (installed.devDependencies?.electron !== manifest.electronVersion) {
@@ -395,17 +535,21 @@ export async function updateInstallation(packageRoot, target, rollback, checkIdl
     throw new Error("This package is older than the installed version. Use --rollback to restore a previous upgrade backup.");
   }
   const payload = join(packageRoot, "payload");
-  if (!rollback && installed.version === manifest.appVersion) {
-    say("Checking the installed application…", "正在校验已安装的应用…");
-    if (await installedMatches(target, manifest)) {
-      say("Checking the upgrade files…", "正在校验升级文件…");
-      await verifyPayload(payload, manifest);
-      await verifyAppVersion(payload, manifest.appVersion, manifest.electronVersion);
-      say(`pSpore ${installed.version} is already up to date.`, `pSpore ${installed.version} 已是最新版。`);
-      return;
+  if (!rollback) {
+    const sameVersion = installed.version === manifest.appVersion;
+    progress.begin("verify", manifest.files.size * (sameVersion ? 2 : 1));
+    if (sameVersion) {
+      if (await installedMatches(target, manifest, progress)) {
+        await verifyPayload(payload, manifest, undefined, progress);
+        await verifyAppVersion(payload, manifest.appVersion, manifest.electronVersion);
+        return;
+      }
+      progress.update({ total: progress.completed + manifest.files.size });
     }
   }
   const source = rollback ? await latestBackup(target, installed.version) : undefined;
+  const copies = source?.units.filter(unit => unit.before).length ?? 0;
+  if (source) progress.begin("rollback", copies + source.units.length);
   // Older launchers can still read their own backups after a rollback. They
   // skip v2 directories, whose transactions also own the Chromium locales.
   const schemaVersion = source?.schemaVersion ?? 2;
@@ -413,8 +557,6 @@ export async function updateInstallation(packageRoot, target, rollback, checkIdl
   const after = join(backup, "new");
   const before = join(backup, "old");
   const nextVersion = source?.fromVersion ?? manifest.appVersion;
-  say(rollback ? "Preparing the previous application from the backup…" : "Checking and staging the upgrade files…",
-    rollback ? "正在从备份准备旧版应用…" : "正在校验并准备升级文件…");
   try {
     await mkdir(after);
     await mkdir(join(before, "resources"), { recursive: true });
@@ -426,12 +568,17 @@ export async function updateInstallation(packageRoot, target, rollback, checkIdl
       await mkdir(join(after, "resources"));
       for (const unit of source.units) {
         if (!unit.before) continue;
+        progress.track(unit.path);
         const previous = join(saved, unit.path);
         if (!await statEntry(previous, entryKind(unit.path))) throw new Error(`Backup item is missing: ${previous}`);
-        await cp(previous, join(after, unit.path), { recursive: treeEntries.has(unit.path), force: false, errorOnExist: true, verbatimSymlinks: true });
+        await cp(previous, join(after, unit.path), {
+          recursive: treeEntries.has(unit.path), force: false, errorOnExist: true, verbatimSymlinks: true,
+          filter: from => { progress.track(relative(saved, from).split(sep).join("/")); return true; },
+        });
+        progress.advance();
       }
     } else {
-      await verifyPayload(payload, manifest, after);
+      await verifyPayload(payload, manifest, after, progress);
     }
     await verifyAppVersion(after, nextVersion, manifest.electronVersion);
     const units = [];
@@ -441,11 +588,21 @@ export async function updateInstallation(packageRoot, target, rollback, checkIdl
       const kind = entryKind(path);
       units.push({ path, before: Boolean(await statEntry(join(target, path), kind)), after: Boolean(await statEntry(join(after, path), kind)) });
     }
-    await checkIdle(target);
+    progress.begin("check");
+    await checkIdle(target, progress, { verifiedPayload: async () => {
+      if (!source) return after;
+      // An explicit rollback normally uses only its saved tree. Authenticate
+      // the overlay's protocol client if a running Agent needs a shutdown.
+      progress.begin("verify", manifest.files.size);
+      await verifyPayload(payload, manifest, undefined, progress);
+      await verifyAppVersion(payload, manifest.appVersion, manifest.electronVersion);
+      return payload;
+    } });
+    progress.begin(source ? "rollback" : "apply", copies + units.length, copies);
     await switchFiles(target, backup, {
       schemaVersion, directory: basename(backup), createdAt: Date.now(), source: source?.directory,
       fromVersion: installed.version, toVersion: nextVersion, units,
-    });
+    }, progress);
   } catch (error) {
     // A pending journal owns its directory until recovery completes.
     if (!await optionalEntry(join(target, pendingName))) {
@@ -453,25 +610,48 @@ export async function updateInstallation(packageRoot, target, rollback, checkIdl
     }
     throw error;
   }
-  say(`pSpore ${nextVersion} is ready. Backup: ${backup}`, `pSpore ${nextVersion} 已就绪。备份：${backup}`);
   return backup;
+}
+
+const phaseLabels = chinese ? {
+  check: "检查安装和运行时", close: "关闭 pSpore", verify: "校验升级文件", apply: "替换应用文件", rollback: "恢复上一版本", complete: "操作完成",
+} : {
+  check: "Checking installation and runtime", close: "Closing pSpore", verify: "Verifying upgrade files", apply: "Replacing application files", rollback: "Restoring the previous version", complete: "Finished",
+};
+
+function reportText(event) {
+  const count = event.total === undefined ? "" : ` ${event.completed}/${event.total}`;
+  console.log(`${phaseLabels[event.phase]}${count}${event.path ? `  ${event.path}` : ""}`);
 }
 
 async function main() {
   const args = process.argv.slice(2);
-  const rollback = args[0] === "--rollback";
-  if (args.length !== (rollback ? 2 : 1) || !args.at(-1) || args.at(-1).startsWith("--")) {
-    throw new Error("Usage: node apply-overlay.mjs [--rollback] <existing installation directory>");
+  const targetArg = args.pop();
+  const flags = new Set(args);
+  const gui = flags.has("--gui");
+  const rollback = flags.has("--rollback");
+  const closeRunning = flags.has("--close-running");
+  if (!targetArg || targetArg.startsWith("--") || flags.size !== args.length || args.some(flag =>
+    !["--gui", "--rollback", "--close-running"].includes(flag)) || (closeRunning && !gui)) {
+    throw new Error("Usage: node apply-overlay.mjs [--gui [--close-running]] [--rollback] <existing installation directory>");
   }
   if (process.platform !== "win32" || process.arch !== "x64") throw new Error("This updater requires Windows x64.");
-  const target = await realpath(resolve(args.at(-1)));
+  const target = await realpath(resolve(targetArg));
   const embedded = join(target, "resources", "node", "node.exe");
   if ((await realpath(process.execPath)).toLowerCase() !== embedded.toLowerCase()) {
     throw new Error("Run this upgrade with the existing installation's embedded Node.");
   }
   const release = await lockInstallation(target);
   try {
-    await updateInstallation(import.meta.dirname, target, rollback);
+    const writeEvent = event => console.log(JSON.stringify(event));
+    try {
+      await updateInstallation(import.meta.dirname, target, rollback, await processCheck(closeRunning), gui ? writeEvent : reportText);
+    } catch (error) {
+      if (!(error instanceof InstallationInUse)) throw error;
+      if (gui) writeEvent({ type: "running", processes: error.processes });
+      else console.error(error.message);
+      process.exitCode = 3;
+    }
   } finally {
     await release();
   }

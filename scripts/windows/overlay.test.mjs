@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, win32 } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { contains, updateInstallation } from "./apply-overlay.mjs";
 import { LEGACY_OVERLAY_ENTRIES, OVERLAY_ENTRIES, WINDOWS_LOCALE_PACKS } from "./overlay-layout.mjs";
 
@@ -97,6 +98,69 @@ test("rejects false program-directory containment across Windows drives or sibli
   assert.equal(contains("D:\\升级", "C:\\Program Files\\pSpore", win32), false);
   assert.equal(contains("C:\\pSpore", "c:\\PSPORE\\resources\\app", win32), true);
   assert.equal(contains("C:\\pSpore", "C:\\pSpore-Beta", win32), false);
+});
+
+test("reports completed hashes and atomic exchange units across upgrade, no-op and rollback", async t => {
+  const { overlay, target, manifest } = await fixture(t);
+  const files = Object.keys(manifest.files).length;
+  const events = [];
+  const completed = (phase, total) => assert.ok(events.some(event =>
+    event.phase === phase && event.completed === total && event.total === total));
+  const report = event => events.push(event);
+
+  const backup = await updateInstallation(overlay, target, false, idle, report);
+  assert.deepEqual(events[0], { type: "progress", phase: "check" });
+  completed("check", executablePaths.length);
+  completed("verify", files);
+  completed("apply", OVERLAY_ENTRIES.length);
+  assert.deepEqual(events.at(-1), { type: "progress", phase: "complete", path: basename(backup) });
+  assert.equal(events.filter(event => event.phase === "complete").length, 1);
+  assert.ok(events.every(event => event.path === undefined || !win32.isAbsolute(event.path)));
+
+  events.length = 0;
+  assert.equal(await updateInstallation(overlay, target, false, idle, report), undefined);
+  completed("verify", files * 2);
+  assert.equal(events.some(event => event.phase === "apply"), false);
+  assert.deepEqual(events.at(-1), { type: "progress", phase: "complete" });
+
+  events.length = 0;
+  await updateInstallation(overlay, target, true, idle, report);
+  completed("rollback", OVERLAY_ENTRIES.length * 2 - 1);
+  assert.equal(events.at(-1).phase, "complete");
+});
+
+test("emits a heartbeat during a slow close and checks the payload before passing it to the closing step", async t => {
+  const { overlay, target } = await fixture(t);
+  const events = [];
+  const assertVerifiedBeforeClose = async (directory, progress, { prepareOnly, verifiedPayload }) => {
+    assert.equal(directory, await realpath(target));
+    if (prepareOnly) return;
+    const payload = await verifiedPayload();
+    assert.equal(await version(payload), newVersion);
+    assert.equal(await version(target), oldVersion);
+    progress.begin("close", 1, 0, "pSpore.exe");
+    await delay(1_450);
+    progress.advance();
+  };
+
+  await updateInstallation(overlay, target, false, assertVerifiedBeforeClose, event => events.push(event));
+  const close = events.filter(event => event.phase === "close");
+  assert.equal(close[0].path, "pSpore.exe");
+  assert.deepEqual(close[1], close[0]);
+  assert.equal(close.at(-1).completed, 1);
+  assert.equal(events.at(-1).phase, "complete");
+});
+
+test("staged hash failures emit no exchange or completion and leave the installed app untouched", async t => {
+  const { overlay, target } = await fixture(t);
+  const events = [];
+  const corrupted = "resources/app/dist/desktop/main.js";
+  await put(overlay, `payload/${corrupted}`, "damaged overlay payload");
+  await assert.rejects(updateInstallation(overlay, target, false, idle, event => events.push(event)), /payload hash mismatch/);
+  assert.equal(events.at(-1).phase, "verify");
+  assert.equal(events.some(event => ["apply", "complete"].includes(event.phase)), false);
+  assert.equal(await version(target), oldVersion);
+  assert.deepEqual(await backupNames(target), []);
 });
 
 test("applies, checks repeated installs, refuses downgrades and restores the previous version", async t => {
