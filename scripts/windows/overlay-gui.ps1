@@ -130,7 +130,11 @@ $close = Add-Control ([Windows.Forms.Button]::new()) 'CloseUpgrade' 628 308 96 3
 $form.AcceptButton = $action
 $form.CancelButton = $close
 $installations = [Collections.Generic.List[object]]::new()
-$state = @{ Process = $null; Stdout = $null; Stderr = $null; Errors = ''; RunningCount = 0; NeedsClose = $false; Succeeded = $false; ExitCode = 0 }
+$state = @{
+  Process = $null; Stdout = $null; Stderr = $null; Errors = ''; Running = @()
+  NeedsClose = $false; CloseRequested = $false; ManualRetry = $false
+  Succeeded = $false; Outcome = ''; ExitCode = 0
+}
 $runtimePreflight = Text-ForWindow '正在校验所选安装的 Node 运行时…' 'Verifying the embedded Node runtime…'
 $timer = [Windows.Forms.Timer]::new()
 $timer.Interval = 50
@@ -154,6 +158,7 @@ function Update-Controls {
     $operation = if ($Rollback) { Text-ForWindow '关闭运行中应用并还原' 'Close running pSpore and restore' }
       else { Text-ForWindow '关闭运行中应用并升级' 'Close running pSpore and upgrade' }
   }
+  if ($state.ManualRetry) { $operation = Text-ForWindow '重试' 'Retry' }
   $action.Text = $operation
   $close.Text = if ($state.Succeeded) { Text-ForWindow '关闭' 'Close' } else { Text-ForWindow '取消' 'Cancel' }
 }
@@ -175,27 +180,45 @@ function Add-Installation($Item) {
   return $selection.Items.Add([string]$Item.Path)
 }
 
+function Get-RunningDetails {
+  $lines = foreach ($process in ($state.Running | Select-Object -First 24)) {
+    $hint = switch ($process.kind) {
+      'desktop' { Text-ForWindow '桌面应用：从系统托盘菜单退出 pSpore。' 'Desktop: Quit pSpore from the system tray.' }
+      'agent' { Text-ForWindow '后台助手：从所选安装目录运行 .\pspore.cmd service stop。' 'Agent: Run .\pspore.cmd service stop from the selected installation.' }
+      'terminal' { Text-ForWindow '终端或命令行：关闭此安装的终端客户端，或等命令运行结束。' 'Terminal or CLI: Close the client for this installation or let its command finish.' }
+      'other-session' { Text-ForWindow '其他 Windows 会话：请在对应的 Windows 登录会话中退出 pSpore。' 'Other Windows session: Quit pSpore from the Windows session that started it.' }
+      default { Text-ForWindow '未识别的进程：确认进程后手动退出。' 'Unidentified process: Identify it and close it manually.' }
+    }
+    if (!$zh -and $process.detail) { $hint = $process.detail }
+    if ($process.pid -match '^[1-9]\d*$') { 'PID {0}  {1}' -f $process.pid, $hint } else { $hint }
+  }
+  if ($state.Running.Count -gt 24) {
+    $lines += (Text-ForWindow '另有 {0} 个进程。' '{0} additional processes.') -f ($state.Running.Count - 24)
+  }
+  return $lines -join [Environment]::NewLine
+}
+
 function Show-Progress($Frame) {
   if ($Frame.type -eq 'running') {
-    $state.RunningCount = if ($Frame.processes) { @($Frame.processes).Count } else { 0 }
+    $state.Running = @($Frame.processes | Where-Object { $null -ne $_ })
     return
   }
   if ($Frame.type -ne 'progress' -or !$phaseText.ContainsKey([string]$Frame.phase)) { return }
+  if ($Frame.phase -eq 'complete') { $state.Outcome = [string]$Frame.outcome }
   $message = $phaseText[[string]$Frame.phase]
-  $state.RuntimeChecking = $Frame.unit -eq 'bytes'
-  if ($state.RuntimeChecking) {
+  $isRuntimeCheck = $Frame.unit -eq 'bytes'
+  if ($isRuntimeCheck) {
     $message = '{0}  {1:N1} / {2:N1} MiB' -f $runtimePreflight, ($Frame.completed / 1MB), ($Frame.total / 1MB)
-    $state.RuntimeStatus = $message
   }
   if ($Frame.total -gt 0 -and $Frame.total -le [int]::MaxValue -and $null -ne $Frame.completed) {
-    if (!$state.RuntimeChecking) { $message = '{0}  {1:N0} / {2:N0}' -f $message, $Frame.completed, $Frame.total }
+    if (!$isRuntimeCheck) { $message = '{0}  {1:N0} / {2:N0}' -f $message, $Frame.completed, $Frame.total }
     if ($bar.Style -ne 'Continuous') { $bar.Style = 'Continuous' }
     if ($bar.Maximum -ne $Frame.total) { $bar.Maximum = $Frame.total }
     $bar.Value = [Math]::Max(0, [Math]::Min($bar.Maximum, [int]$Frame.completed))
   } elseif ($bar.Style -ne 'Marquee') {
     $bar.Style = 'Marquee'
   }
-  if (!$state.RuntimeChecking) { $status.Text = $message }
+  $state.PhaseStatus = $message
   $path = [string]$Frame.path
   if ($currentFile.Text -cne $path) {
     $currentFile.Text = $path
@@ -237,6 +260,9 @@ function Complete-Operation([int] $Code) {
       $bar.Value = $bar.Maximum
       $status.Text = if ($Rollback) { Text-ForWindow '还原完成。' 'The previous installation has been restored.' }
         else { Text-ForWindow '升级完成。现在可以重新打开 pSpore。' 'Upgrade complete. You can reopen pSpore.' }
+      if ($state.Outcome -eq 'already-current') {
+        $status.Text = Text-ForWindow '此安装已是当前版本。' 'This installation is already up to date.'
+      }
       $selectedIndex = $selection.SelectedIndex
       try {
         $result = Get-PSporeInstallation -Path $installations[$selectedIndex].Path
@@ -247,14 +273,19 @@ function Complete-Operation([int] $Code) {
       } catch { Show-Details $_.Exception.Message }
     }
     3 {
-      $state.NeedsClose = $true
       $state.ExitCode = 0
       $bar.Value = 0
-      $status.Text = if ($state.RunningCount -gt 0) {
-        (Text-ForWindow '所选安装仍有 {0} 个进程在运行。请确认关闭并继续。' 'The selected installation has {0} running processes. Confirm to close them and continue.') -f $state.RunningCount
+      $canClose = $state.Running.Count -eq 0 -or @($state.Running | Where-Object { $_.kind -in @('desktop', 'agent') -or !$_.kind }).Count -gt 0
+      $state.NeedsClose = !$state.CloseRequested -and $canClose
+      $state.ManualRetry = !$state.NeedsClose
+      $status.Text = if ($state.ManualRetry) {
+        Text-ForWindow '升级仍受占用。请按下方提示退出相关进程，再重试。' 'The update is still blocked. Follow the instructions below, then retry.'
+      } elseif ($state.Running.Count -gt 0) {
+        (Text-ForWindow '所选安装仍有 {0} 个进程在运行。请确认关闭并继续。' 'The selected installation has {0} running processes. Confirm to close them and continue.') -f $state.Running.Count
       } else {
         Text-ForWindow '所选安装仍在运行。请确认关闭并继续。' 'The selected installation is running. Confirm to close it and continue.'
       }
+      Show-Details (Get-RunningDetails)
     }
     default {
       $bar.Value = 0
@@ -274,7 +305,8 @@ function Start-Operation {
   $info.Arguments = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $workerScript + '" -GuiProtocol -ExpectedNodeSha256 ' +
     $ExpectedNodeSha256 + ' -Target ' + $quotedTarget
   if ($Rollback) { $info.Arguments += ' -Rollback' }
-  if ($state.NeedsClose) { $info.Arguments += ' -CloseRunning' }
+  $state.CloseRequested = $state.NeedsClose
+  if ($state.CloseRequested) { $info.Arguments += ' -CloseRunning' }
   $info.UseShellExecute = $false
   $info.CreateNoWindow = $true
   $info.RedirectStandardOutput = $true
@@ -287,13 +319,14 @@ function Start-Operation {
     if (!$process.Start()) { throw (Text-ForWindow '无法启动升级程序。' 'Could not start the updater.') }
     $state.Process = $process
     $state.Errors = ''
-    $state.RunningCount = 0
+    $state.Running = @()
+    $state.Outcome = ''
     $state.Stdout = $process.StandardOutput.ReadLineAsync()
     $state.Stderr = $process.StandardError.ReadLineAsync()
     $state.NeedsClose = $false
-    $state.RuntimeChecking = $true
-    $state.RuntimeClock = [Diagnostics.Stopwatch]::StartNew()
-    $state.RuntimeStatus = $runtimePreflight
+    $state.ManualRetry = $false
+    $state.OperationClock = [Diagnostics.Stopwatch]::StartNew()
+    $state.PhaseStatus = $runtimePreflight
     $bar.Style = 'Marquee'
     $status.Text = $runtimePreflight
     $currentFile.Text = 'resources/node/node.exe'
@@ -314,14 +347,14 @@ $timer.Add_Tick({
   if (!$state.Process) { return }
   Read-ProgressLines 'Stdout' $state.Process.StandardOutput
   Read-ProgressLines 'Stderr' $state.Process.StandardError
-  if ($state.RuntimeChecking) {
-    $elapsed = [int][Math]::Floor($state.RuntimeClock.Elapsed.TotalSeconds)
-    $status.Text = (Text-ForWindow '{0}  已用 {1} 秒' '{0}  {1} s elapsed') -f $state.RuntimeStatus, $elapsed
-  }
+  $elapsed = [int][Math]::Floor($state.OperationClock.Elapsed.TotalSeconds)
+  $message = (Text-ForWindow '{0}  已用 {1} 秒' '{0}  {1} s elapsed') -f $state.PhaseStatus, $elapsed
+  if ($status.Text -cne $message) { $status.Text = $message }
   if ($state.Process.HasExited -and !$state.Stdout -and !$state.Stderr) { Complete-Operation $state.Process.ExitCode }
 })
 $selection.Add_SelectedIndexChanged({
   $state.NeedsClose = $false
+  $state.ManualRetry = $false
   $state.Succeeded = $false
   $state.ExitCode = 0
   $bar.Visible = $true
