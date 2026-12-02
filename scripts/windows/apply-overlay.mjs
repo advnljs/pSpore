@@ -339,7 +339,8 @@ class InstallationInUse extends Error {
   }
 }
 
-async function assertIdle(target) {
+async function assertIdle(target, _progress, { unchanged } = {}) {
+  if (unchanged) return;
   const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const command = `
     $ErrorActionPreference = 'Stop'
@@ -367,8 +368,9 @@ async function processCheck(closeRunning) {
     return assertIdle;
   }
   const { inspectOverlayProcesses, closeOverlayProcesses } = await import(helper.href);
-  return async (target, progress, { prepareOnly, interrupted, verifiedPayload }) => {
-    const { gui, agents, blockers } = await inspectOverlayProcesses(target);
+  return async (target, progress, { prepareOnly, interrupted, unchanged, verifiedPayload }) => {
+    if (unchanged && !closeRunning) return;
+    const { gui, agents, blockers } = await inspectOverlayProcesses(target, { excludePid: process.pid });
     const processes = [...gui, ...agents, ...blockers];
     if (processes.length === 0) return;
     if (!closeRunning) throw new InstallationInUse(processes);
@@ -378,7 +380,7 @@ async function processCheck(closeRunning) {
     }
     const payload = await verifiedPayload();
     progress.begin("close");
-    const { remaining } = await closeOverlayProcesses(target, { verifiedPayload: payload,
+    const { remaining } = await closeOverlayProcesses(target, { excludePid: process.pid, verifiedPayload: payload,
       onProgress: event => progress.update(event) });
     if (remaining.length > 0) throw new InstallationInUse(remaining);
   };
@@ -503,12 +505,16 @@ async function switchFiles(target, backup, plan, progress) {
 
 /** Build and verify the complete replacement before moving any installed file. */
 export async function updateInstallation(packageRoot, target, rollback, checkIdle = assertIdle, report) {
+  return (await runInstallation(packageRoot, target, rollback, checkIdle, report)).backup;
+}
+
+async function runInstallation(packageRoot, target, rollback, checkIdle, report) {
   const progress = new OverlayProgress(report);
   try {
     progress.begin("check");
-    const backup = await update(packageRoot, target, rollback, checkIdle, progress);
-    progress.begin("complete", undefined, 0, backup ? basename(backup) : undefined);
-    return backup;
+    const result = await update(packageRoot, target, rollback, checkIdle, progress);
+    progress.begin("complete", undefined, 0, result.backup ? basename(result.backup) : undefined);
+    return result;
   } finally {
     progress.stop();
   }
@@ -525,7 +531,7 @@ async function update(packageRoot, target, rollback, checkIdle, progress) {
   await verifyRuntime(target, manifest, progress);
   progress.track(undefined);
   await checkIdle(target, progress, { prepareOnly: true, interrupted: Boolean(await optionalEntry(join(target, pendingName))) });
-  if (await recover(target, progress) && rollback) return;
+  if (await recover(target, progress) && rollback) return {};
   await statEntry(join(target, "resources", "app"), "directory");
   const installed = await appPackage(target);
   if (installed.devDependencies?.electron !== manifest.electronVersion) {
@@ -542,7 +548,8 @@ async function update(packageRoot, target, rollback, checkIdle, progress) {
       if (await installedMatches(target, manifest, progress)) {
         await verifyPayload(payload, manifest, undefined, progress);
         await verifyAppVersion(payload, manifest.appVersion, manifest.electronVersion);
-        return;
+        await checkIdle(target, progress, { unchanged: true, verifiedPayload: () => payload });
+        return { version: installed.version };
       }
       progress.update({ total: progress.completed + manifest.files.size });
     }
@@ -610,18 +617,31 @@ async function update(packageRoot, target, rollback, checkIdle, progress) {
     }
     throw error;
   }
-  return backup;
+  return { backup, version: nextVersion };
 }
 
 const phaseLabels = chinese ? {
-  check: "检查安装和运行时", close: "关闭 pSpore", verify: "校验升级文件", apply: "替换应用文件", rollback: "恢复上一版本", complete: "操作完成",
+  check: "检查安装和运行时", close: "关闭 pSpore", verify: "校验升级文件", apply: "替换应用文件", rollback: "恢复上一版本",
 } : {
-  check: "Checking installation and runtime", close: "Closing pSpore", verify: "Verifying upgrade files", apply: "Replacing application files", rollback: "Restoring the previous version", complete: "Finished",
+  check: "Checking installation and runtime", close: "Closing pSpore", verify: "Verifying upgrade files", apply: "Replacing application files", rollback: "Restoring the previous version",
 };
 
 function reportText(event) {
+  if (event.phase === "complete") return;
   const count = event.total === undefined ? "" : ` ${event.completed}/${event.total}`;
   console.log(`${phaseLabels[event.phase]}${count}${event.path ? `  ${event.path}` : ""}`);
+}
+
+function reportSuccess({ backup, version }, rollback) {
+  if (!version) {
+    console.log(chinese ? "已恢复中断的升级。" : "The interrupted upgrade was rolled back.");
+  } else if (!backup) {
+    console.log(chinese ? `pSpore ${version} 已是最新版。` : `pSpore ${version} is already up to date.`);
+  } else if (rollback) {
+    console.log(chinese ? `已恢复到 pSpore ${version}。备份：${backup}` : `Restored pSpore ${version}. Backup: ${backup}`);
+  } else {
+    console.log(chinese ? `pSpore ${version} 升级成功。回滚备份：${backup}` : `pSpore ${version} was upgraded. Rollback backup: ${backup}`);
+  }
 }
 
 async function main() {
@@ -645,7 +665,8 @@ async function main() {
   try {
     const writeEvent = event => console.log(JSON.stringify(event));
     try {
-      await updateInstallation(import.meta.dirname, target, rollback, await processCheck(closeRunning), gui ? writeEvent : reportText);
+      const result = await runInstallation(import.meta.dirname, target, rollback, await processCheck(closeRunning), gui ? writeEvent : reportText);
+      if (!gui) reportSuccess(result, rollback);
     } catch (error) {
       if (!(error instanceof InstallationInUse)) throw error;
       if (gui) writeEvent({ type: "running", processes: error.processes });

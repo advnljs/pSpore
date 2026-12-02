@@ -151,6 +151,32 @@ test("emits a heartbeat during a slow close and checks the payload before passin
   assert.equal(events.at(-1).phase, "complete");
 });
 
+test("a same-version confirmation reaches the closing guard only after verification and makes no file exchange", async t => {
+  const { overlay, target, manifest } = await fixture(t);
+  await updateInstallation(overlay, target, false, idle);
+  const modified = await markDirectory(target);
+  const backups = await backupNames(target);
+  const events = [];
+  let closed = false;
+  const closeIfConfirmed = async (_directory, progress, { prepareOnly, unchanged, verifiedPayload }) => {
+    if (prepareOnly) return;
+    assert.equal(unchanged, true);
+    assert.equal(await verifiedPayload(), join(await realpath(overlay), "payload"));
+    assert.equal(progress.completed, Object.keys(manifest.files).length * 2);
+    progress.begin("close", 1, 0, "pSpore.exe");
+    closed = true;
+    progress.advance();
+  };
+
+  assert.equal(await updateInstallation(overlay, target, false, closeIfConfirmed, event => events.push(event)), undefined);
+  assert.equal(closed, true);
+  assert.equal(events.some(event => event.phase === "close" && event.completed === 1), true);
+  assert.equal(events.some(event => event.phase === "apply"), false);
+  assert.equal(events.at(-1).phase, "complete");
+  assert.equal((await stat(target)).mtimeMs, modified);
+  assert.deepEqual(await backupNames(target), backups);
+});
+
 test("staged hash failures emit no exchange or completion and leave the installed app untouched", async t => {
   const { overlay, target } = await fixture(t);
   const events = [];
