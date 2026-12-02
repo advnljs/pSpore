@@ -10,7 +10,7 @@ export interface SystemServiceCommandResult {
     stdout: string;
     stderr: string;
 }
-export type SystemServiceCommandRunner = (executable: string, args: readonly string[]) => Promise<SystemServiceCommandResult>;
+export type SystemServiceCommandRunner = (executable: string, args: readonly string[], timeoutMs?: number) => Promise<SystemServiceCommandResult>;
 export interface SystemServiceStatus {
     unitName: string;
     unitPath: string;
@@ -32,6 +32,7 @@ export interface SystemServiceManagerOptions {
     username?: string;
     runner?: SystemServiceCommandRunner;
     beforeStart?: () => Promise<void>;
+    readyTimeoutMs?: number;
 }
 /**
  * Installs and controls the per-user systemd service used by production clients.
@@ -45,7 +46,7 @@ export declare class SystemServiceManager {
     constructor(options: SystemServiceManagerOptions);
     ensureRunning(spec: SystemServiceLaunchSpec, start?: UserServiceStart): Promise<SystemServiceEnsureResult>;
     install(spec: SystemServiceLaunchSpec): Promise<boolean>;
-    restart(): Promise<void>;
+    restart(start?: "automatic" | "start"): Promise<void>;
     start(): Promise<void>;
     stop(): Promise<void>;
     uninstall(): Promise<void>;

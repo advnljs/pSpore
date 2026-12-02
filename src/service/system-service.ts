@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { access, mkdir, readFile, unlink } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
 import { atomicWriteFile } from "../storage/atomic.js";
@@ -13,6 +14,9 @@ import type { UserServiceStart } from "./user-service.js";
 const execFileAsync = promisify(execFile);
 const quotedWord = String.raw`"/(?:[^"\\%\x00-\x1f\x7f]|\\["\\]|%%)+"`;
 const launchPrefix = new RegExp(`^${quotedWord}(?: (${quotedWord}))?$`, "u");
+const serviceReadyTimeoutMs = 60_000;
+const readinessProbeTimeoutMs = 2_500;
+const readinessPollMs = 250;
 
 export interface SystemServiceLaunchSpec {
   executable: string;
@@ -30,6 +34,7 @@ export interface SystemServiceCommandResult {
 export type SystemServiceCommandRunner = (
   executable: string,
   args: readonly string[],
+  timeoutMs?: number,
 ) => Promise<SystemServiceCommandResult>;
 
 export interface SystemServiceStatus {
@@ -55,6 +60,14 @@ export interface SystemServiceManagerOptions {
   username?: string;
   runner?: SystemServiceCommandRunner;
   beforeStart?: () => Promise<void>;
+  readyTimeoutMs?: number;
+}
+
+interface SystemServiceEndpoint {
+  socket: string;
+  pid: number;
+  state: string;
+  instanceId: string;
 }
 
 /**
@@ -67,6 +80,7 @@ export class SystemServiceManager {
   readonly #runner: SystemServiceCommandRunner;
   readonly #username: string;
   readonly #beforeStart: (() => Promise<void>) | undefined;
+  readonly #readyTimeoutMs: number;
   readonly unitName: string;
   readonly unitPath: string;
 
@@ -75,6 +89,7 @@ export class SystemServiceManager {
     this.#runner = options.runner ?? runSystemCommand;
     this.#username = options.username ?? userInfo().username;
     this.#beforeStart = options.beforeStart;
+    this.#readyTimeoutMs = options.readyTimeoutMs ?? serviceReadyTimeoutMs;
     this.unitName = serviceUnitName(this.#home);
     const configDirectory = options.userConfigDirectory
       ?? resolve(process.env["XDG_CONFIG_HOME"] || join(homedir(), ".config"));
@@ -93,7 +108,9 @@ export class SystemServiceManager {
 
     const recoveredFromFailure = wasActive ? false : await this.#resetFailedUnit();
     if (!wasActive) await this.#beforeStart?.();
-    if (unitChanged && wasActive) {
+    const replacing = unitChanged && wasActive;
+    const previousInstance = replacing && start !== "automatic" ? (await this.#endpoint())?.instanceId : undefined;
+    if (replacing) {
       await this.#systemctl("restart", this.unitName);
     } else {
       await this.#systemctl("enable", "--now", this.unitName);
@@ -111,6 +128,7 @@ export class SystemServiceManager {
     if (!status.active) {
       throw new Error(status.detail ?? `System service ${this.unitName} did not become active`);
     }
+    if (start !== "automatic") await this.#waitUntilReady(previousInstance);
     return {
       ...status,
       unitChanged,
@@ -138,17 +156,34 @@ export class SystemServiceManager {
     const properties = result.stdout.trimEnd().split("\n");
     if (result.code !== 0 || !Number.isSafeInteger(pid) || !properties.includes("NeedDaemonReload=no") ||
         !properties.includes(`FragmentPath=${this.unitPath}`) || !properties.includes("DropInPaths=")) return false;
+    return this.#probeReady(pid, readinessProbeTimeoutMs);
+  }
 
+  async #endpoint(): Promise<SystemServiceEndpoint | undefined> {
     const run = join(this.#home, "run");
     const socketPath = join(run, "daemon.sock");
-    const client = new ProtocolClient({ socketPath, clientId: `systemd-reuse-${randomUUID()}`, connectTimeoutMs: 2_500 });
     try {
       const record: unknown = JSON.parse(await readFile(join(run, "endpoint.json"), "utf8"));
-      if (!isRecord(record) || record["version"] !== 1 || record["pid"] !== pid || record["socket"] !== socketPath ||
-          (record["state"] !== "ready" && record["state"] !== "degraded") || typeof record["instanceId"] !== "string") return false;
+      if (isRecord(record) && record["version"] === 1 && record["socket"] === socketPath &&
+          typeof record["pid"] === "number" && Number.isSafeInteger(record["pid"]) && record["pid"] > 0 &&
+          typeof record["instanceId"] === "string" && typeof record["state"] === "string") {
+        return { socket: socketPath, pid: record["pid"], instanceId: record["instanceId"], state: record["state"] };
+      }
+    } catch {
+      // The endpoint may not exist yet or may still belong to a previous process.
+    }
+    return undefined;
+  }
+
+  async #probeReady(pid: number, timeoutMs: number, previousInstance?: string): Promise<boolean> {
+    const endpoint = await this.#endpoint();
+    if (!endpoint || endpoint.pid !== pid || endpoint.instanceId === previousInstance ||
+        (endpoint.state !== "ready" && endpoint.state !== "degraded")) return false;
+    const client = new ProtocolClient({ socketPath: endpoint.socket, clientId: `systemd-probe-${randomUUID()}`, connectTimeoutMs: timeoutMs });
+    try {
       const hello = await client.connect();
       const phase = hello.snapshot.daemon.phase;
-      return hello.instanceId === record["instanceId"] && (phase === "ready" || phase === "degraded");
+      return hello.instanceId === endpoint.instanceId && (phase === "ready" || phase === "degraded");
     } catch {
       return false;
     } finally {
@@ -156,9 +191,34 @@ export class SystemServiceManager {
     }
   }
 
-  async restart(): Promise<void> {
+  /** A Type=simple unit can be active before its local Agent transport is usable. */
+  async #waitUntilReady(previousInstance?: string): Promise<void> {
+    const deadline = performance.now() + this.#readyTimeoutMs;
+    while (performance.now() < deadline) {
+      const result = await this.#runner("systemctl", ["--user", "show", "--property=MainPID", "--property=ActiveState",
+        "--property=Result", this.unitName], Math.max(1, Math.floor(deadline - performance.now())));
+      if (result.code !== 0) throw new Error(commandFailure(`Could not verify system service ${this.unitName}`, result));
+      const active = /^ActiveState=(\S+)$/m.exec(result.stdout)?.[1];
+      if (active === "inactive" || active === "failed") {
+        const detail = /^Result=(\S+)$/m.exec(result.stdout)?.[1];
+        throw new Error(`System service ${this.unitName} became ${active} before the Agent was ready${detail ? ` (${detail})` : ""}. See \`pspore service logs\`.`);
+      }
+      const pid = Number(/^MainPID=([1-9][0-9]*)$/m.exec(result.stdout)?.[1]);
+      const remaining = Math.floor(deadline - performance.now());
+      if (remaining <= 0) break;
+      if (active === "active" && Number.isSafeInteger(pid) &&
+          await this.#probeReady(pid, Math.min(readinessProbeTimeoutMs, remaining), previousInstance)) return;
+      const wait = Math.min(readinessPollMs, Math.floor(deadline - performance.now()));
+      if (wait > 0) await delay(wait);
+    }
+    throw new Error(`Timed out waiting for the Agent in system service ${this.unitName} to become ready. See \`pspore service logs\`.`);
+  }
+
+  async restart(start: "automatic" | "start" = "automatic"): Promise<void> {
+    const previousInstance = start === "start" ? (await this.#endpoint())?.instanceId : undefined;
     await this.#resetFailedUnit();
     await this.#systemctl("restart", this.unitName);
+    if (start === "start") await this.#waitUntilReady(previousInstance);
   }
 
   async start(): Promise<void> {
@@ -375,11 +435,11 @@ function systemdPath(value: string): string {
   return value.replaceAll("%", "%%");
 }
 
-async function runSystemCommand(executable: string, args: readonly string[]): Promise<SystemServiceCommandResult> {
+async function runSystemCommand(executable: string, args: readonly string[], timeoutMs = 20_000): Promise<SystemServiceCommandResult> {
   try {
     const result = await execFileAsync(executable, [...args], {
       encoding: "utf8",
-      timeout: 20_000,
+      timeout: Math.min(timeoutMs, 20_000),
       maxBuffer: 1_048_576,
     });
     return { code: 0, stdout: result.stdout, stderr: result.stderr };

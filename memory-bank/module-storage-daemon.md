@@ -32,6 +32,7 @@ Windows 按需启动持有原始子进程。子进程在取得启动许可后报
 - 包内 CLI 在 Electron-as-Node 下使用 `process.versions.electron` 识别运行器。生成的 systemd 单元显式设定 `ELECTRON_RUN_AS_NODE=1`，让后台继续执行 CLI JavaScript。普通 Node 和 SEA 由各自的运行时身份生成单元。
 - 同一构建的独立 SEA、npm/Node 与 Electron 客户端可复用正在运行的 systemd user unit。比较只规范化标准 `ExecStart` 的绝对运行器路径、合法 JS 入口以及 JS 启动的 `ELECTRON_RUN_AS_NODE=1`。home、daemon 参数及其他配置逐项保留，随后核对已加载单元、`MainPID`、私有 endpoint 与同一 `ready` 或 `degraded` 的 v1 实例。
 - `src/service/daemon-build-id.ts` 统一计算 `dist` JavaScript 的 SHA-256。打包时将值写入 SEA 内部资产，真实 SEA 进程仅为自己的标准服务命令读取。生成的 unit 注释记录同一值。显式服务控制、不同构建、启动参数或环境变化、旧 SEA 或无有效身份以及端点失效继续走原更新流程。独立 CLI 打包自检在模拟 systemd 的隔离目录中核对真实成品写出的 unit 和同一 `dist` 身份。
+- Linux 显式 `service start`、`enable`、`install` 和 `restart` 在 systemd 报告 active 后等待实际 Agent 端点。就绪确认同时校验同一用户单元的 `MainPID`、当前工作区的 socket、endpoint 和协议实例。`ready` 与 `degraded` 均可连接，显式重启和替换单元必须出现新实例。启动失败直接返回错误，就绪等待最多 60 秒。GUI/TUI 的自动服务请求继续按原流程交由连接界面显示进度和重试。
 
 ## 入口文件
 

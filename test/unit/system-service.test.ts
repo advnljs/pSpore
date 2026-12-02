@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { setImmediate as yieldLoop } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
 
@@ -110,18 +111,27 @@ test("automatic Linux callers reuse a healthy service only for the same applicat
   const runtime = join(home, "run");
   const socket = join(runtime, "daemon.sock");
   const endpoint = join(runtime, "endpoint.json");
-  const instanceId = "live-agent";
-  const gateway = new LocalGateway({ socketPath: socket, instanceId,
-    snapshot: () => ({ ...initialKernelState(), daemon: { phase: "ready", instanceId } }),
+  let instanceId = "live-agent";
+  const createGateway = (id: string) => new LocalGateway({ socketPath: socket, instanceId: id,
+    snapshot: () => ({ ...initialKernelState(), daemon: { phase: "ready", instanceId: id } }),
     handleCommand: async () => null });
+  let gateway = createGateway(instanceId);
   let active = false;
+  let launchReplacement = false;
   const calls: string[] = [];
   const runner = async (executable: string, args: readonly string[]): Promise<SystemServiceCommandResult> => {
     calls.push([executable, ...args].join(" "));
     if (executable === "loginctl") return result(0, "yes\n");
-    if (args[1] === "show") return result(0, `MainPID=${process.pid}\nNeedDaemonReload=no\nFragmentPath=${manager.unitPath}\nDropInPaths=\n`);
+    if (args[1] === "show") return result(0, `MainPID=${process.pid}\nActiveState=active\nResult=success\nNeedDaemonReload=no\nFragmentPath=${manager.unitPath}\nDropInPaths=\n`);
     if (args[1] === "is-active") return result(active ? 0 : 3, active ? "active\n" : "inactive\n");
     if (args[1] === "enable") active = true;
+    if (args[1] === "restart" && launchReplacement) {
+      await gateway.stop();
+      instanceId += "-replacement";
+      gateway = createGateway(instanceId);
+      await writeEndpoint(endpoint, { instanceId, socket, pid: process.pid, state: "ready", startedAt: "2026-11-30T00:00:00Z" });
+      await gateway.start();
+    }
     if (args[1] === "is-enabled") return result(0, "enabled\n");
     return result(0);
   };
@@ -163,7 +173,9 @@ test("automatic Linux callers reuse a healthy service only for the same applicat
     assert.equal(restarts(), 0);
 
     // Explicit installation can switch the healthy service to the requested runtime.
+    launchReplacement = true;
     assert.equal((await manager.ensureRunning(cliSpec, "enable")).unitChanged, true);
+    launchReplacement = false;
     assert.equal(restarts(), 1);
     assert.equal((await manager.ensureRunning(desktopSpec)).unitChanged, false);
 
@@ -216,6 +228,7 @@ test("automatic Linux callers reuse a healthy service only for the same applicat
     assert.equal(restarts(), 6 + invalidUnits.length);
 
     await writeFile(manager.unitPath, seaUnit);
+    launchReplacement = true;
     assert.equal((await manager.ensureRunning(cliSpec, "start")).unitChanged, true, "explicit start selects the requested runtime");
     assert.equal(restarts(), 7 + invalidUnits.length);
 
@@ -225,6 +238,128 @@ test("automatic Linux callers reuse a healthy service only for the same applicat
     await gateway.stop();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("explicit Linux start waits for the live protocol while automatic startup can return earlier", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const root = await mkdtemp("/tmp/pspore-ready-");
+  const run = join(root, "run");
+  const socket = join(run, "daemon.sock");
+  const endpoint = join(run, "endpoint.json");
+  await mkdir(run, { mode: 0o700 });
+  const spec = { executable: "/usr/bin/node", args: ["/opt/pspore/main.js", "daemon"], workingDirectory: root };
+  const startingHandshake = deferredVoid();
+  const secondProbe = deferredVoid();
+  let probes = 0;
+  let phase: "starting" | "degraded" = "starting";
+  const instanceId = "started-agent";
+  const gateway = new LocalGateway({ socketPath: socket, instanceId,
+    snapshot: () => {
+      if (phase === "starting") startingHandshake.resolve();
+      return { ...initialKernelState(), daemon: { phase, instanceId } };
+    },
+    handleCommand: async () => null });
+  t.after(async () => { await gateway.stop(); await rm(root, { recursive: true, force: true }); });
+  const manager = new SystemServiceManager({ home: root, userConfigDirectory: join(root, "config"), readyTimeoutMs: 4_000,
+    runner: async (executable, args) => {
+      if (executable === "loginctl") return result(0, "yes\n");
+      if (args[1] === "is-active") return result(0, "active\n");
+      if (args[1] === "is-enabled") return result(0, "enabled\n");
+      if (args[1] === "show") {
+        probes += 1;
+        if (probes === 2) secondProbe.resolve();
+        return result(0, `MainPID=${process.pid}\nActiveState=active\nResult=success\n`);
+      }
+      return result(0);
+    },
+  });
+  assert.ok((await manager.ensureRunning(spec)).active);
+  assert.equal(probes, 0);
+  await gateway.start();
+  await writeEndpoint(endpoint, { instanceId, socket, pid: process.pid, state: "ready", startedAt: new Date().toISOString() });
+  let settled = false;
+  const started = manager.ensureRunning(spec, "start").finally(() => { settled = true; });
+  await startingHandshake.promise;
+  await secondProbe.promise;
+  assert.equal(settled, false, "a claimed endpoint is insufficient when the live Agent still reports starting");
+  phase = "degraded";
+  await writeEndpoint(endpoint, { instanceId, socket, pid: process.pid, state: "degraded", startedAt: new Date().toISOString() });
+  assert.ok((await started).active);
+  assert.equal((await manager.ensureRunning(spec, "enable")).unitChanged, false, "an explicit enable may retain the healthy instance");
+});
+
+test("explicit Linux restart requires a replacement instance and the actual systemd MainPID", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const home = await mkdtemp("/tmp/pspore-restart-ready-");
+  const run = join(home, "run");
+  await mkdir(run, { mode: 0o700 });
+  const socket = join(run, "daemon.sock");
+  const endpoint = join(run, "endpoint.json");
+  function open(id: string) {
+    return new LocalGateway({ socketPath: socket, instanceId: id,
+      snapshot: () => ({ ...initialKernelState(), daemon: { phase: "ready", instanceId: id } }),
+      handleCommand: async () => null });
+  }
+  const old = open("original");
+  const replacement = open("replacement");
+  t.after(async () => { await old.stop(); await replacement.stop(); await rm(home, { recursive: true, force: true }); });
+  const publish = (id: string, pid: number) => writeEndpoint(endpoint, {
+    instanceId: id, socket, pid, state: "ready", startedAt: new Date().toISOString(),
+  });
+  await old.start();
+  await publish("original", process.pid);
+  const staleInstanceRejected = deferredVoid();
+  const wrongPidProbe = deferredVoid();
+  let probes = 0;
+  let replacementPublished = false;
+  const manager = new SystemServiceManager({ home, userConfigDirectory: join(home, "config"), readyTimeoutMs: 4_000,
+    runner: async (_executable, args) => {
+      if (args[1] === "show") {
+        probes += 1;
+        if (probes === 2) staleInstanceRejected.resolve();
+        if (replacementPublished) wrongPidProbe.resolve();
+        return result(0, `MainPID=${process.pid}\nActiveState=active\nResult=success\n`);
+      }
+      return result(args[1] === "is-failed" ? 1 : 0);
+    },
+  });
+  let settled = false;
+  const restarted = manager.restart("start").finally(() => { settled = true; });
+  await staleInstanceRejected.promise;
+  assert.equal(settled, false);
+  await old.stop();
+  await replacement.start();
+  await publish("replacement", process.pid + 1);
+  replacementPublished = true;
+  await wrongPidProbe.promise;
+  await yieldLoop();
+  assert.equal(settled, false);
+  await publish("replacement", process.pid);
+  await restarted;
+  assert.ok(probes >= 4);
+});
+
+test("explicit Linux readiness exits on a failed unit and bounds waits for a missing Agent", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "pspore-ready-errors-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  let active = "failed";
+  let probes = 0;
+  const manager = new SystemServiceManager({ home, readyTimeoutMs: 100,
+    runner: async (_executable, args) => {
+      if (args[1] === "show") {
+        probes += 1;
+        return result(0, `MainPID=${process.pid}\nActiveState=${active}\nResult=exit-code\n`);
+      }
+      return result(0);
+    },
+  });
+  await assert.rejects(manager.restart("start"), /became failed before the Agent was ready \(exit-code\)/);
+  assert.equal(probes, 1);
+  active = "active";
+  await assert.rejects(manager.restart("start"), /Timed out waiting for the Agent/);
+  assert.ok(probes > 1);
 });
 
 test("clears a failed unit before starting so a start-limit lockout self-heals", async () => {
@@ -347,4 +482,10 @@ test("uses a stable friendly unit for the default home and hashes custom homes",
 
 function result(code: number, stdout = "", stderr = ""): SystemServiceCommandResult {
   return { code, stdout, stderr };
+}
+
+function deferredVoid(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
 }
