@@ -8,7 +8,7 @@ import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js
 import { searchStandaloneText } from "../memory/standalone-search.js";
 import { localPathKey, readOnlyOpenFlags } from "../platform/local-filesystem.js";
 import { pipeShellSyntaxGuidelines } from "../shell/shell-service.js";
-import { windowsModelShell } from "../shell/windows-model-shell.js";
+import { windowsModelShell, windowsNodeCommandHint } from "../shell/windows-model-shell.js";
 import { atomicWriteFile } from "../storage/atomic.js";
 const listParameters = Type.Object({
     path: Type.String({ minLength: 1, description: "Directory path, relative to the workspace or absolute." }),
@@ -62,7 +62,7 @@ const shellFields = {
 const windowsShellParameters = Type.Object({
     ...shellFields,
     interpreter: Type.Optional(Type.Union([Type.Literal("node"), Type.Literal("host-shell")], {
-        description: "Defaults to node. Pass JavaScript directly. Select host-shell only for a Windows Registry, service, system information, or COM operation, or when the current user explicitly requests an interpreter.",
+        description: "Defaults to node. Pass JavaScript directly. Select host-shell only for a Windows Registry, service, system information, Authenticode signature, or COM operation, or when the current user explicitly requests an interpreter.",
     })),
     fallbackReason: Type.Optional(Type.String({
         minLength: 1, maxLength: 512,
@@ -360,6 +360,7 @@ export function createCoreShellTool(options, currentUserInput, platform = proces
                 capturedBytes: result.capturedBytes,
                 artifactPath: result.artifactPath,
                 artifactSha256: result.artifactSha256,
+                hint: interpreter === "node" ? windowsNodeCommandHint(params.command, result) : undefined,
             };
             return {
                 content: [{ type: "text", text: JSON.stringify(summary, null, 2) }],

@@ -16,6 +16,8 @@ test("routine Windows model work stays in Node despite a model-supplied fallback
     "$s = New-Object -ComObject WScript.Shell; Get-ChildItem -File",
     "$s = New-Object -ComObject WScript.Shell; $s.CreateShortcut('C:\\demo.lnk').TargetPath; Get-ChildItem",
     "Get-Service; Get-Content notes.txt",
+    "Get-AuthenticodeSignature -LiteralPath a.ps1; Get-ChildItem -Force",
+    "Get-AuthenticodeSignature -LiteralPath a.ps1; Get-Item a.ps1",
     "Get-Item -Path C:\\demo -Filter 'HKCU:\\Metadata'",
   ]) {
     assert.throws(() => windowsModelShell(fallback(command)), /list\/read\/document\/search\/edit.*node:fs\/promises/, command);
@@ -31,6 +33,7 @@ test("keeps recognizable registry, system, and necessary COM operations in the r
     String.raw`Get-ChildItem -Path 'HKCU:\SOFTWARE' | Sort-Object Name`,
     "Get-CimClass -ClassName Win32_OperatingSystem; Get-CimInstance -ClassName Win32_OperatingSystem",
     "Get-Service | Sort-Object Name",
+    "Get-AuthenticodeSignature -LiteralPath '合成 脚本.ps1' | Select-Object -ExpandProperty Status",
     "$app = New-Object -ComObject Excel.Application; $app.Version; $app.Quit()",
     String.raw`(New-Object -ComObject WScript.Shell).CreateShortcut('C:\合成.lnk').TargetPath`,
   ]) {

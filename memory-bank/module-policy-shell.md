@@ -5,6 +5,7 @@
 - `src/tools/core-tools.ts` 的 `list` 通过 readdir/lstat 返回有序的一层目录、类型、文件大小和更新时间；使用 offset/limit 分页，不递归跟随符号链接。它适用于索引外路径，使用与 read 相同的策略分类。Windows 模型收到的系统提示和工具描述都说明优先使用这些结构化入口。
 - Windows 对话调用 `shell` 时，默认将 ES module 源码作为临时私有文件直接传给当前 Node 可执行程序。运行结束时清理源码。模型的 `host-shell` 请求要注明 `fallbackReason`，并匹配注册表、系统查询或必要 COM 操作，或由本轮用户直接指定解释器。例行目录清单、排序、字节读取和文件属性由结构工具或 Node 完成。文件 PowerShell 命令与系统操作应拆开。两种解释器都使用现有命令审批、输出上限和取消流程。底层定时命令和其他显式 shell API 继续使用原有解释器。
 - `AgentRuntimePort` 传递输入来源，Pi adapter 只在实际消费用户消息时将未展开原文提供给工具。队列移动保留来源，结算、取消和切换会话清除当前输入。Windows Shell 工具在审批和启动进程前检查实际操作和当前用户输入，异常请求会获得可直接用于默认 Node 的短例子。
+- 包内 Node 对裸 Bash 目录命令和 PowerShell 文件命令报告入口脚本语法错误时，模型工具结果保留命令、退出码和 stderr，并附 `hint`，指导使用 `list`，或设置 `shell.cwd` 后使用 `node:fs/promises`。合法 JavaScript 的运行时错误保持原样。独立的 `Get-AuthenticodeSignature` 查询可用 PowerShell，普通文件扫描仍由 Node 完成。
 - 回归位于 `test/integration/core-tools.test.ts`、`test/integration/windows-shell.test.ts` 和 `test/unit/policy-approval.test.ts`。
 
 ## Windows 管道模式

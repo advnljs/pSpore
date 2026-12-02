@@ -1,3 +1,5 @@
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 const interpreterName = "`?(powershell(?:\\.exe)?|pwsh(?:\\.exe)?|cmd(?:\\.exe)?|command prompt)`?";
 const politeRequest = "(?:请(?:你)?\\s*)?(?:帮我\\s*)?(?:明确\\s*)?";
 const chooseInterpreter = new RegExp(`^(?:(?:please\\s+)?(?:use|run (?:this |the )?(?:command |script )?(?:in|with))\\s+|${politeRequest}(?:使用|用)\\s*)${interpreterName}(?=$|[\\s:：,，。!！]|\\.(?:\\s|$)|[\\p{Script=Han}])`, "iu");
@@ -15,7 +17,7 @@ export function explicitlyRequestedWindowsInterpreter(input) {
     return undefined;
 }
 const ordinaryFileCommand = /(?:^|[\s;|(&{])Get-(?:ChildItem|Item|Content)(?=$|[\s;|)&}])/iu;
-const systemCommand = /^(?:Get-Service|Get-CimClass|Get-CimInstance|Get-WmiObject|Get-WinEvent|Get-ComputerInfo)(?=$|\s)/iu;
+const systemCommand = /^(?:Get-Service|Get-CimClass|Get-CimInstance|Get-WmiObject|Get-WinEvent|Get-ComputerInfo|Get-AuthenticodeSignature)(?=$|\s)/iu;
 const nativeCommand = /^(?:reg(?:\.exe)?\s+(?:query|add|delete|copy|export|import)|sc\.exe\s+(?:query|queryex|qc)|schtasks(?:\.exe)?\s+\/query|systeminfo(?:\.exe)?)(?=$|\s)/iu;
 const registryCommand = /^(?:\(\s*)?(?:Get-ChildItem|(?:Get|New|Set|Remove|Clear)-Item(?:Property(?:Value)?)?)\s+(?:(?:-LiteralPath|-Path)\s+)?['"]?(?:HK(?:LM|CU|CR|U|CC):|(?:Microsoft\.PowerShell\.Core\\)?Registry::HKEY_[A-Z_]+)\\/iu;
 const comActivation = /^(?:\$[a-z_]\w*\s*=\s*)?New-Object\s+-ComObject\s+['"]?([a-z][\w.-]*)(?=$|['"\s;])/iu;
@@ -58,6 +60,22 @@ export function windowsModelShell(input, currentUserInput) {
         return fallback;
     throw new Error("Use list/read/document/search/edit or pass JavaScript directly to Node for listing, sorting, reading bytes and file metadata. "
         + "For example: import { readdir } from 'node:fs/promises'; console.log(await readdir(process.cwd())); "
-        + "Use a separate host-shell call for a Windows Registry, service, system information, or required COM operation, or when the current user directly requests an interpreter.");
+        + "Use a separate host-shell call for a Windows Registry, service, system information, Authenticode signature, or required COM operation, or when the current user directly requests an interpreter.");
+}
+export function windowsNodeCommandHint(command, result) {
+    if (result.exitCode !== 1 || result.signal !== null || result.aborted || result.timedOut || result.outputLimitExceeded) {
+        return undefined;
+    }
+    if (!ordinaryFileCommand.test(command) && !/^cd[ \t]+[^\r\n]+&&/u.test(command.trimStart()))
+        return undefined;
+    const source = pathToFileURL(join(dirname(result.artifactPath), "command.mjs")).href;
+    // The entry URL and compiler frame distinguish parse failures from a SyntaxError thrown while running JavaScript.
+    if (!result.stderr.startsWith(source + ":")
+        || !/\r?\nSyntaxError:[^\r\n]*\r?\n\s+at compileSourceTextModule \(node:internal\/modules\/esm\/utils:/u.test(result.stderr)) {
+        return undefined;
+    }
+    return "Use list with path set to the target directory. Sort entries by sizeBytes if needed. "
+        + "For custom processing, set shell.cwd to that directory and pass JavaScript as shell.command: "
+        + "import { readdir } from 'node:fs/promises'; console.log(await readdir(process.cwd()));";
 }
 //# sourceMappingURL=windows-model-shell.js.map

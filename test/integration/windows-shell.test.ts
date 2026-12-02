@@ -138,6 +138,17 @@ describe("native Windows shell", { skip: process.platform !== "win32" }, () => {
       command: "(Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion' -Name ProductName).ProductName" });
     assert.ok(registry.content[0]?.type === "text");
     assert.equal(JSON.parse(registry.content[0].text).exitCode, 0);
+    await writeFile(join(request.cwd, "合成 脚本.ps1"), "Write-Output 'synthetic'\n");
+    const signature = await call({
+      interpreter: "host-shell",
+      fallbackReason: "Read the Windows Authenticode signature status.",
+      command: "Get-AuthenticodeSignature -LiteralPath '合成 脚本.ps1' | Select-Object -ExpandProperty Status",
+    });
+    assert.ok(signature.content[0]?.type === "text");
+    const signatureInfo = JSON.parse(signature.content[0].text);
+    assert.match(signatureInfo.shell, /powershell\.exe$/i);
+    assert.equal(signatureInfo.exitCode, 0);
+    assert.equal(signatureInfo.stdout.trim(), "NotSigned");
     userInput = "Please run this in PowerShell";
     const fallback = await call({ interpreter: "host-shell", fallbackReason: "User explicitly requested PowerShell.", command: "Write-Output 'OK'" });
     assert.ok(fallback.content[0]?.type === "text");
@@ -153,6 +164,48 @@ describe("native Windows shell", { skip: process.platform !== "win32" }, () => {
     userInput = "现在用 Node 阅读文件";
     await assert.rejects(call({ interpreter: "host-shell", fallbackReason: "User authorized PowerShell before.", command: "Get-ChildItem" }),
       /pass JavaScript directly to Node/);
+  });
+
+  test("preserves raw Node errors and offers a retry hint for pasted directory commands", async () => {
+    const { service, request } = await fixture();
+    const tool = createCoreShellTool({
+      workspaceRoot: request.cwd, shell: service, defaultShellTimeoutMs: 10_000, maxShellOutputBytes: 4_096,
+    });
+    const call = async (command: string) => {
+      const result = await tool.execute("node-command", { command }, undefined, undefined, {} as never);
+      assert.ok(result.content[0]?.type === "text");
+      return JSON.parse(result.content[0].text);
+    };
+    const inputPath = String.raw`C:\pSpore QA synthetic\虚构 目录`;
+    for (const command of [
+      `cd "${inputPath}" && du -sh * 2>/dev/null | sort -hr | head -50`,
+      `Get-ChildItem -LiteralPath "${inputPath}" -Force | Sort-Object Name`,
+    ]) {
+      const result = await call(command);
+      assert.equal(result.shell, process.execPath);
+      assert.equal(result.exitCode, 1);
+      assert.equal(result.stdout, "");
+      assert.ok(result.stderr.includes(command));
+      assert.match(result.stderr, /SyntaxError:/);
+      assert.equal(result.stderr, await readFile(result.artifactPath, "utf8"));
+      assert.match(result.hint, /list with path.*sizeBytes.*shell\.cwd.*node:fs\/promises.*process\.cwd\(\)/);
+    }
+    assert.equal((await readdir(join(request.cwd, "artifacts"))).length, 2);
+
+    const valid = await call('console.log("Get-ChildItem -Force"); process.exitCode = 7;');
+    assert.equal(valid.exitCode, 7);
+    assert.equal(valid.stdout.trim(), "Get-ChildItem -Force");
+    assert.equal(valid.hint, undefined);
+
+    const runtimeFailure = await call('throw new SyntaxError("Do not run Get-ChildItem here");');
+    assert.equal(runtimeFailure.exitCode, 1);
+    assert.match(runtimeFailure.stderr, /SyntaxError: Do not run Get-ChildItem here/);
+    assert.equal(runtimeFailure.hint, undefined);
+
+    const typo = await call("console.log(,);");
+    assert.equal(typo.exitCode, 1);
+    assert.match(typo.stderr, /SyntaxError:/);
+    assert.equal(typo.hint, undefined);
   });
 
   test("the standalone search tool uses Node on Windows", async () => {

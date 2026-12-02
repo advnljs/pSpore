@@ -17,6 +17,11 @@
 - 正式 0.1.61 的 `service start` 或 `service restart` 报告 Active 后，空 home 和有三个会话的 home 各两次立即执行 `status` 均失败；实体 Win10 相同的四次均成功。Linux 此时 systemd 已创建进程，Agent 仍未发布可连接的端点。
 - 在 Linux 服务适配中复用现有协议握手，对齐 systemd 主进程、工作区端点和就绪实例；重启会核对新实例。0.1.62 候选的 Linux 全量检查 425 项通过，11 个平台条件跳过。独立 Electron 包内模块对照四次即时查询均成功，普通命令行紧接的首条真实回环请求也成功。候选版本的正式安装另行核验。
 
+## 2026-12-02 16:56 CST — Windows 裸命令失败后的模型指引
+
+- Windows `shell` 对裸 Bash 目录命令与 PowerShell 文件命令保留原始退出码、stderr 和参数，模型收到 `list` 及设置 `shell.cwd` 的 Node 示例。合法 JavaScript 运行时错误保持原样。允许独立查询 Authenticode 签名，普通文件操作继续走 Node。
+- 修改 `src/shell/windows-model-shell.ts`、`src/tools/core-tools.ts`、对应构建产物和 Windows 回归。实体 Win10 的原生测试 14 项通过，生产 Agent 的两次回环请求均保留原命令及错误、提供指引并成功完成 Node 重试。系统进程记录只见包内 Node，签名对照由 PowerShell 返回 `NotSigned`。Linux `npm run check` 429 通过、11 个平台条件跳过。证据位于 `.cache/win10-gui/evidence/physical-win10/node-syntax-guidance/`。
+
 ## 2026-12-02 16:14 CST — 正式 0.1.61 持久化、子任务与 npm 安装对照
 
 - 两端正式包均通过三个会话文件边界场景。每组在回复结算后立即强制终止测试 Agent 两次，原文件前缀以及重启后的三轮实际模型上下文均符合预期。两个只读子任务实际读取不同文件并分别给出 78、222，父任务汇总为 300。重启后再次提问，两个回执仍进入父会话的模型上下文。平台和证据见 [跨平台验收清单](cross-platform-acceptance.md)。
