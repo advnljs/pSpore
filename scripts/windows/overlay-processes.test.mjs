@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { win32 } from "node:path";
 
-import { classifyOverlayProcesses, closeOverlayProcesses, matchesOverlayAgentEndpoint } from "./overlay-processes.mjs";
+import {
+  classifyOverlayProcesses, closeOverlayProcesses, matchesLegacyDesktopConfirmation, matchesOverlayAgentEndpoint,
+} from "./overlay-processes.mjs";
 
 const target = String.raw`C:\QA 安装\pSpore`;
 const gui = win32.join(target, "pSpore.exe");
@@ -72,4 +74,16 @@ test("rejects Agent endpoint and PID drift before sending an authenticated shutd
   assert.equal(matchesOverlayAgentEndpoint(agent, { ...original, pid: 4112 }, socket, "chosen"), false);
   assert.equal(matchesOverlayAgentEndpoint(agent, { ...original, instanceId: "after-restart" }, socket, "chosen"), false);
   assert.equal(matchesOverlayAgentEndpoint(agent, { ...original, socket: socket.replace("daemon.transport.json","different.json") }, socket), false);
+});
+
+test("binds legacy desktop confirmation to the displayed PID and exact Windows creation time", () => {
+  const windows = [{ pid: 131, creationTime }, { pid: 132, creationTime }];
+  const confirmed = [`131:${creationTime}`, `132:${creationTime}`];
+  assert.equal(matchesLegacyDesktopConfirmation(windows, confirmed), true);
+  assert.equal(matchesLegacyDesktopConfirmation(windows.slice(1), confirmed), true);
+  assert.equal(matchesLegacyDesktopConfirmation(windows, undefined), false);
+  assert.equal(matchesLegacyDesktopConfirmation(windows, [confirmed[0]]), false);
+  assert.equal(matchesLegacyDesktopConfirmation(windows, [`131:${BigInt(creationTime) + 1n}`, confirmed[1]]), false);
+  assert.equal(matchesLegacyDesktopConfirmation([{ pid: 133, creationTime }], confirmed), false);
+  assert.equal(matchesLegacyDesktopConfirmation([], confirmed), false);
 });

@@ -171,13 +171,23 @@ public static class OverlayRestartManager {
     private static extern int RmShutdown(uint session, uint flags, IntPtr callback);
     [DllImport("rstrtmgr.dll")]
     private static extern int RmEndSession(uint session);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool TerminateProcess(IntPtr process, uint exitCode);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetProcessTimes(IntPtr process, out long start,
+        out long exit, out long kernel, out long user);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder executable, ref int length);
 
     private static string CloseWindow(Process process, string detail) {
         if (process.HasExited || process.CloseMainWindow()) return "";
         return detail + " Quit the desktop from the tray and retry.";
     }
 
-    public static string RequestExit(int pid, long start, string executable) {
+    public static string RequestExit(int pid, long start, string executable, bool force) {
         using (var process = Process.GetProcessById(pid)) {
             if (!String.Equals(process.MainModule.FileName, executable, StringComparison.OrdinalIgnoreCase)
                 || process.StartTime.ToFileTimeUtc() != start)
@@ -185,6 +195,18 @@ public static class OverlayRestartManager {
             using (var updater = Process.GetCurrentProcess()) {
                 if (process.SessionId != updater.SessionId)
                     return "Close the application in its original Windows session.";
+            }
+            if (force) {
+                // Act on the verified Windows process handle. Never close a process tree.
+                IntPtr handle = process.Handle;
+                long started, exited, kernel, user;
+                var image = new StringBuilder(32768);
+                int length = image.Capacity;
+                if (!GetProcessTimes(handle, out started, out exited, out kernel, out user) || started != start
+                    || !QueryFullProcessImageName(handle, 0, image, ref length)
+                    || !String.Equals(image.ToString(), executable, StringComparison.OrdinalIgnoreCase))
+                    return "Process identity changed before the confirmed shutdown.";
+                return TerminateProcess(handle, 1) ? "" : "The selected desktop could not be closed (" + Marshal.GetLastWin32Error() + ").";
             }
 
             uint session;
@@ -214,13 +236,23 @@ public static class OverlayRestartManager {
 }
 '@
 $item = ConvertFrom-Json $env:PSPORE_OVERLAY_PROCESS
+$force = $env:PSPORE_FORCE_LEGACY_DESKTOP -eq '1'
+if ($force) {
+  $native = Get-CimInstance Win32_Process -Filter ("ProcessId = " + [int]$item.pid)
+  $owner = if ($native) { (Invoke-CimMethod -InputObject $native -MethodName GetOwnerSid).Sid }
+  if (!$native -or $native.ExecutablePath -ne $item.path -or $native.SessionId -ne [Diagnostics.Process]::GetCurrentProcess().SessionId -or
+      $owner -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
+    @{detail='The selected desktop changed. Retry a normal shutdown before confirming again.'} | ConvertTo-Json -Compress
+    return
+  }
+}
 try {
-  $message = [OverlayRestartManager]::RequestExit([int]$item.pid, [long]$item.creationTime, [string]$item.path)
+  $message = [OverlayRestartManager]::RequestExit([int]$item.pid, [long]$item.creationTime, [string]$item.path, $force)
 } catch [ArgumentException] { $message = '' }
 @{detail=$message} | ConvertTo-Json -Compress
 `;
 
-async function closeDesktop(processInfo, modern, timeout) {
+async function closeDesktop(processInfo, modern, force, timeout) {
   if (modern && (processInfo.userDataDir === undefined || win32.isAbsolute(processInfo.userDataDir))) {
     const args = ["--quit-for-upgrade=" + processInfo.pid];
     if (processInfo.userDataDir !== undefined) args.push("--user-data-dir=" + processInfo.userDataDir);
@@ -228,7 +260,9 @@ async function closeDesktop(processInfo, modern, timeout) {
     await runFile(processInfo.path, args, { env, windowsHide: true, timeout });
     return "";
   }
-  const result = await powershell(restartManagerScript, { PSPORE_OVERLAY_PROCESS: JSON.stringify(processInfo) }, timeout);
+  const result = await powershell(restartManagerScript, {
+    PSPORE_OVERLAY_PROCESS: JSON.stringify(processInfo), PSPORE_FORCE_LEGACY_DESKTOP: force ? "1" : "0",
+  }, timeout);
   return result.detail;
 }
 
@@ -261,11 +295,14 @@ async function stopAgent(agent, timeout, verifiedPayload) {
   }
   // Load the protocol implementation from the validated update payload.
   const moduleUrl = pathToFileURL(join(verifiedPayload, "resources", "app", "dist", "protocol", "client.js"));
-  const { ProtocolClient } = await import(moduleUrl.href);
+  const [{ ProtocolClient }, { localConnectTimeoutMs }] = await Promise.all([
+    import(moduleUrl.href), import(new URL("../platform/local-transport.js", moduleUrl).href),
+  ]);
   const remaining = deadline - Date.now();
   if (remaining <= 0) return "Timed out verifying the selected Agent before shutdown.";
   const client = new ProtocolClient({
-    socketPath, clientId: "windows-overlay-" + randomUUID(), connectTimeoutMs: Math.min(5000, remaining),
+    socketPath, clientId: "windows-overlay-" + randomUUID(),
+    connectTimeoutMs: Math.min(localConnectTimeoutMs ?? remaining, remaining),
   });
   const limit = new AbortController();
   try {
@@ -290,12 +327,20 @@ async function stopAgent(agent, timeout, verifiedPayload) {
 
 const listProcesses = ({ gui, agents, blockers }) => [...gui, ...agents, ...blockers];
 const identity = processInfo => processInfo.pid + ":" + processInfo.creationTime;
+export function matchesLegacyDesktopConfirmation(mainWindows, confirmed) {
+  return mainWindows.length > 0 && Array.isArray(confirmed) && confirmed.length > 0
+    && confirmed.every(key => typeof key === "string" && /^[1-9]\d*:[1-9]\d*$/u.test(key))
+    && mainWindows.every(entry => confirmed.includes(identity(entry)));
+}
+
 const isPresent = pid => {
   try { process.kill(pid, 0); return true; }
   catch (error) { if (error.code === "ESRCH") return false; return true; }
 };
 
-export async function closeOverlayProcesses(target, { excludePid = process.pid, timeoutMs = 45_000, onProgress, verifiedPayload } = {}) {
+export async function closeOverlayProcesses(target, {
+  excludePid = process.pid, timeoutMs = 120_000, onProgress, verifiedPayload, forceLegacyDesktop = false, confirmedLegacyProcesses,
+} = {}) {
   if (typeof verifiedPayload !== "string" || !isAbsolute(verifiedPayload)) {
     throw new Error("A verified upgrade payload is required before closing the selected installation.");
   }
@@ -314,6 +359,12 @@ export async function closeOverlayProcesses(target, { excludePid = process.pid, 
     .then(() => true, error => { if (error.code === "ENOENT") return false; throw error; });
 
   const mainWindows = initial.gui.filter(item => !item.child);
+  const confirmed = forceLegacyDesktop === true;
+  if (confirmed && (modern || !matchesLegacyDesktopConfirmation(mainWindows, confirmedLegacyProcesses))) {
+    return { closed: [], remaining: previous.map(entry => ({
+      ...entry, detail: "The selected desktop changed. Retry a normal shutdown before confirming again.",
+    })) };
+  }
   const close = async (entry, action) => {
     if (Date.now() >= deadline) return;
     try {
@@ -326,25 +377,27 @@ export async function closeOverlayProcesses(target, { excludePid = process.pid, 
     onProgress?.({ completed: outcomes.size, total: mainWindows.length + initial.agents.length, path: entry.path });
   };
   for (const entry of mainWindows) {
-    await close(entry, (item, timeout) => closeDesktop(item, modern, timeout));
+    await close(entry, (item, timeout) => closeDesktop(item, modern, confirmed, timeout));
   }
-  const guiWait = Math.min(deadline, Date.now() + 4_000);
+  const guiWait = Math.min(deadline, Date.now() + 10_000);
   while (Date.now() < guiWait && initial.gui.some(entry => isPresent(entry.pid))) await delay(150);
   if (initial.gui.some(entry => isPresent(entry.pid))) {
     for (const entry of initial.agents) outcomes.set(identity(entry), "Quit the selected desktop before stopping its Agent.");
   } else {
     for (const entry of initial.agents) await close(entry, (item, timeout) => stopAgent(item, timeout, verifiedPayload));
   }
-  const attempted = previous.filter(entry => outcomes.get(identity(entry)) === "" || entry.child);
+  const attempted = initial.agents.filter(entry => outcomes.get(identity(entry)) === "");
   while (Date.now() < deadline && attempted.some(entry => isPresent(entry.pid))) {
     await delay(Math.min(250, remainingTime()));
   }
   const after = listProcesses(await queryProcesses(target, excludePid));
   const afterIds = new Set(after.map(identity));
+  const legacyCandidates = new Set(!modern && !confirmed ? mainWindows.filter(item => outcomes.has(identity(item))).map(identity) : []);
   const remaining = after.map(entry => ({
     ...entry, detail: entry.detail || outcomes.get(identity(entry)) || (entry.kind === "agent"
       ? "The selected Agent is still running."
       : "The selected desktop is still running. Quit it from the tray and retry."),
+    ...(entry.kind === "desktop" && !entry.child && legacyCandidates.has(identity(entry)) ? { canForceLegacyDesktop: true } : {}),
   }));
   const closed = previous.filter(entry => !afterIds.has(identity(entry)));
   return { closed, remaining };
