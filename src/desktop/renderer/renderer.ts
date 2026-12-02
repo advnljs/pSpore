@@ -1843,6 +1843,13 @@ function heldTranscriptNode(): HTMLElement | undefined {
     ? focus.closest<HTMLElement>("[data-virtual-index]") ?? undefined : undefined;
 }
 
+function transcriptRowIsVisible(node: HTMLElement): boolean {
+  if (node.parentElement !== elements.transcript) return false;
+  const row = node.getBoundingClientRect();
+  const viewport = elements.transcript.getBoundingClientRect();
+  return row.top < viewport.bottom && row.bottom > viewport.top;
+}
+
 /** The rendered message the reader's selection starts in, if it is in the transcript. */
 function selectedTranscriptNode(): HTMLElement | undefined {
   const selection = document.getSelection();
@@ -1901,8 +1908,13 @@ function renderProcess(row: Extract<ConversationRow, { kind: "process" }>, searc
     }
   }
   if (view.active !== row.active) {
+    // A reader can scroll into the open process without focusing a tool card.
+    const keepOpen = view.details.open && (
+      heldTranscriptNode() === view.node
+      || (!row.active && !transcriptState.followTail && transcriptRowIsVisible(view.node))
+    );
     view.active = row.active;
-    if (!(view.details.open && heldTranscriptNode() === view.node)) {
+    if (!keepOpen) {
       view.details.open = disclosureStates.get(`${stateKey}:${row.active}`) ?? row.active;
     }
   }
