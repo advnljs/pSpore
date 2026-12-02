@@ -1,5 +1,9 @@
 # Module: Electron Desktop
 
+## Windows 升级窗口与旧版托盘
+
+`scripts/windows/overlay-gui.ps1` 负责选择、进度和显式关闭确认。找到原安装后先校验包内 Node 的摘要，再调用 `apply-overlay.mjs`。文件校验使用四条并行有界读取、真实计数和当前文件，窗口在慢文件和关闭进程时继续计时。`overlay-processes.mjs` 按执行路径、PID、创建时间、账号及登录会话识别进程。已有终端或另一个登录会话占用时给出对应操作提示。正常关闭失败的旧版托盘窗口可以另外确认强制退出，确认绑定当次展示的实例。回滚复用现有同卷备份与升级日志。
+
 Windows 升级包的目录发现使用 Windows 自带接口读取运行实例和快捷方式。打开新版便携桌面后，路径记录位于 `%LOCALAPPDATA%\pSpore\PortableInstallations`。每次查找都重新验证程序结构和版本。桌面只对与当前执行文件及 PID 相符的升级退出请求执行正常关闭。
 
 ## 旧后台切换
