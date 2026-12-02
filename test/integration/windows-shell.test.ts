@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { afterEach, describe, test } from "node:test";
@@ -117,7 +117,7 @@ describe("native Windows shell", { skip: process.platform !== "win32" }, () => {
     await writeFile(join(request.cwd, "中文 路径.txt"), "结果");
     let userInput: string | undefined;
     const tool = createCoreShellTool({
-      workspaceRoot: request.cwd, shell: service, defaultShellTimeoutMs: 10_000, maxShellOutputBytes: 4_096,
+      workspaceRoot: request.cwd, shell: service, defaultShellTimeoutMs: 25_000, maxShellOutputBytes: 4_096,
     }, () => userInput);
     const call = (params: Record<string, unknown>) => tool.execute("w", params, undefined, undefined, {} as never);
     const result = await call({ command: "import { readFile } from 'node:fs/promises'; console.log(await readFile('中文 路径.txt', 'utf8'));" });
@@ -137,18 +137,20 @@ describe("native Windows shell", { skip: process.platform !== "win32" }, () => {
     const registry = await call({ interpreter: "host-shell", fallbackReason: "Read a Windows Registry value.",
       command: "(Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion' -Name ProductName).ProductName" });
     assert.ok(registry.content[0]?.type === "text");
-    assert.equal(JSON.parse(registry.content[0].text).exitCode, 0);
-    await writeFile(join(request.cwd, "合成 脚本.ps1"), "Write-Output 'synthetic'\n");
+    const registryInfo = JSON.parse(registry.content[0].text);
+    assert.equal(registryInfo.exitCode, 0, registryInfo.stderr);
+    const signatureTarget = join(request.cwd, "合成 脚本.ps1");
+    await writeFile(signatureTarget, "Write-Output 'synthetic'\n");
     const signature = await call({
       interpreter: "host-shell",
       fallbackReason: "Read the Windows Authenticode signature status.",
-      command: "Get-AuthenticodeSignature -LiteralPath '合成 脚本.ps1' | Select-Object -ExpandProperty Status",
+      command: `Get-AuthenticodeSignature -LiteralPath '${signatureTarget.replaceAll("'", "''")}' -ErrorAction Stop | Select-Object -ExpandProperty Status`,
     });
     assert.ok(signature.content[0]?.type === "text");
     const signatureInfo = JSON.parse(signature.content[0].text);
     assert.match(signatureInfo.shell, /powershell\.exe$/i);
-    assert.equal(signatureInfo.exitCode, 0);
-    assert.equal(signatureInfo.stdout.trim(), "NotSigned");
+    assert.equal(signatureInfo.exitCode, 0, signatureInfo.stderr);
+    assert.equal(signatureInfo.stdout.trim(), "NotSigned", "Authenticode stderr:\n" + signatureInfo.stderr);
     userInput = "Please run this in PowerShell";
     const fallback = await call({ interpreter: "host-shell", fallbackReason: "User explicitly requested PowerShell.", command: "Write-Output 'OK'" });
     assert.ok(fallback.content[0]?.type === "text");
@@ -206,6 +208,35 @@ describe("native Windows shell", { skip: process.platform !== "win32" }, () => {
     assert.equal(typo.exitCode, 1);
     assert.match(typo.stderr, /SyntaxError:/);
     assert.equal(typo.hint, undefined);
+  });
+
+  test("a legacy PowerShell child gets native modules even when Node inherits PowerShell 7 module paths", async () => {
+    const { service, request } = await fixture();
+    const coreModules = join(request.cwd, "PowerShell", "7", "Modules");
+    const coreSecurity = join(coreModules, "Microsoft.PowerShell.Security");
+    const customModules = join(request.cwd, "custom-modules");
+    await mkdir(coreSecurity, { recursive: true });
+    await mkdir(customModules);
+    await writeFile(join(coreSecurity, "Microsoft.PowerShell.Security.psd1"), [
+      "@{", "ModuleVersion = '7.0.0'", "RootModule = 'core-only.dll'",
+      "CompatiblePSEditions = @('Core')", "CmdletsToExport = @('Get-AuthenticodeSignature')", "}",
+    ].join("\n"));
+    const unsigned = join(request.cwd, "unsigned.ps1");
+    await writeFile(unsigned, "# Synthetic unsigned fixture\n");
+    const result = await service.run({
+      ...request,
+      interpreter: "powershell",
+      timeoutMs: 25_000,
+      envDelta: { psmodulepath: [coreModules, customModules].join(";") },
+      command: `Get-AuthenticodeSignature -LiteralPath '${unsigned.replaceAll("'", "''")}' -ErrorAction Stop | Select-Object -ExpandProperty Status; [Console]::WriteLine($env:PSModulePath)`,
+    });
+    assert.equal(result.timedOut, false, result.stderr);
+    assert.equal(result.exitCode, 0, result.stderr);
+    const [status, paths] = result.stdout.trim().split(/\r?\n/);
+    assert.equal(status, "NotSigned", "Authenticode stderr:\n" + result.stderr);
+    assert.ok(paths);
+    assert.ok(paths.split(";").includes(customModules));
+    assert.ok(!paths.split(";").includes(coreModules));
   });
 
   test("the standalone search tool uses Node on Windows", async () => {

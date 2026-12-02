@@ -73,6 +73,22 @@ export async function resolveWindowsShell(configured, env, validateExecutable, r
 export function windowsTaskkillPath(env) {
     return win32.join(systemDirectory(env), "taskkill.exe");
 }
+const corePowerShellModules = /(?:^|\\)PowerShell\\(?:\d+(?:-preview)?\\)?Modules\\?$/iu;
+function useWindowsPowerShellModules(env, executable) {
+    const inherited = env["PSMODULEPATH"]?.split(";");
+    if (!inherited || win32.basename(executable).toLowerCase() !== "powershell.exe")
+        return;
+    // PowerShell 7 strips its module paths when it launches 5.1 directly. Node inherits
+    // them unmodified, so 5.1 can otherwise select an incompatible Core module.
+    const compatible = inherited.filter(path => !corePowerShellModules.test(win32.normalize(path)));
+    if (compatible.length === inherited.length)
+        return;
+    const builtInModules = win32.join(win32.dirname(executable), "Modules");
+    if (!compatible.some(path => win32.normalize(path).replace(/\\$/, "").toLowerCase() === builtInModules.toLowerCase())) {
+        compatible.push(builtInModules);
+    }
+    env["PSMODULEPATH"] = compatible.join(";");
+}
 export async function spawnWindowsShell(shell, command, commandPath, cwd, baseEnv, envDelta, signal) {
     // Node sends the first spelling of a duplicate Windows environment key.
     // Merge case-insensitively so a request override has exactly one spelling.
@@ -101,6 +117,7 @@ export async function spawnWindowsShell(shell, command, commandPath, cwd, baseEn
     }
     // Keep command data off the Windows process command line. The fixed
     // bootstrap evaluates it using Windows PowerShell's command semantics.
+    useWindowsPowerShellModules(env, shell.path);
     await writeFile(commandPath, command, { flag: "wx", encoding: "utf8", mode: 0o600 });
     env[COMMAND_FILE_ENV] = commandPath;
     signal?.throwIfAborted();

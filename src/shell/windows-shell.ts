@@ -85,6 +85,22 @@ export function windowsTaskkillPath(env: NodeJS.ProcessEnv): string {
   return win32.join(systemDirectory(env), "taskkill.exe");
 }
 
+const corePowerShellModules = /(?:^|\\)PowerShell\\(?:\d+(?:-preview)?\\)?Modules\\?$/iu;
+
+function useWindowsPowerShellModules(env: NodeJS.ProcessEnv, executable: string): void {
+  const inherited = env["PSMODULEPATH"]?.split(";");
+  if (!inherited || win32.basename(executable).toLowerCase() !== "powershell.exe") return;
+  // PowerShell 7 strips its module paths when it launches 5.1 directly. Node inherits
+  // them unmodified, so 5.1 can otherwise select an incompatible Core module.
+  const compatible = inherited.filter(path => !corePowerShellModules.test(win32.normalize(path)));
+  if (compatible.length === inherited.length) return;
+  const builtInModules = win32.join(win32.dirname(executable), "Modules");
+  if (!compatible.some(path => win32.normalize(path).replace(/\\$/, "").toLowerCase() === builtInModules.toLowerCase())) {
+    compatible.push(builtInModules);
+  }
+  env["PSMODULEPATH"] = compatible.join(";");
+}
+
 export async function spawnWindowsShell(
   shell: ResolvedShell,
   command: string,
@@ -122,6 +138,7 @@ export async function spawnWindowsShell(
   }
   // Keep command data off the Windows process command line. The fixed
   // bootstrap evaluates it using Windows PowerShell's command semantics.
+  useWindowsPowerShellModules(env, shell.path);
   await writeFile(commandPath, command, { flag: "wx", encoding: "utf8", mode: 0o600 });
   env[COMMAND_FILE_ENV] = commandPath;
   signal?.throwIfAborted();
