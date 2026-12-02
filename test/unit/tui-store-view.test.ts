@@ -907,6 +907,21 @@ describe("TUI draft ownership", () => {
     assert.deepEqual(submitted, [["new draft for main", "main"]]);
   });
 
+  test("an initial main placeholder can gain a transcript, but replacing that transcript drops the old draft", () => {
+    const store = new TuiStore();
+    const initial = hello();
+    store.applyHello({ ...initial, snapshot: { ...initial.snapshot, sessions: {} } });
+    const { submitted, view, type } = terminal(store);
+    type("placeholder draft for main");
+    store.applyHello(initial);
+    view.handleInput("\r");
+    type("draft for the original transcript");
+    const replacement = { ...initial.snapshot.sessions["main"]!, upstreamSessionId: "new-main-transcript" };
+    store.applyHello({ ...initial, snapshot: { ...initial.snapshot, sessions: { main: replacement } } });
+    view.handleInput("\r");
+    assert.deepEqual(submitted, [["placeholder draft for main", "main"]]);
+  });
+
   test("switching between existing conversations keeps each conversation's editor history", () => {
     const { store } = twoSessions();
     const { submitted, view, type } = terminal(store);
