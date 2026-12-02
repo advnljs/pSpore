@@ -23,7 +23,7 @@ jobs:
         run: node scripts/windows/smoke.mjs --shortcut-only --output release-dist/windows-smoke
 
       - name: Check Windows overlay validation and rollback before building
-        run: node --test scripts/windows/overlay.test.mjs
+        run: node --test scripts/windows/overlay.test.mjs scripts/windows/overlay-processes.test.mjs
 
       - name: Find existing Windows portable installations
         shell: powershell
