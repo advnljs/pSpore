@@ -113,7 +113,7 @@ test("reports completed hashes and atomic exchange units across upgrade, no-op a
   completed("check", executablePaths.length);
   completed("verify", files);
   completed("apply", OVERLAY_ENTRIES.length);
-  assert.deepEqual(events.at(-1), { type: "progress", phase: "complete", path: basename(backup) });
+  assert.deepEqual(events.at(-1), { type: "progress", phase: "complete", outcome: "updated", path: basename(backup) });
   assert.equal(events.filter(event => event.phase === "complete").length, 1);
   assert.ok(events.every(event => event.path === undefined || !win32.isAbsolute(event.path)));
 
@@ -121,12 +121,12 @@ test("reports completed hashes and atomic exchange units across upgrade, no-op a
   assert.equal(await updateInstallation(overlay, target, false, idle, report), undefined);
   completed("verify", files * 2);
   assert.equal(events.some(event => event.phase === "apply"), false);
-  assert.deepEqual(events.at(-1), { type: "progress", phase: "complete" });
+  assert.deepEqual(events.at(-1), { type: "progress", phase: "complete", outcome: "already-current" });
 
   events.length = 0;
   await updateInstallation(overlay, target, true, idle, report);
   completed("rollback", OVERLAY_ENTRIES.length * 2 - 1);
-  assert.equal(events.at(-1).phase, "complete");
+  assert.equal(events.at(-1).outcome, "restored");
 });
 
 test("emits a heartbeat during a slow close and checks the payload before passing it to the closing step", async t => {
@@ -138,7 +138,7 @@ test("emits a heartbeat during a slow close and checks the payload before passin
     const payload = await verifiedPayload();
     assert.equal(await version(payload), newVersion);
     assert.equal(await version(target), oldVersion);
-    progress.begin("close", 1, 0, "pSpore.exe");
+    progress.begin("close", 1, 0, { path: "pSpore.exe" });
     await delay(1_450);
     progress.advance();
   };
@@ -163,7 +163,7 @@ test("a same-version confirmation reaches the closing guard only after verificat
     assert.equal(unchanged, true);
     assert.equal(await verifiedPayload(), join(await realpath(overlay), "payload"));
     assert.equal(progress.completed, Object.keys(manifest.files).length * 2);
-    progress.begin("close", 1, 0, "pSpore.exe");
+    progress.begin("close", 1, 0, { path: "pSpore.exe" });
     closed = true;
     progress.advance();
   };

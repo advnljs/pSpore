@@ -37,9 +37,9 @@ class OverlayProgress {
     if (report) this.#timer = setInterval(() => this.#emit(heartbeatInterval), progressInterval).unref();
   }
 
-  begin(phase, total, completed = 0, path) {
+  begin(phase, total, completed = 0, details = {}) {
     if (this.#dirty) this.#emit(0);
-    this.#event = { type: "progress", phase, path, ...(total === undefined ? {} : { completed, total }) };
+    this.#event = { type: "progress", phase, ...details, ...(total === undefined ? {} : { completed, total }) };
     this.#emit(0);
   }
 
@@ -513,7 +513,8 @@ async function runInstallation(packageRoot, target, rollback, checkIdle, report)
   try {
     progress.begin("check");
     const result = await update(packageRoot, target, rollback, checkIdle, progress);
-    progress.begin("complete", undefined, 0, result.backup ? basename(result.backup) : undefined);
+    const outcome = rollback ? "restored" : result.backup ? "updated" : "already-current";
+    progress.begin("complete", undefined, 0, { outcome, path: result.backup ? basename(result.backup) : undefined });
     return result;
   } finally {
     progress.stop();
