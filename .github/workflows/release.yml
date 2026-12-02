@@ -292,7 +292,7 @@ jobs:
             "- Overlay upgrade: \`windows-x64-pspore-desktop-${VERSION}-overlay.zip\`" \
             "- Extract to a short writable folder such as \`D:\\Apps\`; the ZIP includes its own pSpore folder. Some Windows 10 extractors stop at 260 characters." \
             "- Extract the ZIP, open \`pSpore.exe\`, or run \`Create Desktop Shortcut.cmd\` to add a desktop shortcut." \
-            "- For an upgrade, exit pSpore from the tray, stop the Agent, and open \`Upgrade pSpore.cmd\` from the extracted overlay to select the installation." \
+            "- For an upgrade, open \`Upgrade pSpore.cmd\` from the extracted overlay. Confirm the detected installation, then follow the file progress. Use the close-and-upgrade button if pSpore is running." \
             "" \
             "### Linux install and upgrade" \
             "" \
