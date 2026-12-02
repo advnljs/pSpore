@@ -1,6 +1,6 @@
 {
   "name": "p-spore",
-  "version": "0.1.60",
+  "version": "0.1.61",
   "description": "A local-first AI agent for Linux and Windows, built on Pi",
   "keywords": [
     "ai",
