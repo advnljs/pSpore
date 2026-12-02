@@ -68,7 +68,12 @@ export async function exerciseConversation(target, base, output) {
     return summary && document.activeElement === summary && summary.closest('details').open
       && Math.abs(summary.getBoundingClientRect().top - Number(summary.dataset.probeTop)) <= 2;
   })()`);
-    await target.webContents.executeJavaScript(`document.activeElement.blur()`);
+    await target.webContents.executeJavaScript(`(async () => {
+    document.activeElement.blur();
+    const transcript = document.querySelector('#transcript');
+    transcript.scrollTop = transcript.scrollHeight;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  })()`);
     messages.push({ role: "assistant", text: "检查结束：已定位测试失败原因。", thinking: "整理结果并给出下一步。" });
     publish(false);
     await wait(`document.querySelector('.process-details')?.open === false && document.querySelector('#transcript')?.textContent.includes('检查结束')`);
@@ -120,6 +125,97 @@ export async function exerciseConversation(target, base, output) {
     await wait(`document.documentElement.scrollWidth <= innerWidth && document.querySelector('#transcript').scrollWidth <= document.querySelector('#transcript').clientWidth`);
     await capture("search");
     await target.webContents.executeJavaScript(`document.querySelector('#session-search-close')?.click()`);
-    await writeFile(join(output, "desktop-process.json"), JSON.stringify({ viewport: [1920, 1080], activeExpanded: true, completedCollapsed: true, lazyBody: true, disclosureRetained: true, failureVisible: true, inputSearch: true, longInputsContained: true, summaryLabelsSeparated: true, stepsSpaced: true, titleWhole: true, overflow: false }, null, 2));
+    await exerciseWheelReading(target, messages, publish, wait, capture);
+    await writeFile(join(output, "desktop-process.json"), JSON.stringify({ viewport: [1920, 1080], activeExpanded: true, completedCollapsed: true, lazyBody: true, disclosureRetained: true, wheelReadingRetained: true, failureVisible: true, inputSearch: true, longInputsContained: true, summaryLabelsSeparated: true, stepsSpaced: true, titleWhole: true, overflow: false }, null, 2));
+}
+async function exerciseWheelReading(target, messages, publish, wait, capture) {
+    const { webContents } = target;
+    const addTools = (prefix, start, end) => {
+        for (let step = start; step <= end; step += 1) {
+            const id = `${prefix}-${step}`;
+            messages.push({ role: "assistant", text: "", toolCalls: [{ id, name: "list", input: JSON.stringify({ path: `/project/${id}` }) }] }, { role: "toolResult", text: "样例目录", toolCallId: id, toolName: "list" });
+        }
+    };
+    const group = "document.querySelector('.process-message[data-active=true]')";
+    const running = "document.querySelector('#session-status').textContent === 'RUNNING'";
+    const atTail = `(() => {
+    const transcript = document.querySelector('#transcript');
+    return transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop <= 24;
+  })()`;
+    const moveToTail = async () => {
+        await webContents.executeJavaScript(`(() => {
+      const transcript = document.querySelector('#transcript');
+      transcript.scrollTop = transcript.scrollHeight;
+      document.querySelector('#composer-input').focus({ preventScroll: true });
+    })()`);
+        await wait(atTail);
+    };
+    messages.push({ role: "user", text: "读取之前的归档。" }, {
+        role: "assistant",
+        text: Array.from({ length: 42 }, (_, index) => `归档记录 ${index + 1}，用于验证当前阅读位置。`).join("\n\n"),
+    }, { role: "user", text: "连续检查样例目录。" });
+    addTools("wheel-reading", 1, 26);
+    publish(true);
+    await wait(running);
+    await moveToTail();
+    await wait(`${group}?.querySelectorAll('.tool-call').length === 26`);
+    await moveToTail();
+    const point = await webContents.executeJavaScript(`(() => {
+    const box = document.querySelector('#transcript').getBoundingClientRect();
+    return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+  })()`);
+    webContents.debugger.attach("1.3");
+    try {
+        await webContents.debugger.sendCommand("Input.dispatchMouseEvent", { type: "mouseWheel", ...point, deltaX: 0, deltaY: -350 });
+    }
+    finally {
+        webContents.debugger.detach();
+    }
+    await wait(`!${atTail}`);
+    const markReader = `(() => {
+    const transcript = document.querySelector('#transcript');
+    const bounds = transcript.getBoundingClientRect();
+    const process = ${group};
+    const anchor = [...process.querySelectorAll('.tool-call')].find(card => {
+      const box = card.getBoundingClientRect();
+      return box.top >= bounds.top + 80 && box.bottom <= bounds.bottom - 20;
+    });
+    if (transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop < 200 || !anchor
+      || document.activeElement.id !== 'composer-input' || !document.getSelection().isCollapsed) return false;
+    anchor.dataset.wheelReadingAnchor = String(anchor.getBoundingClientRect().top);
+    transcript.dataset.wheelReadingTop = String(transcript.scrollTop);
+    return true;
+  })()`;
+    await wait(markReader);
+    await capture("wheel-reading-running");
+    const preserved = `(() => {
+    const transcript = document.querySelector('#transcript');
+    const anchor = transcript.querySelector('[data-wheel-reading-anchor]');
+    return Boolean(anchor?.closest('.process-details')?.open)
+      && Math.abs(anchor.getBoundingClientRect().top - Number(anchor.dataset.wheelReadingAnchor)) <= 2
+      && Math.abs(transcript.scrollTop - Number(transcript.dataset.wheelReadingTop)) <= 2;
+  })()`;
+    addTools("wheel-reading", 27, 28);
+    publish(true);
+    await wait(`${group}?.querySelectorAll('.tool-call').length === 28 && ${preserved}`);
+    messages.push({ role: "assistant", text: "滚轮阅读用例已完成。" });
+    publish(false);
+    await wait(`document.querySelector('#session-status').textContent === 'IDLE' && ${preserved}`);
+    await capture("wheel-reading-settled");
+    await moveToTail();
+    messages.push({ role: "user", text: "留在底部等待检查结论。" });
+    addTools("wheel-tail", 1, 26);
+    publish(true);
+    await wait(running);
+    await moveToTail();
+    await wait(`${group}?.querySelectorAll('.tool-call').length === 26 && ${atTail}`);
+    messages.push({ role: "assistant", text: "底部阅读用例已完成。" });
+    publish(false);
+    await wait(`(() => {
+    const transcript = document.querySelector('#transcript');
+    const last = [...transcript.querySelectorAll('.process-details')].at(-1);
+    return last?.open === false && transcript.textContent.includes('底部阅读用例已完成') && ${atTail};
+  })()`);
+    await capture("wheel-follow-tail");
 }
 //# sourceMappingURL=conversation-smoke.js.map
