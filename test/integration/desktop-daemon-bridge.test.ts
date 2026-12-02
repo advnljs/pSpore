@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { DaemonBridge } from "../../src/desktop/daemon-bridge.js";
+import { DesktopStore } from "../../src/desktop/renderer/store.js";
+import { createDesktopSmokeState } from "../../src/desktop/smoke-fixture.js";
 import { initialKernelState } from "../../src/kernel/state.js";
+import { ACTIVE_TRANSCRIPTS_CAPABILITY } from "../../src/protocol/active-transcripts.js";
 import type { EventEnvelope, ServerHelloFrame } from "../../src/protocol/schema.js";
 
 test("desktop daemon bridge validates commands and coalesces text and thinking independently", async () => {
@@ -83,6 +86,29 @@ test("bootstrap follows durable progress and keeps a bounded transcript after re
     client.emit({ ...event(3, "queue.updated", { sessionId: "main", session: { ...session, queueRevision: 6, queue: { steering: [], followUp: [] } } }), durable: true });
     assert.deepEqual(bridge.bootstrap().snapshot?.sessions["main"]?.queue.followUp, []);
     assert.equal(bridge.bootstrap().cursors["stream-1"], 3);
+  } finally { await bridge.stop(); }
+});
+
+test("desktop installs the resumed transcript before applying a delta buffered during hello", async () => {
+  const snapshot = createDesktopSmokeState(initialKernelState(), false);
+  snapshot.sessions = { main: { ...snapshot.sessions["main"]!, status: "running" } };
+  snapshot.activeTranscripts = [{ sessionId: "main", itemId: "item", text: "During outage\n", thinking: "" }];
+  const early = event(9, "transcript.delta", { sessionId: "main", itemId: "item", kind: "text", delta: "First live line\n" });
+  const client = new FakeProtocolClient("daemon-1", { snapshot, latestSeq: 8, capabilities: [ACTIVE_TRANSCRIPTS_CAPABILITY] }, [early]);
+  const bridge = new DaemonBridge({ socketPath: "/unused/daemon.sock", stagingRoot: "/tmp/staging",
+    versions: { pspore: "test", pi: "0.84.1", electron: "43.3.0", node: "24" }, clientFactory: () => client });
+  const store = new DesktopStore();
+  bridge.subscribe((frame) => store.applyFrame(frame));
+  bridge.start();
+  try {
+    await waitFor(() => store.snapshot().cursors["stream-1"] === 9);
+    assert.equal(store.snapshot().streamingText["main"], "During outage\nFirst live line\n");
+    const reload = new DesktopStore();
+    reload.applyBootstrap(bridge.bootstrap());
+    assert.equal(reload.snapshot().streamingText["main"], store.snapshot().streamingText["main"]);
+    assert.equal(reload.snapshot().streamingItems["main"], "item");
+    assert.equal(reload.snapshot().cursors["stream-1"], 9);
+    assert.equal(reload.snapshot().kernel.activeTranscripts, undefined);
   } finally { await bridge.stop(); }
 });
 
@@ -171,11 +197,13 @@ class FakeProtocolClient {
   readonly #connections = new Set<(connected: boolean, error?: Error) => void>();
   #connected = false;
 
-  constructor(readonly instanceId = "daemon-1") {}
+  constructor(readonly instanceId = "daemon-1", readonly helloFields: Partial<ServerHelloFrame> = {},
+    readonly bufferedEvents: readonly EventEnvelope[] = []) {}
 
   async connect(): Promise<ServerHelloFrame> {
     this.#connected = true;
     for (const listener of this.#connections) listener(true);
+    for (const event of this.bufferedEvents) this.emit(event);
     return {
       v: 1,
       kind: "hello_ack",
@@ -186,6 +214,7 @@ class FakeProtocolClient {
       latestSeq: 0,
       replayFromSeq: 1,
       snapshot: initialKernelState(),
+      ...this.helloFields,
     };
   }
 

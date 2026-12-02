@@ -25,7 +25,7 @@ export declare class LocalGateway {
     constructor(options: LocalGatewayOptions);
     get latestSeq(): number;
     start(): Promise<void>;
-    publish(event: PublicKernelEvent): EventEnvelope;
+    publish(event: PublicKernelEvent, snapshot?: KernelState): EventEnvelope;
     stop(): Promise<void>;
 }
 //# sourceMappingURL=local-gateway.d.ts.map

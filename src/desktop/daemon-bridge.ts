@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
 import { ProtocolClient } from "../protocol/client.js";
+import { ACTIVE_TRANSCRIPTS_CAPABILITY, ActiveTranscripts } from "../protocol/active-transcripts.js";
 import type { EventEnvelope, ServerHelloFrame } from "../protocol/schema.js";
 import { applyProtocolEvent, initialProtocolUiState } from "../ui/shared/protocol-state.js";
 import {
@@ -13,7 +14,7 @@ import {
   type DesktopFrame,
   type DesktopVersions,
 } from "./ipc-contract.js";
-import { validateEventEnvelope, validateKernelState, validateProtocolResult, validateServerHello } from "./validation.js";
+import { validateEventEnvelope, validateProtocolResult, validateServerHello } from "./validation.js";
 import { waitFor } from "./renderer-diagnostics.js";
 
 // Bootstrap keeps the same bounded transcript tail as the daemon's SessionView.
@@ -59,6 +60,7 @@ export class DaemonBridge {
   readonly #clientFactory: (cursors: Record<string, number>) => ProtocolClientLike;
   readonly #stagingRoot: string;
   readonly #listeners = new Set<(frame: DesktopFrame) => void>();
+  readonly #activeTranscripts = new ActiveTranscripts();
   #connection: DesktopConnectionState = { phase: "disconnected", attempt: 0, message: "Daemon connection has not started" };
   #snapshot: DesktopBootstrap["snapshot"] = null;
   #cursors: Record<string, number> = {};
@@ -83,7 +85,7 @@ export class DaemonBridge {
         new ProtocolClient({
           socketPath: options.socketPath,
           clientId,
-          capabilities: ["desktop.v1", "delta.coalescing"],
+          capabilities: ["desktop.v1", "delta.coalescing", ACTIVE_TRANSCRIPTS_CAPABILITY],
           cursors,
         }));
   }
@@ -110,10 +112,15 @@ export class DaemonBridge {
     return {
       version: 1,
       connection: structuredClone(this.#connection),
-      snapshot: this.#snapshot ? structuredClone(this.#snapshot) : null,
+      snapshot: this.#snapshot ? structuredClone(this.#snapshotWithActiveTranscripts(this.#snapshot)) : null,
       cursors: { ...this.#cursors },
       versions: structuredClone(this.#versions),
     };
+  }
+
+  #snapshotWithActiveTranscripts(snapshot: NonNullable<DesktopBootstrap["snapshot"]>): NonNullable<DesktopBootstrap["snapshot"]> {
+    const activeTranscripts = this.#activeTranscripts.snapshot(snapshot.sessions);
+    return activeTranscripts.length === 0 ? snapshot : { ...snapshot, activeTranscripts };
   }
 
   /** Keep the reconnect loop active even if restarting the daemon fails. */
@@ -171,14 +178,16 @@ export class DaemonBridge {
       });
       try {
         const hello = validateServerHello(await client.connect());
-        this.#snapshot = validateKernelState(hello.snapshot);
+        const { activeTranscripts, ...snapshot } = hello.snapshot;
+        this.#snapshot = snapshot;
+        this.#activeTranscripts.replace(activeTranscripts);
         this.#cursors = { ...this.#cursors, [hello.streamId]: hello.latestSeq };
         helloApplied = true;
-        for (const event of bufferedEvents) this.#handleEvent(client, event);
-        bufferedEvents.length = 0;
         attempt = 0;
         this.#setConnection({ phase: "connected", attempt: 0, instanceId: hello.instanceId });
-        this.#emit({ version: 1, kind: "snapshot", snapshot: this.#snapshot, cursors: { ...this.#cursors } });
+        this.#emit({ version: 1, kind: "snapshot", snapshot: this.#snapshotWithActiveTranscripts(snapshot), cursors: { ...this.#cursors } });
+        for (const event of bufferedEvents) this.#handleEvent(client, event);
+        bufferedEvents.length = 0;
         await disconnected;
       } catch (error) {
         disconnectError = toError(error);
@@ -241,6 +250,7 @@ export class DaemonBridge {
         } };
       }
     }
+    this.#activeTranscripts.accept(event);
     this.#cursors = { ...this.#cursors, [event.streamId]: event.seq };
     const payload = event.payload as Record<string, unknown>;
     if (

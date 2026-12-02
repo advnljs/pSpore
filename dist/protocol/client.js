@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { connectLocalTransport, localConnectTimeoutMs } from "../platform/local-transport.js";
+import { ACTIVE_TRANSCRIPTS_CAPABILITY } from "./active-transcripts.js";
 import { DEFAULT_MAX_FRAME_BYTES, encodeFrame, PROTOCOL_VERSION, } from "./schema.js";
 import { DEFAULT_MAX_SERVER_MESSAGE_BYTES, ServerFrameDecoder, SERVER_FRAME_CHUNKS_CAPABILITY, } from "./server-frame-codec.js";
 export class ProtocolClient {
@@ -202,6 +203,9 @@ export class ProtocolClient {
             // so the handshake hands it over as-is. Cloning a whole kernel snapshot
             // twice per connect is pure cost on exactly the path a reconnect retries.
             this.#hello = frame;
+            if (Array.isArray(frame.capabilities) && frame.capabilities.includes(ACTIVE_TRANSCRIPTS_CAPABILITY)) {
+                this.#lastSeq[frame.streamId] = frame.latestSeq;
+            }
             const resolve = this.#resolveHello;
             this.#resolveHello = undefined;
             this.#helloWaiter = undefined;

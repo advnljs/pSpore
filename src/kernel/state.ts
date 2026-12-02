@@ -1,5 +1,5 @@
 import { initialIndexingStatus, type IndexingStatus } from "../domain/indexing.js";
-import type { RuntimeEvent, SessionView } from "../domain/runtime.js";
+import type { ActiveTranscript, RuntimeEvent, SessionView } from "../domain/runtime.js";
 import type { AgentMessage, AgentRecord } from "../agents/types.js";
 import type { RunRecord } from "../automation/types.js";
 import type { NotificationRecord } from "../notifications/notification-service.js";
@@ -20,6 +20,8 @@ export interface KernelState {
   revision: number;
   daemon: DaemonSnapshot;
   sessions: Readonly<Record<string, SessionView>>;
+  /** Only populated at a negotiated client snapshot boundary, never in the store. */
+  activeTranscripts?: readonly ActiveTranscript[];
   approvals: Readonly<Record<string, ApprovalRequest>>;
   runs: Readonly<Record<string, RunRecord>>;
   notifications: readonly NotificationRecord[];

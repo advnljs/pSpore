@@ -101,9 +101,9 @@ export class PsporeDaemon {
         let indexing;
         let daemon;
         const startedAt = clock().toISOString();
-        const kernel = new KernelLoop((effect) => {
+        const kernel = new KernelLoop((effect, state) => {
             if (effect.type === "client.broadcast")
-                gateway?.publish(effect.event);
+                gateway?.publish(effect.event, state);
         });
         try {
             const event = (input) => ({

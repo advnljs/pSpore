@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { initialKernelState } from "../../src/kernel/state.js";
+import { createDesktopSmokeState } from "../../src/desktop/smoke-fixture.js";
 import { CONNECTION_SETTLE_MS, DesktopStore } from "../../src/desktop/renderer/store.js";
 import type { DesktopBootstrap, DesktopFrame } from "../../src/desktop/ipc-contract.js";
 
@@ -105,6 +106,30 @@ test("desktop store detects IPC ordering gaps and replaces stale state with a sn
   assert.equal(store.snapshot().kernel.revision, 9);
   assert.equal(store.snapshot().gap, undefined);
   assert.equal(store.snapshot().cursors["stream"], 20);
+});
+
+test("a draining snapshot preserves the selected view until a ready snapshot confirms deletion", () => {
+  const store = new DesktopStore();
+  const initial = createDesktopSmokeState(initialKernelState(), false);
+  const main = initial.sessions["main"]!;
+  const sessions = { main, selected: { ...main, sessionId: "selected" } };
+  store.applyFrame({ version: 1, kind: "snapshot",
+    snapshot: { ...initial, daemon: { phase: "ready" }, sessions }, cursors: { stream: 1 } });
+  store.selectSession("selected");
+
+  store.applyFrame({ version: 1, kind: "snapshot",
+    snapshot: { ...initial, daemon: { phase: "draining" }, sessions: { main } }, cursors: { stream: 2 } });
+  assert.equal(store.snapshot().selectedSessionId, "selected");
+  assert.ok(store.snapshot().kernel.sessions["selected"]);
+  store.applyFrame(eventFrame(3, "session.closed", { sessionId: "main", revision: 3 }));
+  assert.equal(store.snapshot().cursors["stream"], 3);
+  assert.equal(store.snapshot().selectedSessionId, "selected");
+
+  store.applyFrame({ version: 1, kind: "snapshot",
+    snapshot: { ...initial, daemon: { phase: "ready" }, sessions: { main } }, cursors: { stream: 4 } });
+  assert.equal(store.snapshot().selectedSessionId, "main");
+  assert.equal(store.snapshot().kernel.sessions["selected"], undefined);
+  assert.deepEqual(store.snapshot().kernel.notifications, initial.notifications);
 });
 
 function eventFrame(seq: number, type: string, payload: Record<string, unknown>): DesktopFrame {

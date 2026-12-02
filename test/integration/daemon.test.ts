@@ -26,12 +26,16 @@ import type { JobDefinition, RunRecord } from "../../src/automation/types.js";
 import { DaemonBridge } from "../../src/desktop/daemon-bridge.js";
 import { KernelLoop } from "../../src/kernel/loop.js";
 import { ApprovalService } from "../../src/policy/approval-service.js";
+import { DesktopStore } from "../../src/desktop/renderer/store.js";
+import { ACTIVE_TRANSCRIPTS_CAPABILITY } from "../../src/protocol/active-transcripts.js";
 import { ProtocolClient } from "../../src/protocol/client.js";
 import { MAX_PUBLISHED_STRING_CHARS, publishedTextTruncation } from "../../src/protocol/limits.js";
 import type { EventEnvelope } from "../../src/protocol/schema.js";
 import { SessionCatalog } from "../../src/sessions/session-catalog.js";
 import { atomicWriteJson } from "../../src/storage/atomic.js";
 import { initializePsporeHome } from "../../src/storage/home.js";
+import { conversationIntent } from "../../src/ui/shared/presentation.js";
+import { TuiStore } from "../../src/ui/tui/store.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -364,6 +368,74 @@ describe("daemon vertical slice", () => {
     assert.deepEqual(restored?.messages.map((message) => message.text), ["remember this history", "fake reply"]);
     assert.equal(restored?.status, "idle");
     assert.match(await readFile(second.paths.sessionCatalog, "utf8"), new RegExp(created.sessionId));
+  });
+
+  test("desktop and TUI keep the selected conversation during graceful shutdown and reconnect", async () => {
+    const home = await configuredHome();
+    const runtimeFactory = async (context: { paths: { sessions: string } }) => new FakeRuntime(true, context.paths.sessions);
+    const old = await PsporeDaemon.start({ home, runtimeFactory });
+    const socketPath = old.paths.socket;
+    const terminal = new ProtocolClient({ socketPath, clientId: "shutdown-selection-tui", capabilities: [ACTIVE_TRANSCRIPTS_CAPABILITY] });
+    const bridge = new DaemonBridge({ socketPath, stagingRoot: join(home, "workspace", "staging"), reconnectDelay: () => 10,
+      versions: { pspore: "test", pi: "0.84.1", electron: "43.3.0", node: "24" } });
+    let restarted: PsporeDaemon | undefined;
+    cleanups.push(async () => {
+      await bridge.stop();
+      await terminal.close();
+      await (restarted ?? old).stop();
+      await rm(home, { recursive: true, force: true });
+    });
+    const tui = new TuiStore();
+    const desktop = new DesktopStore();
+    const observed = { desktop: [] as string[], tui: [] as string[] };
+    const closed = new Set<string>();
+    terminal.subscribe((event) => {
+      tui.applyEvent(event);
+      if (event.type === "session.closed") {
+        const { sessionId } = event.payload as { sessionId: string };
+        closed.add(sessionId);
+        observed.tui.push(tui.snapshot().selectedSessionId);
+      }
+    });
+    bridge.subscribe((frame) => {
+      desktop.applyFrame(frame);
+      if (frame.kind === "event" && frame.event.type === "session.closed") observed.desktop.push(desktop.snapshot().selectedSessionId);
+    });
+    tui.applyHello(await terminal.connect());
+    const first = await terminal.command<SessionView>("session.create", { title: "Conversation A" });
+    const other = await terminal.command<SessionView>("session.create", { title: "Conversation B" });
+    await waitFor(() => Boolean(tui.snapshot().kernel.sessions[first.sessionId]));
+    tui.selectSession(first.sessionId);
+    bridge.start();
+    await waitFor(() => Boolean(desktop.snapshot().kernel.sessions[first.sessionId]));
+    desktop.selectSession(first.sessionId);
+
+    await old.stop();
+    await waitFor(() => observed.desktop.length === 2 && observed.tui.length === 2);
+    assert.deepEqual([...closed].sort(), [first.sessionId, other.sessionId].sort());
+    assert.deepEqual(observed, {
+      desktop: [first.sessionId, first.sessionId],
+      tui: [first.sessionId, first.sessionId],
+    });
+    for (const store of [desktop, tui]) {
+      assert.equal(store.snapshot().kernel.sessions[first.sessionId]?.rootSession?.title, "Conversation A");
+    }
+    await terminal.close();
+
+    restarted = await PsporeDaemon.start({ home, runtimeFactory });
+    tui.applyHello(await terminal.connect());
+    await waitFor(() => desktop.snapshot().kernel.daemon.instanceId === restarted?.instanceId);
+    for (const store of [desktop, tui]) {
+      const snapshot = store.snapshot();
+      assert.equal(snapshot.selectedSessionId, first.sessionId);
+      const draft = conversationIntent(snapshot.kernel, snapshot.selectedSessionId, "Unsubmitted draft for A", "auto");
+      assert.equal(draft.sessionId, first.sessionId);
+      assert.deepEqual(snapshot.kernel.notifications, []);
+    }
+
+    await terminal.command("session.delete", {}, { sessionId: first.sessionId });
+    await waitFor(() => [desktop, tui].every((store) => store.snapshot().selectedSessionId === other.sessionId));
+    for (const store of [desktop, tui]) assert.equal(store.snapshot().kernel.sessions[first.sessionId], undefined);
   });
 
   test("deletes a root session, its transcript and its catalog entry, and never restores it", async () => {
@@ -926,6 +998,93 @@ describe("daemon vertical slice", () => {
     }
     // State stays authoritative even where the broadcast omits the snapshot.
     assert.equal(daemon.kernel.snapshot().sessions["main"]?.messages.at(-1)?.text, "fake reply");
+  });
+
+  test("restores missed live output to desktop and TUI before the same turn settles", async () => {
+    const home = await configuredHome();
+    const runtime = new FakeRuntime(false);
+    const daemon = await PsporeDaemon.start({ home, runtimeFactory: async () => runtime });
+    const socketPath = daemon.paths.socket;
+    const client = new ProtocolClient({ socketPath, clientId: "reconnecting-client", capabilities: [ACTIVE_TRANSCRIPTS_CAPABILITY] });
+    const legacy = new ProtocolClient({ socketPath, clientId: "legacy-client" });
+    const legacyEvents: string[] = [];
+    legacy.subscribe((event) => legacyEvents.push(event.type));
+    cleanups.push(async () => {
+      runtime.finishAll();
+      await client.close();
+      await legacy.close();
+      await daemon.stop();
+      await rm(home, { recursive: true, force: true });
+    });
+    let events: EventEnvelope[] = [];
+    client.subscribe((event) => events.push(event));
+    const initial = await client.connect();
+    await client.command("session.prompt", { text: "synthetic work", mode: "prompt" }, { sessionId: "main" });
+    const sendDelta = (kind: "thinking" | "text", delta: string) =>
+      runtime.emit("main", "transcript.delta", true, { itemId: "answer", kind, delta });
+    sendDelta("text", "First line\n");
+    await waitFor(() => events.some((event) => event.type === "transcript.delta"));
+    await client.close();
+    events = [];
+    sendDelta("thinking", "Thinking while disconnected.");
+    sendDelta("text", "Disconnected line\n");
+    const ts = new Date().toISOString();
+    await daemon.kernel.dispatch({
+      type: "notification.created", id: "notice-event", ts,
+      notification: { version: 1, id: "notice", ts, level: "info", title: "Synthetic progress", body: "Test only",
+        source: { kind: "agent", sessionId: "main" }, target: { kind: "local-notification" } },
+    });
+    await daemon.kernel.dispatch({
+      type: "approval.requested", id: "approval-event", ts,
+      request: { id: "pending-approval", sessionId: "main", agentPath: ["main"], toolCallId: "tool-id", capability: "fs.write",
+        display: { summary: "Synthetic test request" }, riskReasons: [], requestedAt: ts, expiresAt: ts, allowedScopes: ["once"] },
+    });
+
+    const oldHello = await legacy.connect();
+    assert.equal(oldHello.snapshot.activeTranscripts, undefined);
+    assert.equal(oldHello.capabilities?.includes(ACTIVE_TRANSCRIPTS_CAPABILITY), undefined);
+    await waitFor(() => legacyEvents.includes("notification.created") && legacyEvents.includes("approval.requested"));
+
+    const hello = await client.connect();
+    assert.equal(hello.instanceId, initial.instanceId);
+    assert.equal(client.cursors[hello.streamId], hello.latestSeq);
+    assert.equal(hello.snapshot.sessions["main"]?.status, "running");
+    assert.deepEqual(hello.snapshot.sessions["main"]?.messages.map(({ role }) => role), ["user"]);
+    assert.deepEqual(hello.snapshot.activeTranscripts, [{
+      sessionId: "main", itemId: "answer", text: "First line\nDisconnected line\n", thinking: "Thinking while disconnected.",
+    }]);
+    assert.equal(hello.snapshot.notifications.at(-1)?.id, "notice");
+    assert.equal(hello.snapshot.approvals["pending-approval"]?.sessionId, "main");
+    const tui = new TuiStore();
+    tui.applyHello(hello);
+    const desktop = new DesktopStore();
+    const cursors = { [hello.streamId]: hello.latestSeq };
+    desktop.applyFrame({ version: 1, kind: "snapshot", snapshot: hello.snapshot, cursors });
+    const both = [tui, desktop];
+    for (const store of both) {
+      assert.equal(store.snapshot().streamingText["main"], "First line\nDisconnected line\n");
+      assert.equal(store.snapshot().streamingThinking["main"], "Thinking while disconnected.");
+      assert.equal(store.snapshot().streamingItems["main"], "answer");
+    }
+
+    sendDelta("text", "Live again.");
+    await waitFor(() => events.some((event) => event.type === "transcript.delta"));
+    assert.deepEqual(events.map((event) => event.type), ["transcript.delta"]);
+    assert.equal(events[0]?.seq, hello.latestSeq + 1);
+    const apply = (event: EventEnvelope) => { tui.applyEvent(event); desktop.applyFrame({ version: 1, kind: "event", event }); };
+    for (const event of events) apply(event);
+    for (const store of both) assert.equal(store.snapshot().streamingText["main"], "First line\nDisconnected line\nLive again.");
+    events = [];
+    runtime.finishAll();
+    await waitFor(() => events.some((event) => event.type === "run.settled"));
+    for (const event of events) apply(event);
+    for (const store of both) {
+      assert.equal(store.snapshot().streamingText["main"], undefined);
+      assert.equal(store.snapshot().streamingThinking["main"], undefined);
+      assert.deepEqual(store.snapshot().kernel.sessions["main"]?.messages.map(({ text }) => text), ["synthetic work", "fake reply"]);
+    }
+    await client.close();
+    assert.equal((await client.connect()).snapshot.activeTranscripts, undefined);
   });
 });
 

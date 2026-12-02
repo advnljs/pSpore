@@ -14,6 +14,7 @@ import { DaemonBridge } from "../../src/desktop/daemon-bridge.js";
 import { LocalGateway } from "../../src/gateway/local-gateway.js";
 import { initialKernelState } from "../../src/kernel/state.js";
 import { prepareWindowsPrivateHome } from "../../src/platform/windows-private-storage.js";
+import { ACTIVE_TRANSCRIPTS_CAPABILITY } from "../../src/protocol/active-transcripts.js";
 import { ProtocolClient } from "../../src/protocol/client.js";
 import { MAX_PROTOCOL_STRING_CHARS, MAX_PUBLISHED_STRING_CHARS } from "../../src/protocol/limits.js";
 import type { EventEnvelope } from "../../src/protocol/schema.js";
@@ -109,6 +110,34 @@ describe("local gateway", () => {
     assert.deepEqual(await compact, { type: "session.compact" });
     assert.deepEqual(await duplicate, { type: "session.compact" });
     assert.deepEqual(handled, ["session.compact", "session.abort", "jobs.list"]);
+  });
+
+  test("snapshot clients see exactly the state published at the hello cursor", async () => {
+    const root = await gatewayDirectory("pspore-gateway-cursor-");
+    const socketPath = join(root, "daemon.sock");
+    const published = { ...initialKernelState(), revision: 1 };
+    // The next reduction already exists, but its event has yet to be published.
+    const pending = { ...published, revision: 2 };
+    const gateway = new LocalGateway({
+      socketPath, instanceId: "daemon-cursor", snapshot: () => pending, handleCommand: async () => ({}),
+    });
+    await gateway.start();
+    const client = new ProtocolClient({ socketPath, clientId: "snapshot-client", capabilities: [ACTIVE_TRANSCRIPTS_CAPABILITY] });
+    cleanups.push(async () => {
+      await client.close();
+      await gateway.stop();
+      await rm(root, { recursive: true, force: true });
+    });
+    const ts = "2026-12-02T00:00:00Z";
+    gateway.publish({ id: "published", ts, type: "daemon.state", durable: true, payload: { revision: 1 } }, published);
+    const hello = await client.connect();
+    assert.equal(hello.latestSeq, 1);
+    assert.equal(hello.snapshot.revision, 1);
+    const live: EventEnvelope[] = [];
+    client.subscribe((event) => live.push(event));
+    gateway.publish({ id: "pending", ts, type: "daemon.state", durable: true, payload: { revision: 2 } }, pending);
+    await waitFor(() => live.length > 0);
+    assert.deepEqual(live.map(({ seq, payload }) => ({ seq, payload })), [{ seq: 2, payload: { revision: 2 } }]);
   });
 
   test("a reconnect in the middle of a run does not read transient events as lost", async () => {

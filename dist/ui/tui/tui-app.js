@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { getKeybindings, ProcessTerminal, TuiAltScreen } from "@earendil-works/pi-tui";
 import { ProtocolClient } from "../../protocol/client.js";
+import { ACTIVE_TRANSCRIPTS_CAPABILITY } from "../../protocol/active-transcripts.js";
 import { BYPASS_PERMISSION_MODE, decodeLlmSettingsUpdate, defaultModelFor, MODEL_APIS, PERMISSION_MODES, permissionModeSummary, PROVIDER_OPTIONS, THINKING_LEVELS, } from "../../settings/llm-settings.js";
 import { TuiStore } from "./store.js";
 import { TUI_HELP_LINES } from "./commands.js";
@@ -25,6 +26,7 @@ export function acceptsModelSetupOffer(answer) {
 }
 /** How many older messages one scrollback request asks for. */
 const HISTORY_PAGE_SIZE = 200;
+const MAX_CONNECT_EVENTS = 2_048;
 function letFocusedComponentPage() {
     const keybindings = getKeybindings();
     const previous = keybindings.getUserBindings();
@@ -110,19 +112,33 @@ export class PsporeTuiApp {
         const client = new ProtocolClient({
             socketPath: this.#options.socketPath,
             clientId: this.#clientId,
-            capabilities: ["tui", "approval"],
+            capabilities: ["tui", "approval", ACTIVE_TRANSCRIPTS_CAPABILITY],
             cursors: { ...this.#store.snapshot().cursors },
         });
         this.#client = client;
-        client.subscribe((event) => {
+        const bufferedEvents = [];
+        let helloApplied = false;
+        const applyEvent = (event) => {
             this.#store.applyEvent(event);
             if (this.#store.snapshot().gap) {
                 void client.close();
             }
             this.#tui.requestRender();
+        };
+        client.subscribe((event) => {
+            if (this.#client !== client)
+                return;
+            // The transport can decode hello and the first live event from the same
+            // read, before this method resumes and installs the snapshot's cursor.
+            if (helloApplied)
+                applyEvent(event);
+            else if (bufferedEvents.length < MAX_CONNECT_EVENTS)
+                bufferedEvents.push(event);
+            else
+                void client.close();
         });
         client.subscribeConnection((connected, error) => {
-            if (connected)
+            if (connected || this.#client !== client)
                 return;
             this.#store.disconnected(error?.message ?? "Disconnected");
             this.#scheduleSettle();
@@ -137,6 +153,10 @@ export class PsporeTuiApp {
             }
             const previousInstance = this.#store.snapshot().instanceId;
             this.#store.applyHello(hello);
+            helloApplied = true;
+            for (const event of bufferedEvents)
+                applyEvent(event);
+            bufferedEvents.length = 0;
             this.#retryMs = 250;
             this.#tui.requestRender(true);
             if (previousInstance && previousInstance !== hello.instanceId)

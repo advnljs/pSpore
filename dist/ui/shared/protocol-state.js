@@ -1,4 +1,5 @@
 import { initialKernelState } from "../../kernel/state.js";
+import { appendActiveTranscriptText, MAX_ACTIVE_TRANSCRIPTS } from "../../protocol/active-transcripts.js";
 import { presentSessions } from "./presentation.js";
 export function initialProtocolUiState() {
     return {
@@ -11,13 +12,23 @@ export function initialProtocolUiState() {
     };
 }
 export function replaceProtocolSnapshot(current, kernel, cursors) {
+    const { activeTranscripts, ...settled } = kernel;
+    // A handshake can land while the old daemon is disposing its runtimes.
+    // Only the replacement snapshot can tell whether a conversation was deleted.
+    const snapshot = shuttingDown(settled.daemon.phase)
+        ? { ...settled, sessions: { ...current.kernel.sessions, ...settled.sessions } }
+        : settled;
+    const active = (Array.isArray(activeTranscripts) ? activeTranscripts.slice(-MAX_ACTIVE_TRANSCRIPTS) : [])
+        .filter((item) => item && typeof item.sessionId === "string" && typeof item.itemId === "string"
+        && typeof item.text === "string" && typeof item.thinking === "string"
+        && Object.hasOwn(settled.sessions, item.sessionId) && settled.sessions[item.sessionId]?.status === "running");
     return {
-        kernel: structuredClone(kernel),
+        kernel: structuredClone(snapshot),
         cursors: { ...cursors },
-        streamingText: {},
-        streamingThinking: {},
-        streamingItems: {},
-        selectedSessionId: selectAvailable(current.selectedSessionId, kernel),
+        streamingText: Object.fromEntries(active.map(({ sessionId, text }) => [sessionId, appendActiveTranscriptText("", text)])),
+        streamingThinking: Object.fromEntries(active.map(({ sessionId, thinking }) => [sessionId, appendActiveTranscriptText("", thinking)])),
+        streamingItems: Object.fromEntries(active.map(({ sessionId, itemId }) => [sessionId, itemId])),
+        selectedSessionId: selectAvailable(current.selectedSessionId, snapshot),
     };
 }
 /**
@@ -102,7 +113,7 @@ export function applyProtocolDelta(current, delta) {
             ...current,
             cursors: { ...current.cursors, [delta.streamId]: delta.seq },
             streamingItems: { ...current.streamingItems, [delta.sessionId]: delta.itemId },
-            [field]: { ...current[field], [delta.sessionId]: `${existing}${delta.text}` },
+            [field]: { ...current[field], [delta.sessionId]: appendActiveTranscriptText(existing, delta.text) },
             ...(replaced ? { [other]: { ...current[other], [delta.sessionId]: "" } } : {}),
         },
         applied: true,
@@ -156,11 +167,13 @@ export function applyProtocolEvent(current, event) {
         };
     }
     if (event.type === "session.closed" && typeof payload["sessionId"] === "string") {
-        const sessions = { ...kernel.sessions };
-        delete sessions[payload["sessionId"]];
-        streamingText = withoutSession(streamingText, payload["sessionId"]);
-        streamingThinking = withoutSession(streamingThinking, payload["sessionId"]);
-        streamingItems = withoutSession(streamingItems, payload["sessionId"]);
+        const sessionId = payload["sessionId"];
+        // Stopping disposes every runtime via session.closed, including persisted
+        // conversations. Keep their last views and selection until the next hello.
+        const sessions = shuttingDown(kernel.daemon.phase) ? kernel.sessions : withoutSession(kernel.sessions, sessionId);
+        streamingText = withoutSession(streamingText, sessionId);
+        streamingThinking = withoutSession(streamingThinking, sessionId);
+        streamingItems = withoutSession(streamingItems, sessionId);
         kernel = { ...kernel, revision: numericRevision(payload, kernel.revision), sessions };
     }
     const streamSessionId = typeof payload["sessionId"] === "string" ? payload["sessionId"] : undefined;
@@ -184,12 +197,12 @@ export function applyProtocolEvent(current, event) {
         const text = replaced ? "" : streamingText[streamSessionId] ?? "";
         const think = replaced ? "" : streamingThinking[streamSessionId] ?? "";
         if (field === "thinking") {
-            streamingThinking = { ...streamingThinking, [streamSessionId]: `${think}${payload["delta"]}` };
+            streamingThinking = { ...streamingThinking, [streamSessionId]: appendActiveTranscriptText(think, payload["delta"]) };
             if (replaced)
                 streamingText = { ...streamingText, [streamSessionId]: "" };
         }
         else {
-            streamingText = { ...streamingText, [streamSessionId]: `${text}${payload["delta"]}` };
+            streamingText = { ...streamingText, [streamSessionId]: appendActiveTranscriptText(text, payload["delta"]) };
             if (replaced)
                 streamingThinking = { ...streamingThinking, [streamSessionId]: "" };
         }
@@ -297,6 +310,9 @@ function withoutSession(values, sessionId) {
     const next = { ...values };
     delete next[sessionId];
     return next;
+}
+function shuttingDown(phase) {
+    return phase === "draining" || phase === "stopped";
 }
 function withGap(current, streamId, expected, received) {
     return { ...current, gap: { streamId, expected, received } };
