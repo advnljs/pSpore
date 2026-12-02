@@ -141,6 +141,14 @@ export interface SessionView extends SessionMetadata {
   messages: readonly RuntimeMessage[];
 }
 
+/** A bounded live assistant item carried alongside a reconnect snapshot. */
+export interface ActiveTranscript {
+  sessionId: SessionId;
+  itemId: string;
+  text: string;
+  thinking: string;
+}
+
 /** One requested slice of a session's persisted transcript. */
 export interface TranscriptPage {
   /** Index of `messages[0]` within the full transcript. */

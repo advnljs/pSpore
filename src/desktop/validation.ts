@@ -1,4 +1,5 @@
 import type { KernelState } from "../kernel/state.js";
+import { MAX_ACTIVE_TRANSCRIPT_CHARS, MAX_ACTIVE_TRANSCRIPTS } from "../protocol/active-transcripts.js";
 import {
   MAX_PROTOCOL_COLLECTION_ENTRIES,
   MAX_PROTOCOL_DEPTH,
@@ -75,12 +76,14 @@ export function validateKernelState(value: unknown): KernelState {
   const state = record(value, "kernel state");
   exactKeys(
     state,
-    ["revision", "daemon", "sessions", "approvals", "runs", "notifications", "agents", "agentMessages", "mcpServers", "resources", "indexing"],
+    ["revision", "daemon", "sessions", "activeTranscripts", "approvals", "runs", "notifications", "agents", "agentMessages", "mcpServers", "resources", "indexing"],
     "kernel state",
+    ["activeTranscripts"],
   );
   nonNegativeInteger(state["revision"], "kernel state.revision");
   validateDaemon(state["daemon"]);
   validateSessionCollection(state["sessions"], "kernel state.sessions");
+  if (state["activeTranscripts"] !== undefined) validateActiveTranscripts(state["activeTranscripts"]);
   validateRecordCollection(state["approvals"], "kernel state.approvals", "id");
   validateRecordCollection(state["runs"], "kernel state.runs", "id");
   validateArrayCollection(state["notifications"], "kernel state.notifications", "id");
@@ -92,13 +95,28 @@ export function validateKernelState(value: unknown): KernelState {
   return structuredClone(state) as unknown as KernelState;
 }
 
+function validateActiveTranscripts(value: unknown): void {
+  const path = "kernel state.activeTranscripts";
+  if (!Array.isArray(value) || value.length > MAX_ACTIVE_TRANSCRIPTS) throw new Error(`${path} must be a bounded array`);
+  for (const [index, entry] of value.entries()) {
+    const itemPath = `${path}[${index}]`;
+    const item = record(entry, itemPath);
+    exactKeys(item, ["sessionId", "itemId", "text", "thinking"], itemPath);
+    identifier(item["sessionId"], `${itemPath}.sessionId`);
+    identifier(item["itemId"], `${itemPath}.itemId`);
+    boundedString(item["text"], `${itemPath}.text`, MAX_ACTIVE_TRANSCRIPT_CHARS, true);
+    boundedString(item["thinking"], `${itemPath}.thinking`, MAX_ACTIVE_TRANSCRIPT_CHARS, true);
+  }
+}
+
 export function validateServerHello(value: unknown): ServerHelloFrame {
   assertSafeProtocolValue(value);
   const hello = record(value, "server hello");
   exactKeys(
     hello,
-    ["v", "kind", "id", "protocolVersion", "instanceId", "streamId", "latestSeq", "replayFromSeq", "snapshot"],
+    ["v", "kind", "id", "protocolVersion", "instanceId", "streamId", "latestSeq", "replayFromSeq", "snapshot", "capabilities"],
     "server hello",
+    ["capabilities"],
   );
   if (hello["v"] !== 1 || hello["kind"] !== "hello_ack" || hello["protocolVersion"] !== 1) {
     throw new Error("Server hello has an unsupported protocol version or kind");
@@ -108,6 +126,11 @@ export function validateServerHello(value: unknown): ServerHelloFrame {
   identifier(hello["streamId"], "server hello.streamId");
   nonNegativeInteger(hello["latestSeq"], "server hello.latestSeq");
   nonNegativeInteger(hello["replayFromSeq"], "server hello.replayFromSeq");
+  const capabilities = hello["capabilities"];
+  if (capabilities !== undefined) {
+    if (!Array.isArray(capabilities) || capabilities.length > 128) throw new Error("server hello.capabilities must be a bounded array");
+    for (const capability of capabilities) identifier(capability, "server hello.capabilities");
+  }
   validateKernelState(hello["snapshot"]);
   return structuredClone(hello) as unknown as ServerHelloFrame;
 }

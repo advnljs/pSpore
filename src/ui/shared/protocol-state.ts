@@ -1,5 +1,6 @@
 import type { RuntimeMessage, RuntimeToolCall, SessionMetadata, SessionView } from "../../domain/runtime.js";
 import { initialKernelState, type KernelState } from "../../kernel/state.js";
+import { appendActiveTranscriptText, MAX_ACTIVE_TRANSCRIPTS } from "../../protocol/active-transcripts.js";
 import type { EventEnvelope } from "../../protocol/schema.js";
 import { presentSessions } from "./presentation.js";
 
@@ -37,12 +38,17 @@ export function replaceProtocolSnapshot(
   kernel: KernelState,
   cursors: Readonly<Record<string, number>>,
 ): ProtocolUiState {
+  const { activeTranscripts, ...settled } = kernel;
+  const active = (Array.isArray(activeTranscripts) ? activeTranscripts.slice(-MAX_ACTIVE_TRANSCRIPTS) : [])
+    .filter((item) => item && typeof item.sessionId === "string" && typeof item.itemId === "string"
+      && typeof item.text === "string" && typeof item.thinking === "string"
+      && Object.hasOwn(settled.sessions, item.sessionId) && settled.sessions[item.sessionId]?.status === "running");
   return {
-    kernel: structuredClone(kernel),
+    kernel: structuredClone(settled),
     cursors: { ...cursors },
-    streamingText: {},
-    streamingThinking: {},
-    streamingItems: {},
+    streamingText: Object.fromEntries(active.map(({ sessionId, text }) => [sessionId, appendActiveTranscriptText("", text)])),
+    streamingThinking: Object.fromEntries(active.map(({ sessionId, thinking }) => [sessionId, appendActiveTranscriptText("", thinking)])),
+    streamingItems: Object.fromEntries(active.map(({ sessionId, itemId }) => [sessionId, itemId])),
     selectedSessionId: selectAvailable(current.selectedSessionId, kernel),
   };
 }
@@ -139,7 +145,7 @@ export function applyProtocolDelta(
       ...current,
       cursors: { ...current.cursors, [delta.streamId]: delta.seq },
       streamingItems: { ...current.streamingItems, [delta.sessionId]: delta.itemId },
-      [field]: { ...current[field], [delta.sessionId]: `${existing}${delta.text}` },
+      [field]: { ...current[field], [delta.sessionId]: appendActiveTranscriptText(existing, delta.text) },
       ...(replaced ? { [other]: { ...current[other], [delta.sessionId]: "" } } : {}),
     },
     applied: true,
@@ -221,10 +227,10 @@ export function applyProtocolEvent(current: ProtocolUiState, event: EventEnvelop
     const text = replaced ? "" : streamingText[streamSessionId] ?? "";
     const think = replaced ? "" : streamingThinking[streamSessionId] ?? "";
     if (field === "thinking") {
-      streamingThinking = { ...streamingThinking, [streamSessionId]: `${think}${payload["delta"]}` };
+      streamingThinking = { ...streamingThinking, [streamSessionId]: appendActiveTranscriptText(think, payload["delta"]) };
       if (replaced) streamingText = { ...streamingText, [streamSessionId]: "" };
     } else {
-      streamingText = { ...streamingText, [streamSessionId]: `${text}${payload["delta"]}` };
+      streamingText = { ...streamingText, [streamSessionId]: appendActiveTranscriptText(text, payload["delta"]) };
       if (replaced) streamingThinking = { ...streamingThinking, [streamSessionId]: "" };
     }
   }

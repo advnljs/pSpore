@@ -23,11 +23,14 @@ import type {
 } from "../../src/domain/runtime.js";
 import type { JobDefinition, RunRecord } from "../../src/automation/types.js";
 import { DaemonBridge } from "../../src/desktop/daemon-bridge.js";
+import { DesktopStore } from "../../src/desktop/renderer/store.js";
+import { ACTIVE_TRANSCRIPTS_CAPABILITY } from "../../src/protocol/active-transcripts.js";
 import { ProtocolClient } from "../../src/protocol/client.js";
 import { MAX_PUBLISHED_STRING_CHARS, publishedTextTruncation } from "../../src/protocol/limits.js";
 import type { EventEnvelope } from "../../src/protocol/schema.js";
 import { atomicWriteJson } from "../../src/storage/atomic.js";
 import { initializePsporeHome } from "../../src/storage/home.js";
+import { TuiStore } from "../../src/ui/tui/store.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -862,6 +865,93 @@ describe("daemon vertical slice", () => {
     }
     // State stays authoritative even where the broadcast omits the snapshot.
     assert.equal(daemon.kernel.snapshot().sessions["main"]?.messages.at(-1)?.text, "fake reply");
+  });
+
+  test("restores missed live output to desktop and TUI before the same turn settles", async () => {
+    const home = await configuredHome();
+    const runtime = new FakeRuntime(false);
+    const daemon = await PsporeDaemon.start({ home, runtimeFactory: async () => runtime });
+    const socketPath = daemon.paths.socket;
+    const client = new ProtocolClient({ socketPath, clientId: "reconnecting-client", capabilities: [ACTIVE_TRANSCRIPTS_CAPABILITY] });
+    const legacy = new ProtocolClient({ socketPath, clientId: "legacy-client" });
+    const legacyEvents: string[] = [];
+    legacy.subscribe((event) => legacyEvents.push(event.type));
+    cleanups.push(async () => {
+      runtime.finishAll();
+      await client.close();
+      await legacy.close();
+      await daemon.stop();
+      await rm(home, { recursive: true, force: true });
+    });
+    let events: EventEnvelope[] = [];
+    client.subscribe((event) => events.push(event));
+    const initial = await client.connect();
+    await client.command("session.prompt", { text: "synthetic work", mode: "prompt" }, { sessionId: "main" });
+    const sendDelta = (kind: "thinking" | "text", delta: string) =>
+      runtime.emit("main", "transcript.delta", true, { itemId: "answer", kind, delta });
+    sendDelta("text", "First line\n");
+    await waitFor(() => events.some((event) => event.type === "transcript.delta"));
+    await client.close();
+    events = [];
+    sendDelta("thinking", "Thinking while disconnected.");
+    sendDelta("text", "Disconnected line\n");
+    const ts = new Date().toISOString();
+    await daemon.kernel.dispatch({
+      type: "notification.created", id: "notice-event", ts,
+      notification: { version: 1, id: "notice", ts, level: "info", title: "Synthetic progress", body: "Test only",
+        source: { kind: "agent", sessionId: "main" }, target: { kind: "local-notification" } },
+    });
+    await daemon.kernel.dispatch({
+      type: "approval.requested", id: "approval-event", ts,
+      request: { id: "pending-approval", sessionId: "main", agentPath: ["main"], toolCallId: "tool-id", capability: "fs.write",
+        display: { summary: "Synthetic test request" }, riskReasons: [], requestedAt: ts, expiresAt: ts, allowedScopes: ["once"] },
+    });
+
+    const oldHello = await legacy.connect();
+    assert.equal(oldHello.snapshot.activeTranscripts, undefined);
+    assert.equal(oldHello.capabilities?.includes(ACTIVE_TRANSCRIPTS_CAPABILITY), undefined);
+    await waitFor(() => legacyEvents.includes("notification.created") && legacyEvents.includes("approval.requested"));
+
+    const hello = await client.connect();
+    assert.equal(hello.instanceId, initial.instanceId);
+    assert.equal(client.cursors[hello.streamId], hello.latestSeq);
+    assert.equal(hello.snapshot.sessions["main"]?.status, "running");
+    assert.deepEqual(hello.snapshot.sessions["main"]?.messages.map(({ role }) => role), ["user"]);
+    assert.deepEqual(hello.snapshot.activeTranscripts, [{
+      sessionId: "main", itemId: "answer", text: "First line\nDisconnected line\n", thinking: "Thinking while disconnected.",
+    }]);
+    assert.equal(hello.snapshot.notifications.at(-1)?.id, "notice");
+    assert.equal(hello.snapshot.approvals["pending-approval"]?.sessionId, "main");
+    const tui = new TuiStore();
+    tui.applyHello(hello);
+    const desktop = new DesktopStore();
+    const cursors = { [hello.streamId]: hello.latestSeq };
+    desktop.applyFrame({ version: 1, kind: "snapshot", snapshot: hello.snapshot, cursors });
+    const both = [tui, desktop];
+    for (const store of both) {
+      assert.equal(store.snapshot().streamingText["main"], "First line\nDisconnected line\n");
+      assert.equal(store.snapshot().streamingThinking["main"], "Thinking while disconnected.");
+      assert.equal(store.snapshot().streamingItems["main"], "answer");
+    }
+
+    sendDelta("text", "Live again.");
+    await waitFor(() => events.some((event) => event.type === "transcript.delta"));
+    assert.deepEqual(events.map((event) => event.type), ["transcript.delta"]);
+    assert.equal(events[0]?.seq, hello.latestSeq + 1);
+    const apply = (event: EventEnvelope) => { tui.applyEvent(event); desktop.applyFrame({ version: 1, kind: "event", event }); };
+    for (const event of events) apply(event);
+    for (const store of both) assert.equal(store.snapshot().streamingText["main"], "First line\nDisconnected line\nLive again.");
+    events = [];
+    runtime.finishAll();
+    await waitFor(() => events.some((event) => event.type === "run.settled"));
+    for (const event of events) apply(event);
+    for (const store of both) {
+      assert.equal(store.snapshot().streamingText["main"], undefined);
+      assert.equal(store.snapshot().streamingThinking["main"], undefined);
+      assert.deepEqual(store.snapshot().kernel.sessions["main"]?.messages.map(({ text }) => text), ["synthetic work", "fake reply"]);
+    }
+    await client.close();
+    assert.equal((await client.connect()).snapshot.activeTranscripts, undefined);
   });
 });
 

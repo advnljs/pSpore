@@ -158,8 +158,8 @@ export class PsporeDaemon {
     let indexing: IndexService | undefined;
     let daemon: PsporeDaemon | undefined;
     const startedAt = clock().toISOString();
-    const kernel = new KernelLoop((effect) => {
-      if (effect.type === "client.broadcast") gateway?.publish(effect.event);
+    const kernel = new KernelLoop((effect, state) => {
+      if (effect.type === "client.broadcast") gateway?.publish(effect.event, state);
     });
 
     try {

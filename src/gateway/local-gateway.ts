@@ -3,6 +3,7 @@ import type { Socket } from "node:net";
 
 import type { KernelState, PublicKernelEvent } from "../kernel/state.js";
 import { listenLocalTransport } from "../platform/local-transport.js";
+import { ACTIVE_TRANSCRIPTS_CAPABILITY, ActiveTranscripts } from "../protocol/active-transcripts.js";
 import { CommandError } from "../protocol/errors.js";
 import { boundPublishedValue, measurePublishedValue } from "../protocol/limits.js";
 import {
@@ -108,6 +109,7 @@ export class LocalGateway {
   readonly #idFactory: () => string;
   readonly #onWarning: (message: string) => void;
   readonly #connections = new Set<ConnectionState>();
+  readonly #activeTranscripts = new ActiveTranscripts();
   readonly #replay: Array<{ envelope: EventEnvelope; cost: number }> = [];
   #replayBytes = 0;
   readonly #commandCache = new Map<string, ResponseEnvelope>();
@@ -116,6 +118,7 @@ export class LocalGateway {
   #closeServer: (() => Promise<void>) | undefined;
   #starting = false;
   #seq = 0;
+  #publishedSnapshot: KernelState | undefined;
 
   constructor(options: LocalGatewayOptions) {
     this.#socketPath = options.socketPath;
@@ -148,9 +151,11 @@ export class LocalGateway {
     }
   }
 
-  publish(event: PublicKernelEvent): EventEnvelope {
+  publish(event: PublicKernelEvent, snapshot?: KernelState): EventEnvelope {
     const bounded = measurePublishedValue(event.payload);
     const envelope = toEventEnvelope({ ...event, payload: bounded.value }, this.#streamId, ++this.#seq);
+    this.#publishedSnapshot = snapshot;
+    this.#activeTranscripts.accept(envelope);
     if (event.durable) {
       this.#replay.push({ envelope, cost: bounded.cost });
       this.#replayBytes += bounded.cost;
@@ -249,6 +254,14 @@ export class LocalGateway {
     connection.supportsServerFrameChunks = hello.capabilities.includes(SERVER_FRAME_CHUNKS_CAPABILITY);
     const cursor = hello.cursors[this.#streamId] ?? 0;
     const oldest = this.#replay[0]?.envelope.seq ?? this.#seq + 1;
+    const capabilities = [PROMPT_CORRELATION_CAPABILITY, ACTIVE_TRANSCRIPTS_CAPABILITY]
+      .filter((capability) => hello.capabilities.includes(capability));
+    const resumesFromSnapshot = capabilities.includes(ACTIVE_TRANSCRIPTS_CAPABILITY);
+    // The published kernel state and the live cache share the same cursor.
+    // Reading a newer reduction before its broadcast could include a finished
+    // message both in the snapshot and in the first event after the hello.
+    const snapshot = boundPublishedValue((resumesFromSnapshot ? this.#publishedSnapshot : undefined) ?? this.#snapshot());
+    const activeTranscripts = resumesFromSnapshot ? this.#activeTranscripts.snapshot(snapshot.sessions) : [];
     const acknowledgement: ServerHelloFrame = {
       v: PROTOCOL_VERSION,
       kind: "hello_ack",
@@ -258,15 +271,16 @@ export class LocalGateway {
       streamId: this.#streamId,
       latestSeq: this.#seq,
       replayFromSeq: oldest,
-      ...(hello.capabilities.includes(PROMPT_CORRELATION_CAPABILITY)
-        ? { capabilities: [PROMPT_CORRELATION_CAPABILITY] } : {}),
+      ...(capabilities.length === 0 ? {} : { capabilities }),
       // An unbounded snapshot is the one frame a client can never skip: it
       // rides on every reconnect, so a client that rejects it once rejects it
       // forever. Bounding it here keeps a huge session recoverable.
-      snapshot: boundPublishedValue(this.#snapshot()),
+      snapshot: activeTranscripts.length === 0 ? snapshot : { ...snapshot, activeTranscripts },
     };
     this.#write(connection, acknowledgement);
-    if (cursor >= oldest - 1) {
+    // Snapshot clients resume after latestSeq. Replaying older approvals or
+    // notifications would deliver side effects already represented by state.
+    if (!resumesFromSnapshot && cursor >= oldest - 1) {
       for (const entry of this.#replay) {
         if (entry.envelope.seq > cursor) this.#write(connection, entry.envelope);
       }

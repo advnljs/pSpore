@@ -1,5 +1,11 @@
 # Overall Progress
 
+## 2026-12-02 14:55 CST — 流式回复中途重连候选
+
+- 网关在独立分支同步保留最近的活跃回复，桌面与 TUI 重连时通过原有握手恢复断线期间正文，随后按相同游标接收新进度。兼容验证覆盖旧端回放、通知及审批的快照恢复、无重复文字与终态校正。
+- 主要修改 `src/gateway/local-gateway.ts`、`src/protocol/active-transcripts.ts`、`src/desktop/daemon-bridge.ts`、`src/ui/shared/protocol-state.ts` 与 `src/ui/tui/tui-app.ts`。更新协议模块说明和用户验收标准。
+- Linux ARM64 的 `TZ=UTC npm run check` 通过，413 项成功，11 项按平台跳过。独立工作树已编译。正式桌面和 TUI 的跨平台中途重连由独立验收负责。
+
 ## 2026-12-02 14:31 CST — GitHub 下载列表按系统和 CPU 架构显示
 
 - 已更新 v0.1.58 全部 16 个资产的显示元数据和发布说明。逐一验证 GitHub 公共下载列表中的文字等于实际文件名，资产 ID、下载地址、文件大小和 SHA-256 均与修改前一致。
