@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { app, BrowserWindow, dialog } from "electron";
 
 import { captureRendererDiagnostics, runDesktopSmokeStep, waitFor, waitForRenderer } from "./renderer-diagnostics.js";
+import { matchesUpgradeQuit, upgradeQuitRequest } from "./upgrade-quit.js";
 import { DESKTOP_ICON } from "./security.js";
 import { connectNativeStartup } from "./native-startup.js";
 import { initialInterfaceLocale, interfaceLocale, mt, readRememberedLocale } from "./main-i18n.js";
@@ -51,8 +52,20 @@ app.on("before-quit", (event) => {
 process.once("SIGINT", () => shutdown(0));
 process.once("SIGTERM", () => shutdown(0));
 
-if (arguments_.smokeDirectory || app.requestSingleInstanceLock()) {
-  app.on("second-instance", focusDesktop);
+const upgradeQuit = process.platform === "win32" && app.isPackaged
+  ? upgradeQuitRequest(process.argv, process.execPath) : undefined;
+if (upgradeQuit) {
+  // If the original exited already, relinquish the newly acquired lock and exit.
+  app.requestSingleInstanceLock(upgradeQuit);
+  app.exit(0);
+} else if (arguments_.smokeDirectory || app.requestSingleInstanceLock()) {
+  app.on("second-instance", (_event, _argv, _cwd, data) => {
+    if (process.platform === "win32" && app.isPackaged && typeof data === "object" && data !== null && "action" in data && data.action === "quit-for-upgrade") {
+      if (matchesUpgradeQuit(data, process.pid, process.execPath)) shutdown(0);
+      return;
+    }
+    focusDesktop();
+  });
   runDesktopSmokeStep(windowsSmoke, "Wait for Electron to start", () => app.whenReady()).then(async () => {
     installSessionSecurity();
     initialInterfaceLocale(app.getLocale(), await readRememberedLocale(app.getPath("userData")));

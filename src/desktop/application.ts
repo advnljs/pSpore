@@ -1,5 +1,5 @@
 import { mkdir, stat, writeFile } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { app, BrowserWindow, dialog, ipcMain, screen, type IpcMainInvokeEvent, type WebContents } from "electron";
@@ -353,6 +353,13 @@ export async function startDesktop(options: DesktopArguments, startupWindow: Des
     startup.close();
   });
   if (shuttingDown) return;
+  const localAppData = process.env["LOCALAPPDATA"];
+  if (process.platform === "win32" && app.isPackaged && !options.smokeDirectory && localAppData) {
+    const installation = dirname(process.execPath);
+    void import("../platform/windows-portable-installation.js")
+      .then(({ rememberPortableInstallation }) => rememberPortableInstallation(localAppData, installation))
+      .catch((error: unknown) => process.stderr.write(`Could not record the portable installation: ${String(error)}\n`));
+  }
   await connectDesktopBackend(target, windowsSmoke);
   const daemonBridge = bridge;
   if (shuttingDown || !daemonBridge) return;

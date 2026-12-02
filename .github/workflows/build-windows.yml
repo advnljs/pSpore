@@ -25,6 +25,10 @@ jobs:
       - name: Check Windows overlay validation and rollback before building
         run: node --test scripts/windows/overlay.test.mjs
 
+      - name: Find existing Windows portable installations
+        shell: powershell
+        run: .\scripts\windows\overlay-discovery.test.ps1
+
       - name: Check native Windows paths, storage, IPC, and tools
         run: |
           npm ci --ignore-scripts
