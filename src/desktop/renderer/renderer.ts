@@ -107,7 +107,7 @@ interface SessionRowView {
 }
 let sessionRows = new Map<string, SessionRowView>();
 let lastSessionStatus = "";
-let lastActivitySignature = "";
+const activityCards = new Map<string, ReturnType<typeof createActivityCard>>();
 let lastReferenceCount = 0;
 let indexingDirectories: string[] = [];
 /** Session whose delete control is armed, so a stray click cannot destroy history. */
@@ -197,7 +197,15 @@ type MessageAddress = { id: string } | { index: number };
  */
 const fullMessageTexts = new Map<string, string>();
 const loadingFullText = new Set<string>();
-const processViews = new Map<string, { node: HTMLElement; details: HTMLDetailsElement; summary: HTMLElement; body: HTMLElement; active: boolean }>();
+interface ProcessView {
+  node: HTMLElement;
+  details: HTMLDetailsElement;
+  summary: HTMLElement;
+  body: HTMLElement;
+  active: boolean;
+  calls: Map<string, ReturnType<typeof createToolCard>>;
+}
+const processViews = new Map<string, ProcessView>();
 /** Kept separately from the DOM cache so scrolling does not reset disclosure. */
 const disclosureStates = new Map<string, boolean>();
 
@@ -1425,7 +1433,10 @@ function renderHeader(snapshot: DesktopStoreSnapshot): void {
   const connection = snapshot.stableConnection;
   elements.connectionBadge.className = `connection-badge ${connection.phase}`;
   elements.connectionBadge.dataset["reconnecting"] = snapshot.reconnecting ? "true" : "false";
-  elements.connectionBadge.replaceChildren(element("i"), text(connection.phase === "connected" ? "ONLINE" : connection.phase.toUpperCase()));
+  const badgeLabel = connection.phase === "connected" ? "ONLINE" : connection.phase.toUpperCase();
+  if (elements.connectionBadge.textContent?.trim() !== badgeLabel) {
+    elements.connectionBadge.replaceChildren(element("i"), text(badgeLabel));
+  }
   if (lastConnectionPhase && connection.phase !== lastConnectionPhase) pulseStatus(elements.connectionBadge);
   lastConnectionPhase = connection.phase;
   setReconnectingPulse(elements.connectionBadge, snapshot.reconnecting);
@@ -1635,6 +1646,7 @@ function renderConversation(snapshot: DesktopStoreSnapshot): void {
   const previousEnd = transcriptState.end;
   if (sessionChanged) {
     if (transcriptState.measureFrame !== undefined) cancelAnimationFrame(transcriptState.measureFrame);
+    transcriptState.measureFrame = undefined;
     transcriptState.heights = new VirtualHeightIndex(180);
     transcriptState.nodes.clear();
     processViews.clear();
@@ -1685,14 +1697,15 @@ function renderConversation(snapshot: DesktopStoreSnapshot): void {
   const viewportHeight = Math.max(1, transcript.clientHeight);
   // A held selection outranks the tail: scrolling under a drag would keep
   // changing what is selected, which is what made copying mid-reply impossible.
-  const shouldPin = transcriptState.followTail && !hasTranscriptSelection();
+  const heldNode = sessionChanged ? undefined : heldTranscriptNode();
+  const shouldPin = transcriptState.followTail && !heldNode;
   const scrollTop = shouldPin
     ? Math.max(0, transcriptState.heights.totalSize() - viewportHeight)
     : transcript.scrollTop;
   // An item holding a selection stays rendered even when the window drifts off
   // it: dropping its element is the one way left to collapse a selection the
   // reader is still dragging.
-  const heldIndex = Number(selectedTranscriptNode()?.dataset["virtualIndex"] ?? Number.NaN);
+  const heldIndex = Number(heldNode?.dataset["virtualIndex"] ?? Number.NaN);
   const range = transcriptState.heights.range(
     scrollTop,
     viewportHeight,
@@ -1784,7 +1797,7 @@ function cacheMessageNode(key: string, node: HTMLElement): HTMLElement {
 }
 
 function scheduleTranscriptMeasurement(): void {
-  if (transcriptState.measureFrame !== undefined) cancelAnimationFrame(transcriptState.measureFrame);
+  if (transcriptState.measureFrame !== undefined) return;
   transcriptState.measureFrame = requestAnimationFrame(() => {
     transcriptState.measureFrame = undefined;
     let changed = false;
@@ -1794,7 +1807,7 @@ function scheduleTranscriptMeasurement(): void {
       const margin = Number.parseFloat(getComputedStyle(node).marginBottom) || 0;
       changed = transcriptState.heights.update(key, node.offsetHeight + margin) || changed;
     }
-    if (transcriptState.followTail && !hasTranscriptSelection()) {
+    if (transcriptState.followTail && !heldTranscriptNode()) {
       elements.transcript.scrollTo({ top: elements.transcript.scrollHeight, behavior: "auto" });
     }
     if (changed) scheduleTranscriptRender();
@@ -1820,14 +1833,14 @@ function sizeSpacer(spacer: HTMLElement, height: number): HTMLElement {
 }
 
 /**
- * True while the reader is holding a selection inside the transcript.
- *
- * Following the tail then would drag the viewport out from under them mid-drag,
- * so the pin stands down until the selection collapses — which a click anywhere
- * does.
+ * Keep the reader's selection or focused disclosure mounted while results arrive.
  */
-function hasTranscriptSelection(): boolean {
-  return selectedTranscriptNode() !== undefined;
+function heldTranscriptNode(): HTMLElement | undefined {
+  const selected = selectedTranscriptNode();
+  if (selected) return selected;
+  const focus = document.activeElement;
+  return focus && elements.transcript.contains(focus)
+    ? focus.closest<HTMLElement>("[data-virtual-index]") ?? undefined : undefined;
 }
 
 /** The rendered message the reader's selection starts in, if it is in the transcript. */
@@ -1874,7 +1887,7 @@ function renderProcess(row: Extract<ConversationRow, { kind: "process" }>, searc
     details.open = disclosureStates.get(`${stateKey}:${row.active}`) ?? row.active;
     details.append(summary, body);
     node.append(details);
-    view = { node, details, summary, body, active: row.active };
+    view = { node, details, summary, body, active: row.active, calls: new Map() };
     const current = view;
     details.addEventListener("toggle", () => {
       rememberDisclosure(`${stateKey}:${current.active}`, details.open);
@@ -1889,7 +1902,9 @@ function renderProcess(row: Extract<ConversationRow, { kind: "process" }>, searc
   }
   if (view.active !== row.active) {
     view.active = row.active;
-    view.details.open = disclosureStates.get(`${stateKey}:${row.active}`) ?? row.active;
+    if (!(view.details.open && heldTranscriptNode() === view.node)) {
+      view.details.open = disclosureStates.get(`${stateKey}:${row.active}`) ?? row.active;
+    }
   }
   const calls = row.entries.flatMap(({ message }) => message.toolCalls ?? []);
   const ids = new Set(calls.map((call) => call.id));
@@ -1906,25 +1921,38 @@ function renderProcess(row: Extract<ConversationRow, { kind: "process" }>, searc
   // A completed run can contain hundreds of steps; mount them only on demand.
   if (!view.details.open) {
     reconcileChildren(view.body, []);
+    view.calls.clear();
     return view.node;
   }
   const children: HTMLElement[] = [];
+  // A long open group can outgrow the off-screen message cache. Keep its
+  // mounted text and tool controls in place while new results arrive.
+  const mounted = new Map(Array.from(view.body.children, (child) => {
+    const node = child as HTMLElement;
+    return [node.dataset["stepKey"], node] as const;
+  }));
+  const addMessage = (entry: { message: RuntimeMessage; index: number }) => {
+    const key = messageVirtualKey(entry.message, entry.index);
+    const node = mounted.get(key) ?? cachedEntry(entry);
+    node.dataset["stepKey"] = key;
+    children.push(node);
+  };
+  for (const id of view.calls.keys()) if (!ids.has(id)) view.calls.delete(id);
   for (const entry of row.entries) {
     const message = entry.message;
     if (isToolMessage(message)) {
-      if (!message.toolCallId || !ids.has(message.toolCallId)) children.push(cachedEntry(entry));
+      if (!message.toolCallId || !ids.has(message.toolCallId)) addMessage(entry);
       continue;
     }
-    if (message.thinking || message.text.trim()) children.push(cachedEntry({ ...entry, message: { ...message, toolCalls: [] } }));
+    if (message.thinking || message.text.trim()) addMessage({ ...entry, message: { ...message, toolCalls: [] } });
     for (const call of message.toolCalls ?? []) {
-      const result = results.get(call.id);
-      const key = `call:${call.id}:${textFingerprint(call.input)}:${result ? messageVirtualKey(result.message, result.index) : row.active}`;
-      let card = transcriptState.nodes.get(key);
+      let card = view.calls.get(call.id);
       if (!card) {
-        card = renderToolCall(call, result?.message, result ? (result.message.id ? { id: result.message.id } : { index: result.index }) : undefined, row.active);
-        cacheMessageNode(key, card);
+        card = createToolCard(call.id);
+        view.calls.set(call.id, card);
       }
-      children.push(card);
+      card.update(call, results.get(call.id), row.active);
+      children.push(card.node);
     }
   }
   for (const child of children) {
@@ -1937,46 +1965,74 @@ function renderProcess(row: Extract<ConversationRow, { kind: "process" }>, searc
   return view.node;
 }
 
-function renderToolCall(call: RuntimeToolCall, result: RuntimeMessage | undefined, address: MessageAddress | undefined, active: boolean): HTMLElement {
-  const card = element("section", "tool-call");
+function setTextIfChanged(node: Node, value: string): void {
+  if (node.textContent !== value) node.textContent = value;
+}
+
+function createToolCard(id: string) {
+  const node = element("section", "tool-call");
   const details = document.createElement("details");
-  const stateKey = `${transcriptState.sessionId}:tool:${call.id}`;
-  details.open = disclosureStates.get(stateKey) ?? !result;
+  const stateKey = `${transcriptState.sessionId}:tool:${id}`;
+  // Keep the live action visible in its summary without opening and closing
+  // potentially very long arguments on every tool start and completion.
+  details.open = disclosureStates.get(stateKey) ?? false;
   const summary = element("summary", "tool-call-summary");
   const name = element("strong", "tool-call-name");
-  name.textContent = call.name;
-  name.title = call.name;
   const target = element("span", "tool-call-target");
-  target.textContent = toolCallSummary(call);
-  target.title = target.textContent;
-  const status = element("span", `tool-call-status${result?.isError ? " error" : ""}`);
-  status.textContent = result ? (result.isError ? t("失败") : t("完成")) : active ? t("执行中") : t("未完成");
+  const status = element("span", "tool-call-status");
   summary.append(name, target, status);
   const inputLabel = element("div", "tool-section-label");
   inputLabel.textContent = t("输入");
   const input = element("pre", "tool-call-input");
-  input.textContent = call.input;
   details.append(summary, inputLabel, input);
-  if (result) {
-    const label = element("div", "tool-section-label");
-    label.textContent = t("输出");
-    const output = element("pre", "tool-call-output");
-    output.textContent = result.text || t("（无输出）");
-    details.append(label, output);
-    const truncation = publishedTextTruncation(result.text);
-    if (truncation && address) details.append(truncationNotice(address, truncation));
-  }
-  // Only a reader's own click is remembered. A running call opens itself, and
-  // remembering that would keep every finished call expanded.
-  summary.addEventListener("click", () => {
-    // The click opens or closes the card after its listeners have run.
-    setTimeout(() => rememberDisclosure(stateKey, details.open), 0);
-  });
+  const outputLabel = element("div", "tool-section-label");
+  outputLabel.textContent = t("输出");
+  const output = element("pre", "tool-call-output");
+  let resultKey: string | undefined;
+  let truncation: HTMLElement | undefined;
+  let receipt: HTMLElement | undefined;
+  summary.addEventListener("click", () => rememberDisclosure(stateKey, !details.open));
   details.addEventListener("toggle", () => scheduleTranscriptMeasurement());
-  card.append(details);
-  // Preserve the document action even when the raw tool input/output is closed.
-  if (result && parseArticleReceipt(result.text)) card.append(renderMessage(result, address ?? { index: 0 }));
-  return card;
+  node.append(details);
+  return {
+    node,
+    update(call: RuntimeToolCall, entry: { message: RuntimeMessage; index: number } | undefined, active: boolean) {
+      if (name.title !== call.name || input.textContent !== call.input) {
+        name.title = call.name;
+        setTextIfChanged(name, call.name);
+        target.title = toolCallSummary(call);
+        setTextIfChanged(target, target.title);
+        setTextIfChanged(input, call.input);
+      }
+      const result = entry?.message;
+      status.classList.toggle("error", Boolean(result?.isError));
+      setTextIfChanged(status, result ? (result.isError ? t("失败") : t("完成")) : active ? t("执行中") : t("未完成"));
+      const key = entry && messageVirtualKey(entry.message, entry.index);
+      if (key === resultKey) return;
+      resultKey = key;
+      truncation?.remove();
+      receipt?.remove();
+      truncation = undefined;
+      receipt = undefined;
+      if (!result || !entry) {
+        outputLabel.remove();
+        output.remove();
+        return;
+      }
+      setTextIfChanged(output, result.text || t("（无输出）"));
+      if (!output.parentNode) details.append(outputLabel, output);
+      const address = result.id ? { id: result.id } : { index: entry.index };
+      const cut = publishedTextTruncation(result.text);
+      if (cut) {
+        truncation = truncationNotice(address, cut);
+        details.append(truncation);
+      }
+      if (parseArticleReceipt(result.text)) {
+        receipt = renderMessage(result, address);
+        node.append(receipt);
+      }
+    },
+  };
 }
 
 function textFingerprint(value: string): string {
@@ -2316,43 +2372,49 @@ function createStreamingView(): StreamingView {
   };
 }
 
+function createActivityCard() {
+  const node = element("article", "activity-card");
+  const header = element("header");
+  const title = element("b");
+  const dot = element("span", "state-dot");
+  const label = document.createTextNode("");
+  title.append(dot, label);
+  const time = document.createElement("time");
+  header.append(title, time);
+  const summary = element("p");
+  const details = document.createElement("details");
+  const toggle = element("summary");
+  toggle.textContent = t("查看已折叠详情");
+  const pre = element("pre", "activity-detail");
+  details.append(toggle, pre);
+  node.append(header, summary, details);
+  return { node, dot, label, time, summary, details, pre };
+}
+
 function renderActivities(activities: readonly DesktopActivity[]): void {
   tweenMetric(elements.activityCount, activities.length, String);
-  const cards = activities.slice(-12).reverse().map((activity) => {
-    const card = element("article", "activity-card");
-    card.dataset["status"] = activity.status;
-    const header = element("header");
-    const title = element("b");
-    const state = element("span", `state-dot ${activity.status}`);
-    state.setAttribute("aria-label", activity.status);
-    title.append(state, text(activity.type.startsWith("tool.") && activity.toolName ? `${activity.toolName} · ${activity.label}` : activity.label));
-    const time = element("time") as HTMLTimeElement;
-    time.textContent = clockTime(activity.ts);
-    time.dateTime = activity.ts;
-    header.append(title, time);
-    card.append(header);
-    const summary = element("p");
-    summary.textContent = `${activity.summary}${activity.resultSummary ? ` · ${activity.resultSummary}` : ""}${activity.sessionId ? t(" · 会话 {id}", { id: shortId(activity.sessionId) }) : ""}`;
-    card.append(summary);
-    if (activity.detail) {
-      const details = element("details");
-      const summary = element("summary");
-      summary.textContent = t("查看已折叠详情");
-      const pre = element("pre", "activity-detail");
-      pre.textContent = activity.detail;
-      details.append(summary, pre);
-      card.append(details);
+  const recent = activities.slice(-12).reverse();
+  const visible = new Set(recent.map((activity) => activity.id));
+  for (const id of activityCards.keys()) if (!visible.has(id)) activityCards.delete(id);
+  const nodes = recent.map((activity) => {
+    let view = activityCards.get(activity.id);
+    if (!view) {
+      view = createActivityCard();
+      activityCards.set(activity.id, view);
     }
-    return card;
+    view.node.dataset["status"] = activity.status;
+    view.dot.className = `state-dot ${activity.status}`;
+    view.dot.setAttribute("aria-label", activity.status);
+    setTextIfChanged(view.label, activity.type.startsWith("tool.") && activity.toolName ? `${activity.toolName} · ${activity.label}` : activity.label);
+    setTextIfChanged(view.time, clockTime(activity.ts));
+    view.time.dateTime = activity.ts;
+    setTextIfChanged(view.summary, `${activity.summary}${activity.resultSummary ? ` · ${activity.resultSummary}` : ""}${activity.sessionId ? t(" · 会话 {id}", { id: shortId(activity.sessionId) }) : ""}`);
+    view.details.hidden = !activity.detail;
+    setTextIfChanged(view.pre, activity.detail ?? "");
+    return view.node;
   });
-  elements.activityList.replaceChildren(...(cards.length ? cards : [emptyList(t("暂无活动事件"))]));
-  // The inspector re-renders on every frame; only animate when the set changed,
-  // otherwise a streaming run would restart the stagger dozens of times a second.
-  const signature = activities.slice(-12).map((activity) => `${activity.id}:${activity.status}`).join("|");
-  if (signature !== lastActivitySignature) {
-    if (lastActivitySignature && cards.length) revealListItems(cards, { distance: 6, maxStagger: 8 });
-    lastActivitySignature = signature;
-  }
+  if (!nodes.length && elements.activityList.firstElementChild?.classList.contains("empty-list")) return;
+  reconcileChildren(elements.activityList, nodes.length ? nodes : [emptyList(t("暂无活动事件"))]);
 }
 
 /**

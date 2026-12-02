@@ -51,7 +51,25 @@ export async function exerciseConversation(target, base, output) {
     await wait(`document.querySelector('.process-details')?.open === true && document.querySelectorAll('.tool-call').length === 2`);
     await wait(`document.querySelector('.tool-call:last-child .tool-call-input')?.textContent.includes('conversation-regression')`);
     await capture("running");
-    messages.push({ role: "toolResult", text: "测试失败：fixture assertion", toolCallId: "conversation-shell", toolName: "shell", isError: true }, { role: "assistant", text: "检查结束：已定位测试失败原因。", thinking: "整理结果并给出下一步。" });
+    await wait(`document.querySelector('.tool-call:last-child details')?.open === false`);
+    await target.webContents.executeJavaScript(`(async () => {
+    const summary = document.querySelector('.tool-call:last-child summary');
+    summary.click();
+    summary.focus();
+    summary.scrollIntoView({block: 'center'});
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    summary.dataset.probeTop = String(summary.getBoundingClientRect().top);
+  })()`);
+    messages.push({ role: "toolResult", text: "测试失败：fixture assertion", toolCallId: "conversation-shell", toolName: "shell", isError: true });
+    publish(true);
+    await wait(`document.querySelector('.tool-call-status.error')?.textContent === '失败'`);
+    await wait(`(() => {
+    const summary = document.querySelector('summary[data-probe-top]');
+    return summary && document.activeElement === summary && summary.closest('details').open
+      && Math.abs(summary.getBoundingClientRect().top - Number(summary.dataset.probeTop)) <= 2;
+  })()`);
+    await target.webContents.executeJavaScript(`document.activeElement.blur()`);
+    messages.push({ role: "assistant", text: "检查结束：已定位测试失败原因。", thinking: "整理结果并给出下一步。" });
     publish(false);
     await wait(`document.querySelector('.process-details')?.open === false && document.querySelector('#transcript')?.textContent.includes('检查结束')`);
     await wait(`document.querySelectorAll('.process-body .tool-call').length === 0`);

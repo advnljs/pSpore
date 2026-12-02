@@ -1,5 +1,9 @@
 # Module: Electron Desktop
 
+## 2026-12-02 连续工具调用的阅读位置
+
+`src/desktop/renderer/renderer.ts` 在每个已展开的过程组内按调用 ID 保留工具卡，活动栏按活动 ID 更新最近的项目。工具摘要默认收起，状态、输入与结果就地更新。用户展开的卡片和选中的内容在结算时仍可阅读；虚拟列表在当前会话内保留焦点行，并在下一帧统一测量。回归在 `src/desktop/conversation-smoke.ts` 与 `src/desktop/application.ts` 的 Electron 场景。
+
 ## 2026-12-02 唤醒进度条
 
 `application.ts` 在工作区与后台连接步骤之间发送真实阶段，`renderer/renderer.ts` 复用稳定连接状态，显示有文字标签的进行中进度条。启用减少动态效果时显示静止的轨道标记。连接、启动失败和重试状态与现有草稿和发送逻辑独立；`scripts/electron-smoke.mjs` 的提前输入用例覆盖了连接前后进度。

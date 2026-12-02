@@ -562,7 +562,7 @@ async function runSmoke(target, daemonBridge, outputDirectory, fixture) {
         const cursors = { ...base.cursors, "desktop-smoke": 10 };
         fixtureState = createDesktopSmokeState(base.snapshot, false);
         sendFrame(target, { version: 1, kind: "snapshot", snapshot: fixtureState, cursors });
-        sendFrame(target, smokeEvent(11, "tool.started", { sessionId: "main", toolCallId: "smoke-tool-1", toolName: "shell", command: "npm run check" }));
+        sendFrame(target, smokeEvent(11, "tool.started", { sessionId: "main", toolCallId: "smoke-tool-1", toolName: "shell", input: { command: "npm run check" } }));
         await waitForRenderer(target, "Boolean(document.querySelector('#message-queue [data-queue-mode=direct]'))", 5_000);
         directQueueVisibleBeforeToolCompletion = true;
         // A tool is running and nothing is streaming yet: the state that used to
@@ -573,13 +573,21 @@ async function runSmoke(target, daemonBridge, outputDirectory, fixture) {
             .catch(() => undefined);
         runActivity.toolPhase = await target.webContents.executeJavaScript("document.querySelector('#run-activity')?.dataset.phase ?? 'hidden'");
         runActivity.toolLabel = await target.webContents.executeJavaScript("document.querySelector('#run-activity-label')?.textContent ?? ''");
+        await waitForRenderer(target, "Boolean(document.querySelector('#activity-list [data-status=running] details:not([hidden])'))", 5_000);
+        await target.webContents.executeJavaScript(`(() => {
+      const details = document.querySelector('#activity-list [data-status=running] details');
+      details.querySelector('summary').click();
+      details.dataset.stabilityProbe = 'open';
+    })()`);
         sendFrame(target, smokeEvent(12, "tool.completed", {
             sessionId: "main",
             toolCallId: "smoke-tool-1",
             toolName: "shell",
             status: "succeeded",
-            output: Array.from({ length: 80 }, (_, index) => `verification line ${index + 1}: pass`).join("\n"),
+            result: Array.from({ length: 80 }, (_, index) => `verification line ${index + 1}: pass`).join("\n"),
         }));
+        await waitForRenderer(target, "document.querySelector('#activity-list [data-status=succeeded] details[data-stability-probe]')?.open === true", 5_000);
+        await target.webContents.executeJavaScript("document.querySelector('#activity-list details[data-stability-probe] > summary').click()");
         sendFrame(target, {
             version: 1,
             kind: "delta",
