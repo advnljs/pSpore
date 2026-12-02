@@ -181,10 +181,10 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $draft -cne 'true') { throw 'Expected a draft release' }
           $base = "release-dist/windows-x64-pspore-desktop-$env:VERSION"
           gh release upload $env:RELEASE_TAG `
-            "$base.zip#Windows 10 x64 - Portable desktop preview" `
-            "$base.zip.sha256#Windows 10 x64 - Full desktop SHA-256" `
-            "$base-overlay.zip#Windows 10 x64 - Overlay upgrade" `
-            "$base-overlay.zip.sha256#Windows 10 x64 - Overlay SHA-256"
+            "$base.zip" `
+            "$base.zip.sha256" `
+            "$base-overlay.zip" `
+            "$base-overlay.zip.sha256"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload the Windows desktop and overlay ZIPs and checksums

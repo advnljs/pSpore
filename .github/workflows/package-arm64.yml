@@ -288,12 +288,12 @@ jobs:
           # `--repo` keeps gh from resolving the repository through git, whose
           # ownership of this checkout differs from the user running this step.
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" \
-            "linux-arm64-pspore-desktop-${VERSION}.zip#ARM64 / Kylin V10 - Full desktop package" \
-            "linux-arm64-pspore-desktop-${VERSION}.zip.sha256#ARM64 / Kylin V10 - Full desktop SHA-256" \
-            "linux-arm64-pspore-desktop-${VERSION}-overlay.zip#ARM64 / Kylin V10 - Overlay upgrade" \
-            "linux-arm64-pspore-desktop-${VERSION}-overlay.zip.sha256#ARM64 / Kylin V10 - Overlay SHA-256" \
-            "linux-arm64-pspore-${VERSION}#ARM64 / Kylin V10 - Standalone CLI" \
-            "linux-arm64-pspore-${VERSION}.sha256#ARM64 / Kylin V10 - CLI SHA-256" \
+            "linux-arm64-pspore-desktop-${VERSION}.zip" \
+            "linux-arm64-pspore-desktop-${VERSION}.zip.sha256" \
+            "linux-arm64-pspore-desktop-${VERSION}-overlay.zip" \
+            "linux-arm64-pspore-desktop-${VERSION}-overlay.zip.sha256" \
+            "linux-arm64-pspore-${VERSION}" \
+            "linux-arm64-pspore-${VERSION}.sha256" \
             --clobber
 
       # A preview download for whoever wants this commit's ARM64 build. The run's

@@ -91,14 +91,16 @@ test("release publishes a draft only after all platforms verify, without build a
     assert.ok(workflow.includes(`${target}-pspore-desktop-\${VERSION}-overlay.zip`), `release must verify the ${target} overlay`);
   }
   assert.match(windows, /verify-archives\.py[\s\S]*覆盖升级\.cmd[\s\S]*gh release upload/);
-  assert.match(windows, /\$base-overlay\.zip\.sha256#Windows 10 x64 - Overlay SHA-256/);
-  assert.match(workflow, /x86_64 - Full desktop package/);
-  // Each architecture labels its own assets at upload time, because `gh release
-  // edit` cannot attach labels and re-uploading 800 MB just to add them would
-  // put the traffic back that this change removed.
-  assert.match(arm, /ARM64 \/ Kylin V10 - Full desktop package/);
-  assert.match(workflow, /### ARM64 \/ Kylin V10/);
-  assert.match(workflow, /### x86_64/);
+  assert.match(windows, /"\$base-overlay\.zip\.sha256"/);
+  for (const [uploadWorkflow, expectedFiles] of [[workflow, 6], [arm, 6], [windows, 4]] as const) {
+    const assetArguments = uploadWorkflow.match(/gh release upload[^\n]*\n((?:[ \t]+"[^"\n]+"[^\n]*\n)+)/)?.[1];
+    assert.ok(assetArguments, "expected a literal upload manifest");
+    assert.equal(assetArguments.trim().split("\n").length, expectedFiles);
+    assert.ok(!assetArguments.includes("#"), "a display label would hide the OS-architecture filename");
+  }
+  for (const heading of ["Linux ARM64 (Kylin V10)", "Linux x64 (x86_64)", "Windows x64 (Windows 10)"]) {
+    assert.ok(workflow.includes("### " + heading));
+  }
   // Nothing is visible until every checksum has been checked against the bytes
   // that will publish, which is what undrafting then makes public.
   assert.match(workflow, /needs:[\s\S]*package-x64[\s\S]*package-arm64[\s\S]*package-windows[\s\S]*sha256sum --check[\s\S]*gh release edit "\$TAG"[\s\S]*--draft=false/);

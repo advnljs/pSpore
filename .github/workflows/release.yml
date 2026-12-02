@@ -169,12 +169,12 @@ jobs:
           set -euo pipefail
           cd release-dist
           gh release upload "${GITHUB_REF_NAME}" \
-            "linux-x64-pspore-desktop-${VERSION}.zip#x86_64 - Full desktop package" \
-            "linux-x64-pspore-desktop-${VERSION}.zip.sha256#x86_64 - Full desktop SHA-256" \
-            "linux-x64-pspore-desktop-${VERSION}-overlay.zip#x86_64 - Overlay upgrade" \
-            "linux-x64-pspore-desktop-${VERSION}-overlay.zip.sha256#x86_64 - Overlay SHA-256" \
-            "linux-x64-pspore-${VERSION}#x86_64 - Standalone CLI" \
-            "linux-x64-pspore-${VERSION}.sha256#x86_64 - CLI SHA-256" \
+            "linux-x64-pspore-desktop-${VERSION}.zip" \
+            "linux-x64-pspore-desktop-${VERSION}.zip.sha256" \
+            "linux-x64-pspore-desktop-${VERSION}-overlay.zip" \
+            "linux-x64-pspore-desktop-${VERSION}-overlay.zip.sha256" \
+            "linux-x64-pspore-${VERSION}" \
+            "linux-x64-pspore-${VERSION}.sha256" \
             --clobber
 
   package-arm64:
@@ -272,7 +272,7 @@ jobs:
           NOTES="$(printf '%s\n' \
             "pSpore ${TAG} for Linux ARM64, Linux x86_64 and Windows 10 x64 (preview)." \
             "" \
-            "### ARM64 / Kylin V10" \
+            "### Linux ARM64 (Kylin V10)" \
             "" \
             "- Full install: \`linux-arm64-pspore-desktop-${VERSION}.zip\`" \
             "- Overlay upgrade: \`linux-arm64-pspore-desktop-${VERSION}-overlay.zip\`" \
@@ -280,13 +280,13 @@ jobs:
             "" \
             "Built natively on AArch64 against an Ubuntu 20.04 / glibc 2.31 userspace baseline." \
             "" \
-            "### x86_64" \
+            "### Linux x64 (x86_64)" \
             "" \
             "- Full install: \`linux-x64-pspore-desktop-${VERSION}.zip\`" \
             "- Overlay upgrade: \`linux-x64-pspore-desktop-${VERSION}-overlay.zip\`" \
             "- Standalone CLI: \`linux-x64-pspore-${VERSION}\`" \
             "" \
-            "### Windows 10 x64 preview" \
+            "### Windows x64 (Windows 10)" \
             "" \
             "- Portable desktop: \`windows-x64-pspore-desktop-${VERSION}.zip\`" \
             "- Overlay upgrade: \`windows-x64-pspore-desktop-${VERSION}-overlay.zip\`" \
@@ -300,11 +300,15 @@ jobs:
             "The matching overlay zip contains the verified app payload but no Electron/Chromium runtime." \
             "Extract it, then run \`./覆盖升级.sh /path/to/existing-install\`; incompatible Electron versions or architectures are rejected before changes." \
             "" \
-            "A separately labeled SHA-256 file is provided for every asset." \
+            "Each download has a matching file with the same name and a .sha256 suffix." \
             "The CLI and TUI are also available through the p-spore package on npm.")"
 
           if [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != "true" ]]; then
             echo "Refusing to overwrite immutable GitHub Release ${TAG}; bump the SemVer version first."
+            exit 1
+          fi
+          if [[ "$(gh release view "$TAG" --json assets --jq '[.assets[] | select((.label // "") != "" and .label != .name)] | length')" != "0" ]]; then
+            echo "Release download labels must display the OS-architecture filenames."
             exit 1
           fi
           EDIT_FLAGS=()
