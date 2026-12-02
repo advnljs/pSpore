@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { javascriptDaemonBuildId } from "../dist/service/daemon-build-id.js";
+import { systemdQuote } from "../dist/service/system-service.js";
 
 assert.ok(process.argv[2], "Usage: node scripts/standalone-cli-smoke.mjs STANDALONE_BINARY");
 const source = resolve(process.argv[2]);
@@ -63,29 +64,87 @@ function run(args, input, env) {
 async function verifyServiceBuild() {
   const tools = join(root, "system-tools");
   const config = join(root, "service-config");
+  const control = join(root, "systemd-control");
   await mkdir(tools);
+  await mkdir(control);
+  // The mock models Type=simple: the unit can be active as soon as the child
+  // exists, independently of whether its endpoint or protocol is ready.
   await writeFile(join(tools, "systemctl"), `#!/bin/sh
+state="$PSPORE_SEA_SYSTEMD_FIXTURE"
+[ "$1" = --user ] || exit 1
+running() {
+  IFS= read -r pid < "$state/pid" || return 1
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null
+}
 case "$2" in
-  is-active) printf 'active\\n' ;;
-  is-enabled) printf 'enabled\\n' ;;
-  daemon-reload|restart) ;;
+  is-active)
+    if [ -s "$state/pid" ] && running; then printf 'active\\n'; else printf 'inactive\\n'; exit 3; fi ;;
+  is-enabled)
+    if [ -f "$state/enabled" ]; then printf 'enabled\\n'; else printf 'disabled\\n'; exit 1; fi ;;
+  is-failed) exit 1 ;;
+  daemon-reload) ;;
+  enable)
+    [ "$3" = --now ] || exit 1
+    : > "$state/start"
+    attempts=0
+    until [ -s "$state/pid" ] && running; do
+      [ "$attempts" -lt 500 ] || exit 1
+      attempts=$((attempts + 1))
+      /bin/sleep 0.02
+    done
+    : > "$state/enabled" ;;
+  show)
+    if [ -s "$state/pid" ] && running; then
+      printf 'MainPID=%s\\nActiveState=active\\nResult=success\\n' "$pid"
+    else
+      printf 'MainPID=0\\nActiveState=inactive\\nResult=exit-code\\n'
+    fi ;;
   *) exit 1 ;;
 esac
 `, { mode: 0o700 });
   await writeFile(join(tools, "loginctl"), "#!/bin/sh\nprintf 'yes\\n'\n", { mode: 0o700 });
-  await run(["service", "start"], undefined, { ...process.env, PATH: tools, XDG_CONFIG_HOME: config });
   const units = join(config, "systemd", "user");
-  const [name, ...otherUnits] = await readdir(units);
-  assert.ok(name && otherUnits.length === 0, "The standalone executable wrote one isolated user unit");
   const build = await javascriptDaemonBuildId(fileURLToPath(new URL("../dist", import.meta.url)));
   assert.ok(build, "The checkout provides a complete dist build");
-  const unit = await readFile(join(units, name), "utf8");
-  assert.equal(unit.split("\n", 1)[0], `# pSpore JavaScript build ${build}`);
+  const daemonArgs = ["--home", home, "daemon"];
+  const serviceEnv = { ...process.env, PATH: tools, XDG_CONFIG_HOME: config, PSPORE_SEA_SYSTEMD_FIXTURE: control };
+  let serviceFinished = false;
+  const started = run(["service", "start"], undefined, serviceEnv).finally(() => { serviceFinished = true; });
+  const startAgent = async () => {
+    while (!(await access(join(control, "start")).then(() => true, (error) => {
+      if (error.code !== "ENOENT") throw error;
+      return false;
+    }))) {
+      assert.ok(!serviceFinished, "The service command must request an Agent start");
+      await delay(20);
+    }
+    const [name, ...otherUnits] = await readdir(units);
+    assert.ok(name && otherUnits.length === 0, "The standalone executable wrote one isolated user unit");
+    const unit = await readFile(join(units, name), "utf8");
+    assert.equal(unit.split("\n", 1)[0], `# pSpore JavaScript build ${build}`);
+    assert.ok(unit.split("\n").includes(`ExecStart=${[executable, ...daemonArgs].map(systemdQuote).join(" ")}`));
+    daemon = spawn(executable, daemonArgs, { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+    daemonExit = once(daemon, "close").catch(() => undefined);
+    for (const stream of [daemon.stdout, daemon.stderr]) {
+      stream.setEncoding("utf8").on("data", (chunk) => { daemonOutput += chunk; });
+    }
+    await once(daemon, "spawn");
+    await writeFile(join(control, "pid"), `${daemon.pid}\n`);
+  };
+  try {
+    const [status] = await Promise.all([started, startAgent()]);
+    assert.match(status, /^Active: yes$/m);
+    const endpoint = JSON.parse(await readFile(join(home, "run", "endpoint.json"), "utf8"));
+    assert.equal(endpoint.pid, daemon.pid);
+    assert.equal(endpoint.state, "ready");
+  } catch (error) {
+    throw new Error(`Standalone user service did not become ready\n${error.message}\n${daemonOutput}`, { cause: error });
+  }
 }
 
 let daemon;
 let daemonExit;
-let daemonFailure;
 let daemonOutput = "";
 try {
   // Copy the executable outside the checkout so an adjacent package or
@@ -103,20 +162,7 @@ try {
   assert.match(config, /^API key: configured \(hidden\)/m);
   assert.ok(!config.includes(key), "The CLI does not print the fixture credential");
   await verifyServiceBuild();
-  console.log("    Isolated user unit matches the compiled JavaScript build: OK");
-
-  daemon = spawn(executable, ["--home", home, "daemon"], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
-  daemonExit = once(daemon, "close").catch((error) => { daemonFailure = error; });
-  for (const stream of [daemon.stdout, daemon.stderr]) {
-    stream.setEncoding("utf8").on("data", (chunk) => { daemonOutput += chunk; });
-  }
-  const deadline = Date.now() + timeoutMs;
-  while (!daemonOutput.includes("Socket:")) {
-    if (daemonFailure || daemon.exitCode !== null || daemon.signalCode !== null || Date.now() >= deadline) {
-      throw new Error(`Standalone daemon did not start\n${daemonOutput}`, { cause: daemonFailure });
-    }
-    await delay(50);
-  }
+  console.log("    Isolated user unit matches the compiled JavaScript build and Agent PID: OK");
   assert.match(await run(["status"]), /^Daemon: ready$/m);
   assert.equal(await run(["prompt", prompt]), `${answer}\n`);
   assert.equal(requests, 1);
