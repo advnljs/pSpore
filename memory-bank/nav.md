@@ -4,6 +4,7 @@
 
 - [实体 Win10 与 Linux 验收](cross-platform-acceptance.md) 按共享核心、客户端与系统适配列出各端版本、实测结果及本机原始报告。
 
+- `src/platform/agent-tool-contract.ts` 声明本平台的工具策略能力。`src/protocol/client.ts` 在新任务离开客户端前检查握手，`src/gateway/local-gateway.ts` 回送支持的能力。`src/shell/windows-model-shell.ts` 负责 Windows 模型命令的解释器选择。
 - 共享文件工具和 Windows 通用命令入口位于 `src/tools/core-tools.ts`，解释器适配位于 `src/shell/windows-shell.ts`。通知预览处理见 `src/desktop/notification-model.ts`。
 - 本机 `.cache/win10-gui/evidence/0.1.58/physical-win10/` 包含两端长程和文件一致性记录；`0.1.59/physical-win10/notification-preview` 与 `wake-progress` 包含实体桌面截图。
 

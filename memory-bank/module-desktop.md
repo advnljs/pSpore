@@ -1,5 +1,9 @@
 # Module: Electron Desktop
 
+## 旧后台切换
+
+`DaemonBridge` 从当前连接的握手判断工具兼容性。旧实例仍提供历史、流式输出、审批和取消。横幅的切换按钮在后台空闲时可用。点击后由主进程查询该实例的最新 `status.get`，核对连接、会话队列、运行、审批及子任务，随后使用当前安装的服务入口重启并等待不同实例。旧端保存设置时等显式切换后应用。正式入口的回归在 `test/integration/desktop-daemon-bridge.test.ts`。
+
 ## 2026-12-02 滚轮阅读过程组
 
 `src/desktop/renderer/renderer.ts` 在工具过程结算时保留滚离底部、仍在视口中的展开过程组。焦点可以留在输入框，阅读无需先展开工具卡或选择文字。结算时处于底部的过程组默认收起。真实 Electron 回归在 `src/desktop/conversation-smoke.ts`，核对工具卡的屏幕位置与滚动位置。

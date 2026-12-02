@@ -80,6 +80,8 @@
 
 **升级已有 Windows 版**。下载 `windows-x64-pspore-desktop-版本号-overlay.zip`，单独解压到较短的目录。从系统托盘退出 pSpore，关闭其终端客户端，再在原安装目录运行 `.\pspore.cmd service stop`。双击升级包 `upgrade` 目录里的 `覆盖升级.cmd`，选择包含 `pSpore.exe` 的原安装目录。完成后继续使用原桌面快捷方式。升级程序会检查运行时并保留备份，对话和设置仍在原用户目录。如需还原，在升级包目录的命令提示符中运行 `覆盖升级.cmd --rollback "D:\Apps\pSpore"`，将示例路径换成实际安装目录。若提示运行时不匹配，请用完整包升级。
 
+打开新版本后，如果窗口提示旧后台仍在运行，可以继续查看已有会话、处理审批。任务结束后点击「切换到新版后台」即可继续发新消息。终端用户也可以在新解压目录运行 `.\pspore.cmd service restart`。
+
 Windows 后台进程按需启动，关闭窗口后继续运行，手动停止或注销用户后结束。如果希望登录 Windows 时自动启动，在解压目录运行 `.\pspore.cmd service enable`。运行 `.\pspore.cmd service uninstall` 可移除注册。从源码运行 `npm ci` 和 `npm run package:windows` 可生成完整包和升级包。在已登录的 Windows 桌面运行包内的 `windows-smoke.cmd`，终端会打印截图与报告目录。[详细设计与验收](docs/windows-10.md)
 
 ## 终端版快速开始

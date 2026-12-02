@@ -50,6 +50,8 @@ In the release assets, choose the [Windows 10 x64 portable ZIP (`windows-x64-psp
 
 **Upgrade an existing Windows installation.** Download `windows-x64-pspore-desktop-VERSION-overlay.zip` and extract it to a separate short folder. Exit pSpore from the system tray, close its terminal clients, and run `.\pspore.cmd service stop` from the existing installation. Double-click `Upgrade pSpore.cmd` in the extracted `upgrade` folder and select the folder containing `pSpore.exe`. Reopen your usual shortcut. The updater checks the installed runtimes and keeps a backup. Your conversations and settings stay in your pSpore home. To restore the previous installation, run `"Upgrade pSpore.cmd" --rollback "D:\Apps\pSpore"` from the upgrade folder in Command Prompt. If the runtimes do not match, use the full ZIP.
 
+When a newer desktop app finds an older Agent, you can still read conversations and resolve approvals. Once its tasks finish, use the button in the connection banner to switch to the updated Agent and send new prompts. In the terminal, run `.\pspore.cmd service restart` from the updated portable folder.
+
 The Windows daemon starts on demand and stays available after closing a client, until you stop it or sign out. To start it automatically when you sign in, run `.\pspore.cmd service enable` from the extracted folder. Remove the registration with `.\pspore.cmd service uninstall`. To build both ZIPs, run `npm ci` and `npm run package:windows`. For screenshots and a test report, run `windows-smoke.cmd` in a signed-in Windows desktop. [Windows design and acceptance](docs/windows-10.md)
 
 ## Quick start
