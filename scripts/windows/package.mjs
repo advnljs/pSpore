@@ -164,8 +164,13 @@ async function prepareOverlay(bundle, directory) {
     electronVersion: runtimes.electron.version, nodeVersion: runtimes.node.version, runtimeSha256, files,
   };
   await writeFile(join(directory, "overlay-manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
-  for (const script of ["apply-overlay.mjs", "overlay-layout.mjs"]) {
+  for (const script of ["apply-overlay.mjs", "overlay-layout.mjs", "overlay-processes.mjs"]) {
     await copyFile(join(import.meta.dirname, script), join(directory, script));
+  }
+  for (const script of ["overlay-gui.ps1", "overlay-discovery.ps1"]) {
+    const source = await readFile(join(import.meta.dirname, script), "utf8");
+    // Windows PowerShell 5.1 needs a BOM for UTF-8 text such as the Chinese labels.
+    await writeFile(join(directory, script), "\uFEFF" + source.replace(/^\uFEFF/u, ""));
   }
   const template = await readFile(join(import.meta.dirname, "apply-overlay.cmd"), "utf8");
   const marker = "__PSPORE_EMBEDDED_NODE_SHA256__";
@@ -285,7 +290,7 @@ try {
     "Desktop shortcut: double-click Create Desktop Shortcut.cmd or 创建桌面快捷方式.cmd.",
     "After moving the extracted folder, run it again to update the pSpore shortcut.",
     "For a later compatible release, extract its windows-x64 desktop overlay ZIP separately.",
-    "Exit pSpore from the tray, stop the Agent, then open Upgrade pSpore.cmd and select this installation.",
+    "Open Upgrade pSpore.cmd from the overlay and confirm this installation. The updater can close this installation before applying the upgrade.",
     "Terminal: run .\\pspore.cmd tui or .\\pspore.cmd --help from this folder.",
     "Desktop and terminal share the same background Agent and user data.",
     "Check the Agent with .\\pspore.cmd status and stop it with .\\pspore.cmd service stop.",

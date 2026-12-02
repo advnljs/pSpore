@@ -1,0 +1,380 @@
+[CmdletBinding(DefaultParameterSetName = 'Window')]
+param(
+  [Parameter(Mandatory = $true)][string] $ExpectedNodeSha256,
+  [switch] $Rollback,
+  [Parameter(Mandatory = $true, ParameterSetName = 'Target')][string] $Target,
+  [Parameter(ParameterSetName = 'Target')][switch] $GuiProtocol,
+  [Parameter(ParameterSetName = 'Target')][switch] $CloseRunning
+)
+
+$ErrorActionPreference = 'Stop'
+$utf8 = [Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = $utf8
+
+$zh = [Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'zh'
+function Text-ForWindow([string] $Chinese, [string] $English) {
+  if ($zh) { return $Chinese }
+  return $English
+}
+
+function Get-RuntimeHashWithProgress([string] $Path) {
+  $inputFile = [IO.File]::OpenRead($Path)
+  $hash = [Security.Cryptography.SHA256]::Create()
+  try {
+    $buffer = [byte[]]::new(1MB)
+    $completed = [long]0
+    $total = $inputFile.Length
+    $sinceLastUpdate = [Diagnostics.Stopwatch]::StartNew()
+    do {
+      $frame = @{ type = 'progress'; phase = 'check'; unit = 'bytes'; completed = $completed; total = $total; path = 'resources/node/node.exe' }
+      if ($completed -eq 0 -or $completed -eq $total -or $sinceLastUpdate.ElapsedMilliseconds -ge 100) {
+        [Console]::Out.WriteLine(($frame | ConvertTo-Json -Compress))
+        $sinceLastUpdate.Restart()
+      }
+      $size = $inputFile.Read($buffer, 0, $buffer.Length)
+      if ($size -gt 0) {
+        $null = $hash.TransformBlock($buffer, 0, $size, $buffer, 0)
+        $completed += $size
+      }
+    } while ($size -gt 0)
+    $null = $hash.TransformFinalBlock($buffer, 0, 0)
+    return [BitConverter]::ToString($hash.Hash).Replace('-', '').ToLowerInvariant()
+  } finally {
+    $hash.Dispose()
+    $inputFile.Dispose()
+  }
+}
+
+$incompatible = Text-ForWindow '请选择兼容的 pSpore 安装，或下载完整的 Windows ZIP。' 'Choose a compatible pSpore installation or download the full Windows ZIP.'
+if ($PSCmdlet.ParameterSetName -eq 'Target') {
+  try {
+    $installation = (Get-Item -LiteralPath $Target).FullName
+    $runtime = Join-Path $installation 'resources\node\node.exe'
+    if ($ExpectedNodeSha256 -cnotmatch '^[a-f0-9]{64}$' -or !(Test-Path -LiteralPath $runtime -PathType Leaf)) { throw $incompatible }
+    $hash = if ($GuiProtocol) { Get-RuntimeHashWithProgress $runtime } else { (Get-FileHash -LiteralPath $runtime -Algorithm SHA256).Hash }
+    if ($hash -ine $ExpectedNodeSha256) { throw $incompatible }
+    Remove-Item Env:NODE_OPTIONS, Env:NODE_PATH -ErrorAction SilentlyContinue
+    $arguments = @(Join-Path $PSScriptRoot 'apply-overlay.mjs')
+    if ($GuiProtocol) { $arguments += '--gui' }
+    if ($CloseRunning) { $arguments += '--close-running' }
+    if ($Rollback) { $arguments += '--rollback' }
+    $arguments += $installation
+    & $runtime @arguments
+    exit $LASTEXITCODE
+  } catch {
+    [Console]::Error.WriteLine($_.Exception.Message)
+    exit 1
+  }
+}
+
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+[Windows.Forms.Application]::EnableVisualStyles()
+$title = Text-ForWindow 'pSpore 覆盖升级' 'pSpore Overlay Upgrade'
+try {
+  $manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $PSScriptRoot 'overlay-manifest.json') | ConvertFrom-Json
+  if (!$manifest -or $manifest.platform -ne 'win32' -or $manifest.arch -ne 'x64' -or
+    $manifest.appVersion -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][\w.+-]+)?$' -or
+    $ExpectedNodeSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+    $manifest.runtimeSha256.'resources/node/node.exe' -cne $ExpectedNodeSha256) { throw $incompatible }
+  . (Join-Path $PSScriptRoot 'overlay-discovery.ps1')
+} catch {
+  $null = [Windows.Forms.MessageBox]::Show($_.Exception.Message, $title, 'OK', 'Error')
+  exit 1
+}
+
+$workerScript = $PSCommandPath
+
+$form = [Windows.Forms.Form]::new()
+$form.Text = $title
+$form.Name = 'pSporeOverlayUpgrade'
+$form.StartPosition = 'CenterScreen'
+$form.FormBorderStyle = 'FixedDialog'
+$form.MinimizeBox = $false
+$form.MaximizeBox = $false
+$form.AutoScaleMode = 'Dpi'
+$form.ClientSize = [Drawing.Size]::new(744, 352)
+
+function Add-Control($Control, [string] $Name, [int] $X, [int] $Y, [int] $Width, [int] $Height) {
+  $Control.Name = $Name
+  $Control.SetBounds($X, $Y, $Width, $Height)
+  $form.Controls.Add($Control)
+  return $Control
+}
+
+$source = Add-Control ([Windows.Forms.Label]::new()) 'SourceVersion' 20 18 345 23
+$source.Text = (Text-ForWindow '升级包版本  {0}' 'Overlay package  {0}') -f $manifest.appVersion
+$installed = Add-Control ([Windows.Forms.Label]::new()) 'InstalledVersion' 382 18 340 23
+$location = Add-Control ([Windows.Forms.Label]::new()) 'InstallLabel' 20 52 700 20
+$location.Text = Text-ForWindow '现有安装目录' 'Existing installation'
+$selection = Add-Control ([Windows.Forms.ComboBox]::new()) 'Installations' 20 75 594 32
+$selection.DropDownStyle = 'DropDownList'
+$selection.DropDownWidth = 700
+$selection.AccessibleName = $location.Text
+$browse = Add-Control ([Windows.Forms.Button]::new()) 'Browse' 624 74 100 28
+$browse.Text = Text-ForWindow '浏览…' 'Browse…'
+$status = Add-Control ([Windows.Forms.Label]::new()) 'UpgradeStatus' 20 126 704 38
+$bar = Add-Control ([Windows.Forms.ProgressBar]::new()) 'UpgradeProgress' 20 171 704 18
+$currentFile = Add-Control ([Windows.Forms.TextBox]::new()) 'CurrentFile' 20 199 704 24
+$currentFile.ReadOnly = $true
+$currentFile.TabStop = $false
+$currentFile.AccessibleName = Text-ForWindow '当前文件' 'Current file'
+$currentFile.Visible = $false
+$details = Add-Control ([Windows.Forms.TextBox]::new()) 'UpgradeDetails' 20 232 704 64
+$details.Multiline = $true
+$details.ReadOnly = $true
+$details.ScrollBars = 'Vertical'
+$details.AccessibleName = Text-ForWindow '升级详情' 'Upgrade details'
+$details.Visible = $false
+$action = Add-Control ([Windows.Forms.Button]::new()) 'ApplyUpgrade' 424 308 196 31
+$close = Add-Control ([Windows.Forms.Button]::new()) 'CloseUpgrade' 628 308 96 31
+$form.AcceptButton = $action
+$form.CancelButton = $close
+$installations = [Collections.Generic.List[object]]::new()
+$state = @{ Process = $null; Stdout = $null; Stderr = $null; Errors = ''; RunningCount = 0; NeedsClose = $false; Succeeded = $false; ExitCode = 0 }
+$runtimePreflight = Text-ForWindow '正在校验所选安装的 Node 运行时…' 'Verifying the embedded Node runtime…'
+$timer = [Windows.Forms.Timer]::new()
+$timer.Interval = 50
+$phaseText = @{
+  check = Text-ForWindow '正在检查安装…' 'Checking the installation…'
+  close = Text-ForWindow '正在关闭所选安装…' 'Closing the selected installation…'
+  verify = Text-ForWindow '正在校验文件…' 'Verifying files…'
+  apply = Text-ForWindow '正在应用升级…' 'Applying the upgrade…'
+  rollback = Text-ForWindow '正在还原文件…' 'Restoring files…'
+  complete = Text-ForWindow '程序文件处理完成。' 'Application files are ready.'
+}
+
+function Update-Controls {
+  $busy = $null -ne $state.Process
+  $selection.Enabled = !$busy
+  $browse.Enabled = !$busy
+  $close.Enabled = !$busy
+  $action.Enabled = !$busy -and !$state.Succeeded -and $selection.SelectedIndex -ge 0
+  $operation = if ($Rollback) { Text-ForWindow '还原上次安装' 'Restore previous install' } else { Text-ForWindow '升级' 'Upgrade' }
+  if ($state.NeedsClose) {
+    $operation = if ($Rollback) { Text-ForWindow '关闭运行中应用并还原' 'Close running pSpore and restore' }
+      else { Text-ForWindow '关闭运行中应用并升级' 'Close running pSpore and upgrade' }
+  }
+  $action.Text = $operation
+  $close.Text = if ($state.Succeeded) { Text-ForWindow '关闭' 'Close' } else { Text-ForWindow '取消' 'Cancel' }
+}
+
+function Show-Details([string] $Message) {
+  $details.Text = $Message
+  $details.Visible = $Message.Length -gt 0
+}
+
+function Show-SelectedVersion([string] $Version) {
+  $installed.Text = (Text-ForWindow '已安装版本  {0}' 'Installed version  {0}') -f $Version
+}
+
+function Add-Installation($Item) {
+  for ($i = 0; $i -lt $installations.Count; $i++) {
+    if ($installations[$i].Path -ieq $Item.Path) { return $i }
+  }
+  $installations.Add($Item)
+  return $selection.Items.Add([string]$Item.Path)
+}
+
+function Show-Progress($Frame) {
+  if ($Frame.type -eq 'running') {
+    $state.RunningCount = if ($Frame.processes) { @($Frame.processes).Count } else { 0 }
+    return
+  }
+  if ($Frame.type -ne 'progress' -or !$phaseText.ContainsKey([string]$Frame.phase)) { return }
+  $message = $phaseText[[string]$Frame.phase]
+  $state.RuntimeChecking = $Frame.unit -eq 'bytes'
+  if ($state.RuntimeChecking) {
+    $message = '{0}  {1:N1} / {2:N1} MiB' -f $runtimePreflight, ($Frame.completed / 1MB), ($Frame.total / 1MB)
+    $state.RuntimeStatus = $message
+  }
+  if ($Frame.total -gt 0 -and $Frame.total -le [int]::MaxValue -and $null -ne $Frame.completed) {
+    if (!$state.RuntimeChecking) { $message = '{0}  {1:N0} / {2:N0}' -f $message, $Frame.completed, $Frame.total }
+    if ($bar.Style -ne 'Continuous') { $bar.Style = 'Continuous' }
+    if ($bar.Maximum -ne $Frame.total) { $bar.Maximum = $Frame.total }
+    $bar.Value = [Math]::Max(0, [Math]::Min($bar.Maximum, [int]$Frame.completed))
+  } elseif ($bar.Style -ne 'Marquee') {
+    $bar.Style = 'Marquee'
+  }
+  if (!$state.RuntimeChecking) { $status.Text = $message }
+  $path = [string]$Frame.path
+  if ($currentFile.Text -cne $path) {
+    $currentFile.Text = $path
+    $currentFile.Visible = $path.Length -gt 0
+    $currentFile.SelectionStart = $path.Length
+    $currentFile.ScrollToCaret()
+  }
+}
+
+function Read-ProgressLines([string] $Key, $Reader) {
+  # Each read completes asynchronously. Limit one UI tick so a large manifest
+  # cannot delay redraws or keyboard input while thousands of files are verified.
+  for ($lineNo = 0; $lineNo -lt 200 -and $state[$Key] -and $state[$Key].IsCompleted; $lineNo++) {
+    $read = $state[$Key]
+    $state[$Key] = $null
+    try { $line = $read.GetAwaiter().GetResult() }
+    catch { $state.Errors += $_.Exception.Message + [Environment]::NewLine; break }
+    if ($null -eq $line) { break }
+    if ($Key -eq 'Stdout') {
+      if ($line.StartsWith('{')) { Show-Progress (ConvertFrom-Json -InputObject $line -ErrorAction SilentlyContinue) }
+    } else {
+      $state.Errors += $line + [Environment]::NewLine
+      if ($state.Errors.Length -gt 12000) { $state.Errors = $state.Errors.Substring($state.Errors.Length - 12000) }
+    }
+    $state[$Key] = $Reader.ReadLineAsync()
+  }
+}
+
+function Complete-Operation([int] $Code) {
+  $timer.Stop()
+  $state.Process.Dispose()
+  $state.Process = $null
+  $bar.Style = 'Continuous'
+  $state.ExitCode = $Code
+  $currentFile.Visible = $false
+  switch ($Code) {
+    0 {
+      $state.Succeeded = $true
+      $bar.Value = $bar.Maximum
+      $status.Text = if ($Rollback) { Text-ForWindow '还原完成。' 'The previous installation has been restored.' }
+        else { Text-ForWindow '升级完成。现在可以重新打开 pSpore。' 'Upgrade complete. You can reopen pSpore.' }
+      $selectedIndex = $selection.SelectedIndex
+      try {
+        $result = Get-PSporeInstallation -Path $installations[$selectedIndex].Path
+        if ($result) {
+          $installations[$selectedIndex] = $result
+          Show-SelectedVersion $result.Version
+        }
+      } catch { Show-Details $_.Exception.Message }
+    }
+    3 {
+      $state.NeedsClose = $true
+      $state.ExitCode = 0
+      $bar.Value = 0
+      $status.Text = if ($state.RunningCount -gt 0) {
+        (Text-ForWindow '所选安装仍有 {0} 个进程在运行。请确认关闭并继续。' 'The selected installation has {0} running processes. Confirm to close them and continue.') -f $state.RunningCount
+      } else {
+        Text-ForWindow '所选安装仍在运行。请确认关闭并继续。' 'The selected installation is running. Confirm to close it and continue.'
+      }
+    }
+    default {
+      $bar.Value = 0
+      $status.Text = (Text-ForWindow '操作未完成（退出码 {0}）。' 'The operation did not finish (exit code {0}).') -f $Code
+      Show-Details $state.Errors.Trim()
+    }
+  }
+  Update-Controls
+}
+
+function Start-Operation {
+  if ($state.Process -or $selection.SelectedIndex -lt 0) { return }
+  $targetPath = [string]$installations[$selection.SelectedIndex].Path
+  $quotedTarget = '"' + ($targetPath -replace '(\\+)$', '$1$1') + '"'
+  $info = [Diagnostics.ProcessStartInfo]::new()
+  $info.FileName = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+  $info.Arguments = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $workerScript + '" -GuiProtocol -ExpectedNodeSha256 ' +
+    $ExpectedNodeSha256 + ' -Target ' + $quotedTarget
+  if ($Rollback) { $info.Arguments += ' -Rollback' }
+  if ($state.NeedsClose) { $info.Arguments += ' -CloseRunning' }
+  $info.UseShellExecute = $false
+  $info.CreateNoWindow = $true
+  $info.RedirectStandardOutput = $true
+  $info.RedirectStandardError = $true
+  $info.StandardOutputEncoding = $utf8
+  $info.StandardErrorEncoding = $utf8
+  $process = [Diagnostics.Process]::new()
+  $process.StartInfo = $info
+  try {
+    if (!$process.Start()) { throw (Text-ForWindow '无法启动升级程序。' 'Could not start the updater.') }
+    $state.Process = $process
+    $state.Errors = ''
+    $state.RunningCount = 0
+    $state.Stdout = $process.StandardOutput.ReadLineAsync()
+    $state.Stderr = $process.StandardError.ReadLineAsync()
+    $state.NeedsClose = $false
+    $state.RuntimeChecking = $true
+    $state.RuntimeClock = [Diagnostics.Stopwatch]::StartNew()
+    $state.RuntimeStatus = $runtimePreflight
+    $bar.Style = 'Marquee'
+    $status.Text = $runtimePreflight
+    $currentFile.Text = 'resources/node/node.exe'
+    $currentFile.Visible = $true
+    Show-Details ''
+    Update-Controls
+    $timer.Start()
+  } catch {
+    if ($state.Process) { $timer.Start() } else { $process.Dispose() }
+    $status.Text = Text-ForWindow '无法启动升级程序。' 'Could not start the updater.'
+    Show-Details $_.Exception.Message
+    $state.ExitCode = 1
+    Update-Controls
+  }
+}
+
+$timer.Add_Tick({
+  if (!$state.Process) { return }
+  Read-ProgressLines 'Stdout' $state.Process.StandardOutput
+  Read-ProgressLines 'Stderr' $state.Process.StandardError
+  if ($state.RuntimeChecking) {
+    $elapsed = [int][Math]::Floor($state.RuntimeClock.Elapsed.TotalSeconds)
+    $status.Text = (Text-ForWindow '{0}  已用 {1} 秒' '{0}  {1} s elapsed') -f $state.RuntimeStatus, $elapsed
+  }
+  if ($state.Process.HasExited -and !$state.Stdout -and !$state.Stderr) { Complete-Operation $state.Process.ExitCode }
+})
+$selection.Add_SelectedIndexChanged({
+  $state.NeedsClose = $false
+  $state.Succeeded = $false
+  $state.ExitCode = 0
+  $bar.Visible = $true
+  $bar.Style = 'Continuous'
+  $bar.Value = 0
+  $currentFile.Visible = $false
+  Show-Details ''
+  if ($selection.SelectedIndex -ge 0) {
+    Show-SelectedVersion $installations[$selection.SelectedIndex].Version
+    $status.Text = if ($Rollback) { Text-ForWindow '确认安装目录后，可以还原上次安装。' 'Confirm the folder to restore your previous installation.' }
+      else { Text-ForWindow '确认安装目录后，可以开始升级。' 'Confirm the installation folder to begin.' }
+  } else { Show-SelectedVersion '—' }
+  Update-Controls
+})
+$browse.Add_Click({
+  $picker = [Windows.Forms.FolderBrowserDialog]::new()
+  $picker.Description = Text-ForWindow '选择包含 pSpore.exe 的文件夹' 'Choose the folder containing pSpore.exe'
+  $picker.ShowNewFolderButton = $false
+  if ($selection.SelectedIndex -ge 0) { $picker.SelectedPath = $installations[$selection.SelectedIndex].Path }
+  try {
+    if ($picker.ShowDialog($form) -ne 'OK') { return }
+    $found = Get-PSporeInstallation -Path $picker.SelectedPath
+    if (!$found) { throw $incompatible }
+    $selection.SelectedIndex = Add-Installation $found
+  } catch { Show-Details $_.Exception.Message }
+  finally { $picker.Dispose() }
+})
+$action.Add_Click({ Start-Operation })
+$close.Add_Click({ $form.Close() })
+$form.Add_FormClosing({ param($Sender, $Event) if ($state.Process) { $Event.Cancel = $true } })
+$form.Add_Shown({
+  $form.Refresh()
+  try {
+    foreach ($item in @(Find-PSporeInstallations -OverlayDirectory $PSScriptRoot)) {
+      if ($item) { $null = Add-Installation $item }
+    }
+    switch ($installations.Count) {
+      0 { $status.Text = Text-ForWindow '未自动找到安装。请浏览并选择原安装目录。' 'No installation was found automatically. Browse to the existing folder.' }
+      1 { $selection.SelectedIndex = 0 }
+      default { $status.Text = Text-ForWindow '找到多个安装。请选择要操作的安装。' 'More than one installation was found. Choose which one to update.' }
+    }
+  } catch {
+    $status.Text = Text-ForWindow '请浏览并选择原安装目录。' 'Browse to your existing installation.'
+    Show-Details $_.Exception.Message
+  }
+})
+
+Show-SelectedVersion '—'
+$status.Text = Text-ForWindow '正在查找已有安装…' 'Looking for existing installations…'
+Update-Controls
+try { $null = $form.ShowDialog() }
+finally {
+  $timer.Dispose()
+  $form.Dispose()
+}
+exit $state.ExitCode

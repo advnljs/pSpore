@@ -78,11 +78,15 @@ def verify(full_zip, overlay_zip, electron_zip=None):
         check(set(manifest["files"]) == payload == expected, "Full ZIP, upgrade payload and manifest paths differ")
         helpers = set(contents) - {"payload/" + name for name in payload}
         check(helpers == {"overlay-manifest.json", "apply-overlay.mjs", "overlay-layout.mjs",
+                          "overlay-processes.mjs", "overlay-gui.ps1", "overlay-discovery.ps1",
                           "覆盖升级.cmd", "Upgrade pSpore.cmd"}, "Unexpected contents outside the upgrade payload")
         launcher = overlay.read(contents["Upgrade pSpore.cmd"])
         check(launcher == overlay.read(contents["覆盖升级.cmd"]), "The two upgrade launchers differ")
         check(manifest["runtimeSha256"]["resources/node/node.exe"].encode() in launcher,
               "The launcher does not select the verified embedded Node")
+        for script in ("overlay-gui.ps1", "overlay-discovery.ps1"):
+            check(overlay.read(contents[script]).startswith(b"\xef\xbb\xbf"),
+                  f"{script} needs a UTF-8 BOM for Windows PowerShell")
         for name in sorted(payload):
             expected_hash = manifest["files"][name]
             check(expected_hash == digest(full, installed[name]) == digest(overlay, contents["payload/" + name]),
