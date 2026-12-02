@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { win32 } from "node:path";
+
+import { classifyOverlayProcesses, closeOverlayProcesses, matchesOverlayAgentEndpoint } from "./overlay-processes.mjs";
+
+const target = String.raw`C:\QA 安装\pSpore`;
+const gui = win32.join(target, "pSpore.exe");
+const node = win32.join(target, "resources", "node", "node.exe");
+const cli = win32.join(target, "resources", "app", "dist", "cli", "main.js");
+const home = String.raw`C:\Users\QA\数据 目录`;
+const profile = String.raw`C:\QA 另一个\电子配置`;
+const creationTime = "134406000006000000";
+const login = { sessionId: 2, ownerSid: "S-1-5-21-1040" };
+
+const row = (pid, path, commandLine, time = creationTime) => ({ ...login, pid, path, commandLine, creationTime: time });
+const daemon = `"${node}" "${cli}" --home "${home}" daemon`;
+
+test("identifies only the chosen portable app, skips its updater and preserves other CLI users", () => {
+  const result = classifyOverlayProcesses(target, [
+    row(100, gui, `"${gui}" --home "${home}" "--user-data-dir=${profile}"`),
+    row(101, gui, `"${gui}" --type=renderer --user-data-dir="${profile}"`),
+    row(102, node, daemon),
+    row(103, node.toUpperCase(), daemon + " --scheduled"),
+    row(104, node, `"${node}" "${cli}" --home "${home}" prompt "arbitrary daemon text"`),
+    row(105, node, `"${node}" "${cli}" --home "${home}" daemon extra`),
+    row(106, node, `"${node}" "C:\\different\\main.js" --home "${home}" daemon`),
+    row(107, String.raw`C:\Another\pSpore.exe`, "ignored"),
+    row(108, String.raw`C:\Another\resources\node\node.exe`, "ignored"),
+    row(109, node, daemon),
+    row(110, node, `"${node}" "${cli}" --home relative daemon`),
+    row(111, node, daemon, ""),
+    row(112, node, null),
+    { ...row(113, gui, `"${gui}"`), sessionId: 1 },
+    { ...row(114, node, daemon), ownerSid: "S-1-5-21-1041" },
+    { ...row(115, node, daemon), ownerSid: null },
+    row(116, gui, null),
+  ], { ...login, excludePid: 109 });
+  assert.deepEqual(result.gui.map(item => [item.pid, item.child, item.userDataDir]), [
+    [100, false, profile], [101, true, profile],
+  ]);
+  assert.deepEqual(result.agents.map(item => [item.pid, item.home]), [[102, home], [103, home]]);
+  assert.deepEqual(result.blockers.map(item => [item.pid, item.kind]), [
+    [104, "terminal"], [105, "terminal"], [106, "terminal"], [110, "terminal"], [111, "unknown"], [112, "terminal"],
+    [113, "other-session"], [114, "other-session"], [115, "other-session"], [116, "unknown"],
+  ]);
+  assert.equal(Object.values(result).flat().some(item => Object.hasOwn(item, "commandLine")), false);
+});
+
+test("keeps profile paths and terminal blockers when Windows command lines contain quoted spaces or malformed quotes", () => {
+  const withSlash = profile + "\\";
+  const result = classifyOverlayProcesses(target, [
+    row(201, gui, `"${gui}" --user-data-dir "${profile}\\\\"`),
+    row(202, node, `"${node}" "${cli}" --home "${home} daemon`),
+    row(203, node, `"${node}" "${cli}" --home "${home}" daemon --scheduled other`),
+  ], login);
+  assert.equal(result.gui[0].userDataDir, withSlash);
+  assert.deepEqual(result.agents, []);
+  assert.deepEqual(result.blockers.map(item => item.pid), [202, 203]);
+});
+
+test("requires an absolute verified overlay payload before closing an application", async () => {
+  await assert.rejects(closeOverlayProcesses(target), /verified upgrade payload/);
+  await assert.rejects(closeOverlayProcesses(target, { verifiedPayload: "relative" }), /verified upgrade payload/);
+});
+
+test("rejects Agent endpoint and PID drift before sending an authenticated shutdown", () => {
+  const socket = win32.join(home, "run", "daemon.transport.json");
+  const agent = { pid: 3232, home };
+  const original = { version: 1, pid: agent.pid, instanceId: "chosen", socket };
+  assert.equal(matchesOverlayAgentEndpoint(agent, original, socket, "chosen"), true);
+  assert.equal(matchesOverlayAgentEndpoint(agent, { ...original, pid: 4112 }, socket, "chosen"), false);
+  assert.equal(matchesOverlayAgentEndpoint(agent, { ...original, instanceId: "after-restart" }, socket, "chosen"), false);
+  assert.equal(matchesOverlayAgentEndpoint(agent, { ...original, socket: socket.replace("daemon.transport.json","different.json") }, socket), false);
+});
