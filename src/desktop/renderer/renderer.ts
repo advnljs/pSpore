@@ -21,6 +21,7 @@ import {
 } from "../../ui/shared/presentation.js";
 import { readFullMessage } from "../../ui/shared/full-message.js";
 import { notificationSession } from "../notification-model.js";
+import { agentBusyForUpgrade } from "../agent-upgrade.js";
 import { isScrollNearEnd, VirtualHeightIndex } from "../../ui/shared/virtual-list.js";
 import {
   DAEMON_NOT_CONNECTED_MESSAGE,
@@ -77,6 +78,8 @@ let versions: DesktopVersions | undefined;
 let jobs: JobDefinition[] = [];
 let resources: ResourceCatalogEntry[] = [];
 let sideDataRequest = 0;
+let switchingAgent = false;
+let agentUpgradeError = "";
 /** The fixed tools this build ships, as reported by the daemon. */
 let builtinTools: { name: string; label?: string; description?: string }[] = [];
 /** Every skill new sessions are offered, and the ones found but not loaded. */
@@ -231,6 +234,9 @@ const elements = {
   themeColor: byId<HTMLMetaElement>("theme-color"),
   refresh: byId<HTMLButtonElement>("refresh-button"),
   connectionBanner: byId<HTMLElement>("connection-banner"),
+  agentUpgradeBanner: byId<HTMLElement>("agent-upgrade-banner"),
+  agentUpgradeDetail: byId<HTMLElement>("agent-upgrade-detail"),
+  agentUpgradeButton: byId<HTMLButtonElement>("agent-upgrade-button"),
   connectionMessage: byId<HTMLElement>("connection-message"),
   connectionProgress: byId<HTMLElement>("connection-progress"),
   connectionRetry: byId<HTMLButtonElement>("connection-retry-button"),
@@ -476,6 +482,22 @@ function bindStaticActions(): void {
       render();
     } finally {
       elements.connectionRetry.disabled = false;
+    }
+  });
+  elements.agentUpgradeButton.addEventListener("click", async () => {
+    const { connection } = store.snapshot();
+    if (elements.agentUpgradeButton.disabled || !connection.instanceId) return;
+    switchingAgent = true;
+    agentUpgradeError = "";
+    render();
+    try {
+      await window.pspore.upgradeAgent(connection.instanceId);
+    } catch (error) {
+      agentUpgradeError = t("切换失败：{message}", { message: commandErrorMessage(error) });
+      if (store.snapshot().stableConnection.agentUpgradeRequired !== true) store.setNotice(agentUpgradeError);
+    } finally {
+      switchingAgent = false;
+      render();
     }
   });
   elements.navigationToggle.addEventListener("click", () => {
@@ -1448,6 +1470,7 @@ function renderHeader(snapshot: DesktopStoreSnapshot): void {
     ? connection.message : friendlyConnectionMessage(connection.message, connection.phase);
   elements.connectionProgress.hidden = connection.phase === "connected" || connection.startupFailed === true;
   elements.connectionRetry.hidden = !connection.startupFailed;
+  renderAgentUpgrade(snapshot);
   const session = snapshot.kernel.sessions[snapshot.selectedSessionId];
   tweenMetric(elements.revision, snapshot.kernel.revision, String);
   if (session?.context) {
@@ -1470,6 +1493,18 @@ function renderHeader(snapshot: DesktopStoreSnapshot): void {
   crossfadeText(elements.notice, snapshot.notice);
   elements.refresh.disabled = connection.phase !== "connected";
   scheduleConnectionSettle(snapshot);
+}
+
+function renderAgentUpgrade({ connection, stableConnection, kernel }: DesktopStoreSnapshot): void {
+  const connected = connection.phase === "connected" && connection.agentUpgradeRequired === true
+    && connection.instanceId !== undefined && connection.instanceId === kernel.daemon.instanceId;
+  const busy = connected && agentBusyForUpgrade(kernel);
+  const visible = switchingAgent || stableConnection.agentUpgradeRequired === true;
+  elements.agentUpgradeBanner.hidden = !visible;
+  elements.agentUpgradeButton.disabled = !connected || busy || switchingAgent;
+  if (!visible && connection.phase === "connected") agentUpgradeError = "";
+  const detail = switchingAgent ? t("正在切换后台…") : busy ? t("后台正在处理任务，空闲后可切换。") : agentUpgradeError;
+  if (elements.agentUpgradeDetail.textContent !== detail) elements.agentUpgradeDetail.textContent = detail;
 }
 
 function renderSessions(snapshot: DesktopStoreSnapshot): void {

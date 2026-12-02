@@ -62,6 +62,12 @@
         <button id="connection-retry-button" class="ghost-button" type="button" hidden>重试启动</button>
       </div>
 
+      <div id="agent-upgrade-banner" class="connection-banner" hidden>
+        <span role="status">当前连接的是旧版后台。开始新任务前，请切换到新版。</span>
+        <span id="agent-upgrade-detail" role="status"></span>
+        <button id="agent-upgrade-button" class="ghost-button" type="button" aria-describedby="agent-upgrade-detail" disabled>切换到新版后台</button>
+      </div>
+
       <main id="main-workspace" class="workspace-grid">
         <aside id="navigation-panel" class="left-rail panel" aria-label="会话与 Agent">
           <header class="panel-header navigation-header">

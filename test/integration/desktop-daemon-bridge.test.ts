@@ -4,7 +4,8 @@ import test from "node:test";
 import { DaemonBridge } from "../../src/desktop/daemon-bridge.js";
 import { DesktopStore } from "../../src/desktop/renderer/store.js";
 import { createDesktopSmokeState } from "../../src/desktop/smoke-fixture.js";
-import { initialKernelState } from "../../src/kernel/state.js";
+import { initialKernelState, type KernelState } from "../../src/kernel/state.js";
+import { platformAgentToolCapabilities } from "../../src/platform/agent-tool-contract.js";
 import { ACTIVE_TRANSCRIPTS_CAPABILITY } from "../../src/protocol/active-transcripts.js";
 import type { EventEnvelope, ServerHelloFrame } from "../../src/protocol/schema.js";
 
@@ -191,8 +192,103 @@ test("settings apply only after the desktop has connected to the replacement dae
   } finally { await bridge.stop(); }
 });
 
+test("Windows Agent upgrade waits for all existing work and a fresh, compatible connection", async () => {
+  const idle: KernelState = { ...initialKernelState(), daemon: { phase: "ready", instanceId: "daemon-1" } };
+  const fixture = createDesktopSmokeState(idle, true);
+  const session = fixture.sessions["session-later"]!;
+  const run = fixture.runs["run-nightly-health"]!;
+  const agent = fixture.agents["agent-resource-audit"]!;
+  const original = new FakeProtocolClient("daemon-1", { snapshot: idle });
+  let client = original;
+  const bridge = new DaemonBridge({ socketPath: "/unused/daemon.sock", stagingRoot: "/tmp/staging", platform: "win32",
+    versions: { pspore: "test", pi: "0.84.1", electron: "43.3.0", node: "24" },
+    clientFactory: () => client, reconnectDelay: () => 1 });
+  let restarts = 0;
+  const restart = async () => {
+    restarts += 1;
+    client = new FakeProtocolClient("daemon-2", { capabilities: [...platformAgentToolCapabilities("win32")],
+      snapshot: { ...idle, daemon: { phase: "ready", instanceId: "daemon-2" } } });
+    await original.close();
+  };
+  assert.equal(bridge.canRestartToApplySettings, false);
+  bridge.start();
+  try {
+    await waitFor(() => bridge.bootstrap().connection.phase === "connected");
+    assert.equal(bridge.bootstrap().connection.agentUpgradeRequired, true);
+    assert.equal(bridge.canRestartToApplySettings, false);
+    assert.equal(restarts, 0);
+    await bridge.dispatch({ action: "jobs.list" });
+    await bridge.dispatch({ action: "session.transcript", sessionId: "session-later" });
+    await bridge.dispatch({ action: "approval.resolve", approvalId: "approval-desktop-smoke", approved: true, scope: "once" });
+    assert.deepEqual(original.commands.map(({ type }) => type), ["jobs.list", "session.transcript", "approval.resolve"]);
+    await assert.rejects(bridge.upgradeAgent("stale-instance", restart), /后台连接已变化/);
+    assert.equal(original.commands.length, 3);
+
+    for (const busy of [
+      { sessions: { [session.sessionId]: { ...session, status: "running" } } },
+      { sessions: { [session.sessionId]: { ...session, queue: { steering: ["queued"], followUp: [] } } } },
+      { sessions: { [session.sessionId]: { ...session, queue: { steering: [], followUp: ["queued"] } } } },
+      { sessions: { [session.sessionId]: { ...session, compaction: { id: "compact", status: "running", reason: "manual", startedAt: "2026-08-10T08:00:00Z" } } } },
+      { runs: { [run.id]: run } },
+      { runs: { [run.id]: { ...run, status: "queued" } } },
+      { agents: { [agent.id]: agent } },
+      { agents: { [agent.id]: { ...agent, status: "queued" } } },
+      { approvals: fixture.approvals },
+    ] satisfies Array<Partial<KernelState>>) {
+      // The renderer last saw an idle hello. Only the live status can prevent this restart.
+      original.status = () => ({ ...idle, revision: idle.revision + 1, ...busy });
+      await assert.rejects(bridge.upgradeAgent("daemon-1", restart), /后台正在处理任务/);
+    }
+    assert.equal(restarts, 0);
+    original.status = () => ({ ...idle, daemon: { phase: "ready", instanceId: "other-daemon" } });
+    await assert.rejects(bridge.upgradeAgent("daemon-1", restart), /后台连接已变化/);
+    const status = deferredStatus();
+    original.status = () => status.promise;
+    const upgrading = bridge.upgradeAgent("daemon-1", restart);
+    await assert.rejects(bridge.upgradeAgent("daemon-1", restart), /正在切换后台/);
+    status.resolve({ ...idle, runs: { [run.id]: { ...run, status: "succeeded" } },
+      agents: { [agent.id]: { ...agent, status: "cancelled" } } });
+    await upgrading;
+    assert.equal(restarts, 1);
+    assert.deepEqual(bridge.bootstrap().connection, { phase: "connected", attempt: 0, instanceId: "daemon-2" });
+    assert.equal(bridge.canRestartToApplySettings, true);
+    await assert.rejects(bridge.upgradeAgent("daemon-1", restart), /后台连接已变化/);
+    await assert.rejects(bridge.upgradeAgent("daemon-2", restart), /后台连接已变化/);
+    assert.equal(restarts, 1);
+  } finally { await bridge.stop(); }
+});
+
+test("Agent upgrade rejects a reconnected client while waiting for the old snapshot", async () => {
+  const idle: KernelState = { ...initialKernelState(), daemon: { phase: "ready", instanceId: "daemon-1" } };
+  const original = new FakeProtocolClient("daemon-1", { snapshot: idle });
+  let client = original;
+  const bridge = new DaemonBridge({ socketPath: "/unused/daemon.sock", stagingRoot: "/tmp/staging", platform: "win32",
+    versions: { pspore: "test", pi: "0.84.1", electron: "43.3.0", node: "24" },
+    clientFactory: () => client, reconnectDelay: () => 1 });
+  bridge.start();
+  try {
+    await waitFor(() => bridge.bootstrap().connection.agentUpgradeRequired === true);
+    const status = deferredStatus();
+    original.status = () => status.promise;
+    const upgrading = bridge.upgradeAgent("daemon-1", async () => assert.fail("must not restart the replacement Agent"));
+    // A different transport can still have the same Agent instance ID after a hiccup.
+    client = new FakeProtocolClient("daemon-1", { snapshot: idle });
+    await original.close();
+    await waitFor(() => bridge.bootstrap().connection.agentUpgradeRequired === true);
+    status.resolve(idle);
+    await assert.rejects(upgrading, /后台连接已变化/);
+  } finally { await bridge.stop(); }
+});
+
+function deferredStatus(): { promise: Promise<KernelState>; resolve: (state: KernelState) => void } {
+  let resolve!: (state: KernelState) => void;
+  const promise = new Promise<KernelState>((accept) => { resolve = accept; });
+  return { promise, resolve };
+}
+
 class FakeProtocolClient {
   readonly commands: Array<{ type: string; payload: unknown; options: Record<string, unknown> }> = [];
+  status?: () => KernelState | Promise<KernelState>;
   readonly #events = new Set<(event: EventEnvelope) => void>();
   readonly #connections = new Set<(connected: boolean, error?: Error) => void>();
   #connected = false;
@@ -226,6 +322,7 @@ class FakeProtocolClient {
 
   async command<T = unknown>(type: string, payload: unknown, options: Record<string, unknown> = {}): Promise<T> {
     this.commands.push({ type, payload, options });
+    if (type === "status.get" && this.status) return await this.status() as T;
     return { ok: true } as T;
   }
 

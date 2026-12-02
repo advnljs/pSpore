@@ -18,6 +18,7 @@ import type { DesktopLocale } from "./i18n.js";
 export const DESKTOP_BOOTSTRAP_CHANNEL = "pspore:desktop:bootstrap";
 export const DESKTOP_SESSION_SELECTED_CHANNEL = "pspore:desktop:session:selected";
 export const DESKTOP_RETRY_STARTUP_CHANNEL = "pspore:desktop:startup:retry";
+export const DESKTOP_AGENT_UPGRADE_CHANNEL = "pspore:desktop:agent:upgrade";
 export const DESKTOP_DISPATCH_CHANNEL = "pspore:desktop:dispatch";
 export const DESKTOP_FRAME_CHANNEL = "pspore:desktop:frame";
 export const DESKTOP_SETTINGS_GET_CHANNEL = "pspore:desktop:settings:get";
@@ -57,6 +58,7 @@ export interface DesktopConnectionState {
   message?: string;
   instanceId?: string;
   startupFailed?: true;
+  agentUpgradeRequired?: true;
 }
 
 export interface DesktopVersions {
@@ -167,6 +169,7 @@ export interface DesktopApi {
   bootstrap(locale?: DesktopLocale): Promise<DesktopBootstrap>;
   reportSelectedSession(sessionId: string): Promise<void>;
   retryStartup(): Promise<void>;
+  upgradeAgent(instanceId: string): Promise<void>;
   dispatch(command: DesktopCommand): Promise<unknown>;
   getSettings(): Promise<DesktopLlmSettings>;
   saveSettings(settings: DesktopLlmSettingsUpdate, indexing?: DesktopIndexingSettingsUpdate): Promise<DesktopSettingsSaveResult>;
@@ -568,6 +571,10 @@ export function decodeArticleExportRequest(value: unknown): ArticleExportRequest
 
 export function decodeSelectedSession(value: unknown): string {
   return identifier(value, "selected session");
+}
+
+export function decodeAgentInstanceId(value: unknown): string {
+  return identifier(value, "Agent instance");
 }
 
 function identifier(value: unknown, path: string): string {

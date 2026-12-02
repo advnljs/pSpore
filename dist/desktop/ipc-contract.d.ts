@@ -6,6 +6,7 @@ import type { DesktopLocale } from "./i18n.js";
 export declare const DESKTOP_BOOTSTRAP_CHANNEL = "pspore:desktop:bootstrap";
 export declare const DESKTOP_SESSION_SELECTED_CHANNEL = "pspore:desktop:session:selected";
 export declare const DESKTOP_RETRY_STARTUP_CHANNEL = "pspore:desktop:startup:retry";
+export declare const DESKTOP_AGENT_UPGRADE_CHANNEL = "pspore:desktop:agent:upgrade";
 export declare const DESKTOP_DISPATCH_CHANNEL = "pspore:desktop:dispatch";
 export declare const DESKTOP_FRAME_CHANNEL = "pspore:desktop:frame";
 export declare const DESKTOP_SETTINGS_GET_CHANNEL = "pspore:desktop:settings:get";
@@ -39,6 +40,7 @@ export interface DesktopConnectionState {
     message?: string;
     instanceId?: string;
     startupFailed?: true;
+    agentUpgradeRequired?: true;
 }
 export interface DesktopVersions {
     pspore: string;
@@ -240,6 +242,7 @@ export interface DesktopApi {
     bootstrap(locale?: DesktopLocale): Promise<DesktopBootstrap>;
     reportSelectedSession(sessionId: string): Promise<void>;
     retryStartup(): Promise<void>;
+    upgradeAgent(instanceId: string): Promise<void>;
     dispatch(command: DesktopCommand): Promise<unknown>;
     getSettings(): Promise<DesktopLlmSettings>;
     saveSettings(settings: DesktopLlmSettingsUpdate, indexing?: DesktopIndexingSettingsUpdate): Promise<DesktopSettingsSaveResult>;
@@ -293,4 +296,5 @@ export declare function toProtocolInvocation(command: DesktopCommand, paths: {
 }): DesktopProtocolInvocation;
 export declare function decodeArticleExportRequest(value: unknown): ArticleExportRequest;
 export declare function decodeSelectedSession(value: unknown): string;
+export declare function decodeAgentInstanceId(value: unknown): string;
 //# sourceMappingURL=ipc-contract.d.ts.map

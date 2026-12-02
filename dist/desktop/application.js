@@ -7,7 +7,7 @@ import { PI_VERSION, PSPORE_VERSION } from "../version.js";
 import { decodeLocalPathRequest, resolveLocalPath } from "./local-path.js";
 import { openLocalItem, revealLocalItem } from "./system-open.js";
 import { DesktopNotifications, openNotificationTarget } from "./desktop-notifications.js";
-import { DAEMON_NOT_CONNECTED_MESSAGE, DESKTOP_ARTICLE_EXPORT_CHANNEL, DESKTOP_OPEN_LOCAL_PATH_CHANNEL, DESKTOP_BOOTSTRAP_CHANNEL, DESKTOP_SESSION_SELECTED_CHANNEL, DESKTOP_RETRY_STARTUP_CHANNEL, DESKTOP_DISPATCH_CHANNEL, DESKTOP_FRAME_CHANNEL, DESKTOP_INDEXING_GET_CHANNEL, DESKTOP_ATTACH_CHANNEL, DESKTOP_INDEXING_PICK_CHANNEL, decodeAttachmentKind, decodeSelectedSession, DESKTOP_INDEXING_SAVE_CHANNEL, DESKTOP_SETTINGS_GET_CHANNEL, DESKTOP_SETTINGS_SAVE_CHANNEL, decodeArticleExportRequest, decodeDesktopIndexingSettingsUpdate, decodeDesktopLlmSettingsUpdate, } from "./ipc-contract.js";
+import { DAEMON_NOT_CONNECTED_MESSAGE, DESKTOP_AGENT_UPGRADE_CHANNEL, DESKTOP_ARTICLE_EXPORT_CHANNEL, DESKTOP_OPEN_LOCAL_PATH_CHANNEL, DESKTOP_BOOTSTRAP_CHANNEL, DESKTOP_SESSION_SELECTED_CHANNEL, DESKTOP_RETRY_STARTUP_CHANNEL, DESKTOP_DISPATCH_CHANNEL, DESKTOP_FRAME_CHANNEL, DESKTOP_INDEXING_GET_CHANNEL, DESKTOP_ATTACH_CHANNEL, DESKTOP_INDEXING_PICK_CHANNEL, decodeAttachmentKind, decodeAgentInstanceId, decodeSelectedSession, DESKTOP_INDEXING_SAVE_CHANNEL, DESKTOP_SETTINGS_GET_CHANNEL, DESKTOP_SETTINGS_SAVE_CHANNEL, decodeArticleExportRequest, decodeDesktopIndexingSettingsUpdate, decodeDesktopLlmSettingsUpdate, } from "./ipc-contract.js";
 import { MIN_ARTICLE_WIDTH, MIN_CONVERSATION_WIDTH } from "./renderer/article-split.js";
 import { DESKTOP_CSP, desktopWindowOptions, isTrustedRendererUrl } from "./security.js";
 import { hardenWindow } from "./window-security.js";
@@ -292,6 +292,7 @@ function installIpc(target) {
     ipcMain.removeHandler(DESKTOP_BOOTSTRAP_CHANNEL);
     ipcMain.removeHandler(DESKTOP_SESSION_SELECTED_CHANNEL);
     ipcMain.removeHandler(DESKTOP_RETRY_STARTUP_CHANNEL);
+    ipcMain.removeHandler(DESKTOP_AGENT_UPGRADE_CHANNEL);
     ipcMain.removeHandler(DESKTOP_DISPATCH_CHANNEL);
     ipcMain.removeHandler(DESKTOP_SETTINGS_GET_CHANNEL);
     ipcMain.removeHandler(DESKTOP_SETTINGS_SAVE_CHANNEL);
@@ -325,6 +326,24 @@ function installIpc(target) {
         if (savingSettings)
             throw new Error(mt("请等待设置保存完成再重试。"));
         await connectDesktopBackend(target, false);
+    });
+    ipcMain.handle(DESKTOP_AGENT_UPGRADE_CHANNEL, async (event, candidate) => {
+        assertTrustedSender(event, target.webContents);
+        if (event.senderFrame !== target.webContents.mainFrame)
+            throw new Error("Rejected Agent upgrade from an untrusted frame");
+        const instanceId = decodeAgentInstanceId(candidate);
+        const daemonBridge = bridge;
+        const service = systemService;
+        if (shuttingDown || !daemonBridge || !service)
+            throw new Error(mt("当前无法切换后台，请在重新连接后重试。"));
+        if (savingSettings)
+            throw new Error(mt("请等待设置保存完成再重试。"));
+        await daemonBridge.upgradeAgent(instanceId, async () => {
+            if (shuttingDown || bridge !== daemonBridge || systemService !== service) {
+                throw new Error(mt("后台连接已变化，请重新确认。"));
+            }
+            await service.restart("start");
+        });
     });
     ipcMain.handle(DESKTOP_DISPATCH_CHANNEL, async (event, command) => {
         assertTrustedSender(event, target.webContents);
@@ -446,6 +465,8 @@ function installIpc(target) {
 async function withSettingsSave(save) {
     if (savingSettings)
         throw new Error("Desktop settings are already being saved");
+    if (bridge?.upgradingAgent)
+        throw new Error(mt("正在切换后台，请稍候。"));
     savingSettings = true;
     try {
         return await save();
@@ -458,7 +479,7 @@ async function applySavedSettings(notice) {
     const daemonBridge = bridge;
     const service = systemService;
     const supervisor = daemonSupervisor;
-    if (!daemonBridge || (!service && supervisor?.ownership !== "owned")) {
+    if (!daemonBridge?.canRestartToApplySettings || (!service && supervisor?.ownership !== "owned")) {
         return { applied: false, message: mt("设置已保存，将在后台助手重启后生效。{notice}", { notice }) };
     }
     try {
@@ -1216,6 +1237,7 @@ function assertSmokeReport(report, fixture) {
         "saveIndexing",
         "saveSettings",
         "subscribe",
+        "upgradeAgent",
     ].join(",");
     if (report.probe.apiKeys.join(",") !== expectedApi) {
         failures.push(`preload API surface changed: ${report.probe.apiKeys.join(",")} (expected ${expectedApi})`);

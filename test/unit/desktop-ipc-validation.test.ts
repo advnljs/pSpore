@@ -3,6 +3,7 @@ import test from "node:test";
 
 import { initialKernelState } from "../../src/kernel/state.js";
 import {
+  decodeAgentInstanceId,
   decodeDesktopCommand,
   decodeDesktopLlmSettingsUpdate,
   decodeSelectedSession,
@@ -21,6 +22,14 @@ test("workspace selection reports accept only bounded session identifiers", () =
   for (const input of [undefined, "", "a\n", "a".repeat(129), { sessionId: "main" }]) {
     assert.throws(() => decodeSelectedSession(input), /selected session/);
   }
+});
+
+test("Agent upgrades require a bounded instance identifier, not a service command", () => {
+  assert.equal(decodeAgentInstanceId("agent-1"), "agent-1");
+  for (const input of [undefined, "", "agent\n", "a".repeat(129), { instanceId: "agent-1", restart: true }]) {
+    assert.throws(() => decodeAgentInstanceId(input), /Agent instance/);
+  }
+  assert.throws(() => decodeDesktopCommand({ action: "agent.upgrade", instanceId: "agent-1" }), /not allowlisted/);
 });
 
 test("desktop IPC decoder exposes only bounded allowlisted actions", () => {

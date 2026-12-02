@@ -5,6 +5,7 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 const BOOTSTRAP_CHANNEL = "pspore:desktop:bootstrap";
 const SESSION_SELECTED_CHANNEL = "pspore:desktop:session:selected";
 const RETRY_STARTUP_CHANNEL = "pspore:desktop:startup:retry";
+const AGENT_UPGRADE_CHANNEL = "pspore:desktop:agent:upgrade";
 const DISPATCH_CHANNEL = "pspore:desktop:dispatch";
 const FRAME_CHANNEL = "pspore:desktop:frame";
 const SETTINGS_GET_CHANNEL = "pspore:desktop:settings:get";
@@ -25,6 +26,9 @@ const api = Object.freeze({
   },
   retryStartup() {
     return ipcRenderer.invoke(RETRY_STARTUP_CHANNEL);
+  },
+  upgradeAgent(instanceId) {
+    return ipcRenderer.invoke(AGENT_UPGRADE_CHANNEL, instanceId);
   },
   dispatch(command) {
     return ipcRenderer.invoke(DISPATCH_CHANNEL, command);

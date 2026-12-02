@@ -4,6 +4,7 @@ import { decodeLlmSettingsUpdate, } from "../settings/llm-settings.js";
 export const DESKTOP_BOOTSTRAP_CHANNEL = "pspore:desktop:bootstrap";
 export const DESKTOP_SESSION_SELECTED_CHANNEL = "pspore:desktop:session:selected";
 export const DESKTOP_RETRY_STARTUP_CHANNEL = "pspore:desktop:startup:retry";
+export const DESKTOP_AGENT_UPGRADE_CHANNEL = "pspore:desktop:agent:upgrade";
 export const DESKTOP_DISPATCH_CHANNEL = "pspore:desktop:dispatch";
 export const DESKTOP_FRAME_CHANNEL = "pspore:desktop:frame";
 export const DESKTOP_SETTINGS_GET_CHANNEL = "pspore:desktop:settings:get";
@@ -374,6 +375,9 @@ export function decodeArticleExportRequest(value) {
 }
 export function decodeSelectedSession(value) {
     return identifier(value, "selected session");
+}
+export function decodeAgentInstanceId(value) {
+    return identifier(value, "Agent instance");
 }
 function identifier(value, path) {
     const text = boundedString(value, path, 128);

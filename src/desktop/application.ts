@@ -19,6 +19,7 @@ import type { DaemonBridge } from "./daemon-bridge.js";
 import { DesktopNotifications, openNotificationTarget } from "./desktop-notifications.js";
 import {
   DAEMON_NOT_CONNECTED_MESSAGE,
+  DESKTOP_AGENT_UPGRADE_CHANNEL,
   DESKTOP_ARTICLE_EXPORT_CHANNEL,
   DESKTOP_OPEN_LOCAL_PATH_CHANNEL,
   DESKTOP_BOOTSTRAP_CHANNEL,
@@ -30,6 +31,7 @@ import {
   DESKTOP_ATTACH_CHANNEL,
   DESKTOP_INDEXING_PICK_CHANNEL,
   decodeAttachmentKind,
+  decodeAgentInstanceId,
   decodeSelectedSession,
   type DesktopAttachment,
   type DesktopBootstrap,
@@ -549,6 +551,7 @@ function installIpc(target: BrowserWindow): void {
   ipcMain.removeHandler(DESKTOP_BOOTSTRAP_CHANNEL);
   ipcMain.removeHandler(DESKTOP_SESSION_SELECTED_CHANNEL);
   ipcMain.removeHandler(DESKTOP_RETRY_STARTUP_CHANNEL);
+  ipcMain.removeHandler(DESKTOP_AGENT_UPGRADE_CHANNEL);
   ipcMain.removeHandler(DESKTOP_DISPATCH_CHANNEL);
   ipcMain.removeHandler(DESKTOP_SETTINGS_GET_CHANNEL);
   ipcMain.removeHandler(DESKTOP_SETTINGS_SAVE_CHANNEL);
@@ -578,6 +581,21 @@ function installIpc(target: BrowserWindow): void {
     if (shuttingDown || !startupFailure) return;
     if (savingSettings) throw new Error(mt("请等待设置保存完成再重试。"));
     await connectDesktopBackend(target, false);
+  });
+  ipcMain.handle(DESKTOP_AGENT_UPGRADE_CHANNEL, async (event, candidate: unknown) => {
+    assertTrustedSender(event, target.webContents);
+    if (event.senderFrame !== target.webContents.mainFrame) throw new Error("Rejected Agent upgrade from an untrusted frame");
+    const instanceId = decodeAgentInstanceId(candidate);
+    const daemonBridge = bridge;
+    const service = systemService;
+    if (shuttingDown || !daemonBridge || !service) throw new Error(mt("当前无法切换后台，请在重新连接后重试。"));
+    if (savingSettings) throw new Error(mt("请等待设置保存完成再重试。"));
+    await daemonBridge.upgradeAgent(instanceId, async () => {
+      if (shuttingDown || bridge !== daemonBridge || systemService !== service) {
+        throw new Error(mt("后台连接已变化，请重新确认。"));
+      }
+      await service.restart("start");
+    });
   });
   ipcMain.handle(DESKTOP_DISPATCH_CHANNEL, async (event, command: unknown) => {
     assertTrustedSender(event, target.webContents);
@@ -693,6 +711,7 @@ function installIpc(target: BrowserWindow): void {
 
 async function withSettingsSave<T>(save: () => Promise<T>): Promise<T> {
   if (savingSettings) throw new Error("Desktop settings are already being saved");
+  if (bridge?.upgradingAgent) throw new Error(mt("正在切换后台，请稍候。"));
   savingSettings = true;
   try {
     return await save();
@@ -705,7 +724,7 @@ async function applySavedSettings(notice: string): Promise<{ applied: boolean; m
   const daemonBridge = bridge;
   const service = systemService;
   const supervisor = daemonSupervisor;
-  if (!daemonBridge || (!service && supervisor?.ownership !== "owned")) {
+  if (!daemonBridge?.canRestartToApplySettings || (!service && supervisor?.ownership !== "owned")) {
     return { applied: false, message: mt("设置已保存，将在后台助手重启后生效。{notice}", { notice }) };
   }
   try {
@@ -1509,6 +1528,7 @@ function assertSmokeReport(report: SmokeReport, fixture: boolean): void {
     "saveIndexing",
     "saveSettings",
     "subscribe",
+    "upgradeAgent",
   ].join(",");
   if (report.probe.apiKeys.join(",") !== expectedApi) {
     failures.push(`preload API surface changed: ${report.probe.apiKeys.join(",")} (expected ${expectedApi})`);

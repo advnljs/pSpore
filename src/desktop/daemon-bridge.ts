@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
+import { requiresAgentToolUpgrade } from "../platform/agent-tool-contract.js";
 import { ProtocolClient } from "../protocol/client.js";
 import { ACTIVE_TRANSCRIPTS_CAPABILITY, ActiveTranscripts } from "../protocol/active-transcripts.js";
 import type { EventEnvelope, ServerHelloFrame } from "../protocol/schema.js";
 import { applyProtocolEvent, initialProtocolUiState } from "../ui/shared/protocol-state.js";
+import { agentBusyForUpgrade } from "./agent-upgrade.js";
+import { mt } from "./main-i18n.js";
 import {
   DAEMON_NOT_CONNECTED_MESSAGE,
   decodeDesktopCommand,
@@ -14,7 +17,7 @@ import {
   type DesktopFrame,
   type DesktopVersions,
 } from "./ipc-contract.js";
-import { validateEventEnvelope, validateProtocolResult, validateServerHello } from "./validation.js";
+import { validateEventEnvelope, validateKernelState, validateProtocolResult, validateServerHello } from "./validation.js";
 import { waitFor } from "./renderer-diagnostics.js";
 
 // Bootstrap keeps the same bounded transcript tail as the daemon's SessionView.
@@ -37,6 +40,7 @@ export interface DaemonBridgeOptions {
   stagingRoot: string;
   versions: DesktopVersions;
   clientId?: string;
+  platform?: NodeJS.Platform;
   reconnectDelay?: (attempt: number) => number;
   clientFactory?: (cursors: Record<string, number>) => ProtocolClientLike;
 }
@@ -59,6 +63,7 @@ export class DaemonBridge {
   readonly #reconnectDelay: (attempt: number) => number;
   readonly #clientFactory: (cursors: Record<string, number>) => ProtocolClientLike;
   readonly #stagingRoot: string;
+  readonly #platform: NodeJS.Platform;
   readonly #listeners = new Set<(frame: DesktopFrame) => void>();
   readonly #activeTranscripts = new ActiveTranscripts();
   #connection: DesktopConnectionState = { phase: "disconnected", attempt: 0, message: "Daemon connection has not started" };
@@ -66,6 +71,7 @@ export class DaemonBridge {
   #cursors: Record<string, number> = {};
   #client: ProtocolClientLike | undefined;
   #running = false;
+  #upgradingAgent = false;
   #loop: Promise<void> | undefined;
   #wakeDisconnect: (() => void) | undefined;
   #wakeRetry: (() => void) | undefined;
@@ -77,6 +83,7 @@ export class DaemonBridge {
   constructor(options: DaemonBridgeOptions) {
     this.#versions = structuredClone(options.versions);
     this.#stagingRoot = options.stagingRoot;
+    this.#platform = options.platform ?? process.platform;
     this.#reconnectDelay = options.reconnectDelay ?? ((attempt) => Math.min(5_000, 250 * 2 ** Math.min(attempt - 1, 5)));
     const clientId = options.clientId ?? `electron-${process.pid}-${randomUUID()}`;
     this.#clientFactory =
@@ -128,6 +135,36 @@ export class DaemonBridge {
     const previous = this.#connection.instanceId ?? this.#snapshot?.daemon.instanceId;
     await restart();
     await waitFor(() => this.#connection.phase === "connected" && this.#connection.instanceId !== previous, 10_000);
+  }
+
+  get canRestartToApplySettings(): boolean {
+    return !requiresAgentToolUpgrade(undefined, this.#platform)
+      || (this.#connection.phase === "connected" && !this.#connection.agentUpgradeRequired);
+  }
+
+  get upgradingAgent(): boolean { return this.#upgradingAgent; }
+
+  async upgradeAgent(instanceId: string, restart: () => Promise<void>): Promise<void> {
+    if (this.#upgradingAgent) throw new Error(mt("正在切换后台，请稍候。"));
+    const client = this.#client;
+    const current = () => this.#running && this.#client === client && this.#connection.phase === "connected"
+      && this.#connection.instanceId === instanceId && this.#connection.agentUpgradeRequired === true;
+    if (!client || !current()) throw new Error(mt("后台连接已变化，请重新确认。"));
+
+    this.#upgradingAgent = true;
+    try {
+      const state = validateKernelState(await client.command("status.get", {}));
+      if (!current() || state.daemon.instanceId !== instanceId) throw new Error(mt("后台连接已变化，请重新确认。"));
+      // Durable events received since the status reply may already describe newer work.
+      const latest = this.#snapshot;
+      if (agentBusyForUpgrade(state) || (latest && latest.revision >= state.revision && agentBusyForUpgrade(latest))) {
+        throw new Error(mt("后台正在处理任务，空闲后可切换。"));
+      }
+      await this.restartAndReconnect(restart);
+      if (this.#connection.agentUpgradeRequired) throw new Error(mt("重新连接的后台仍需升级。"));
+    } finally {
+      this.#upgradingAgent = false;
+    }
   }
 
   subscribe(listener: (frame: DesktopFrame) => void): () => void {
@@ -184,7 +221,9 @@ export class DaemonBridge {
         this.#cursors = { ...this.#cursors, [hello.streamId]: hello.latestSeq };
         helloApplied = true;
         attempt = 0;
-        this.#setConnection({ phase: "connected", attempt: 0, instanceId: hello.instanceId });
+        const agentUpgradeRequired = requiresAgentToolUpgrade(hello.capabilities, this.#platform);
+        this.#setConnection({ phase: "connected", attempt: 0, instanceId: hello.instanceId,
+          ...(agentUpgradeRequired ? { agentUpgradeRequired: true } : {}) });
         this.#emit({ version: 1, kind: "snapshot", snapshot: this.#snapshotWithActiveTranscripts(snapshot), cursors: { ...this.#cursors } });
         for (const event of bufferedEvents) this.#handleEvent(client, event);
         bufferedEvents.length = 0;

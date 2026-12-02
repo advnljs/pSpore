@@ -16,6 +16,7 @@ export interface DaemonBridgeOptions {
     stagingRoot: string;
     versions: DesktopVersions;
     clientId?: string;
+    platform?: NodeJS.Platform;
     reconnectDelay?: (attempt: number) => number;
     clientFactory?: (cursors: Record<string, number>) => ProtocolClientLike;
 }
@@ -27,6 +28,9 @@ export declare class DaemonBridge {
     bootstrap(): DesktopBootstrap;
     /** Keep the reconnect loop active even if restarting the daemon fails. */
     restartAndReconnect(restart: () => Promise<void>): Promise<void>;
+    get canRestartToApplySettings(): boolean;
+    get upgradingAgent(): boolean;
+    upgradeAgent(instanceId: string, restart: () => Promise<void>): Promise<void>;
     subscribe(listener: (frame: DesktopFrame) => void): () => void;
     dispatch(value: unknown): Promise<unknown>;
 }
