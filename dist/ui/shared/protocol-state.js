@@ -13,17 +13,22 @@ export function initialProtocolUiState() {
 }
 export function replaceProtocolSnapshot(current, kernel, cursors) {
     const { activeTranscripts, ...settled } = kernel;
+    // A handshake can land while the old daemon is disposing its runtimes.
+    // Only the replacement snapshot can tell whether a conversation was deleted.
+    const snapshot = shuttingDown(settled.daemon.phase)
+        ? { ...settled, sessions: { ...current.kernel.sessions, ...settled.sessions } }
+        : settled;
     const active = (Array.isArray(activeTranscripts) ? activeTranscripts.slice(-MAX_ACTIVE_TRANSCRIPTS) : [])
         .filter((item) => item && typeof item.sessionId === "string" && typeof item.itemId === "string"
         && typeof item.text === "string" && typeof item.thinking === "string"
         && Object.hasOwn(settled.sessions, item.sessionId) && settled.sessions[item.sessionId]?.status === "running");
     return {
-        kernel: structuredClone(settled),
+        kernel: structuredClone(snapshot),
         cursors: { ...cursors },
         streamingText: Object.fromEntries(active.map(({ sessionId, text }) => [sessionId, appendActiveTranscriptText("", text)])),
         streamingThinking: Object.fromEntries(active.map(({ sessionId, thinking }) => [sessionId, appendActiveTranscriptText("", thinking)])),
         streamingItems: Object.fromEntries(active.map(({ sessionId, itemId }) => [sessionId, itemId])),
-        selectedSessionId: selectAvailable(current.selectedSessionId, kernel),
+        selectedSessionId: selectAvailable(current.selectedSessionId, snapshot),
     };
 }
 /**
@@ -162,11 +167,13 @@ export function applyProtocolEvent(current, event) {
         };
     }
     if (event.type === "session.closed" && typeof payload["sessionId"] === "string") {
-        const sessions = { ...kernel.sessions };
-        delete sessions[payload["sessionId"]];
-        streamingText = withoutSession(streamingText, payload["sessionId"]);
-        streamingThinking = withoutSession(streamingThinking, payload["sessionId"]);
-        streamingItems = withoutSession(streamingItems, payload["sessionId"]);
+        const sessionId = payload["sessionId"];
+        // Stopping disposes every runtime via session.closed, including persisted
+        // conversations. Keep their last views and selection until the next hello.
+        const sessions = shuttingDown(kernel.daemon.phase) ? kernel.sessions : withoutSession(kernel.sessions, sessionId);
+        streamingText = withoutSession(streamingText, sessionId);
+        streamingThinking = withoutSession(streamingThinking, sessionId);
+        streamingItems = withoutSession(streamingItems, sessionId);
         kernel = { ...kernel, revision: numericRevision(payload, kernel.revision), sessions };
     }
     const streamSessionId = typeof payload["sessionId"] === "string" ? payload["sessionId"] : undefined;
@@ -303,6 +310,9 @@ function withoutSession(values, sessionId) {
     const next = { ...values };
     delete next[sessionId];
     return next;
+}
+function shuttingDown(phase) {
+    return phase === "draining" || phase === "stopped";
 }
 function withGap(current, streamId, expected, received) {
     return { ...current, gap: { streamId, expected, received } };

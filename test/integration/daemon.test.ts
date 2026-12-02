@@ -30,6 +30,7 @@ import { MAX_PUBLISHED_STRING_CHARS, publishedTextTruncation } from "../../src/p
 import type { EventEnvelope } from "../../src/protocol/schema.js";
 import { atomicWriteJson } from "../../src/storage/atomic.js";
 import { initializePsporeHome } from "../../src/storage/home.js";
+import { conversationIntent } from "../../src/ui/shared/presentation.js";
 import { TuiStore } from "../../src/ui/tui/store.js";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -303,6 +304,74 @@ describe("daemon vertical slice", () => {
     assert.deepEqual(restored?.messages.map((message) => message.text), ["remember this history", "fake reply"]);
     assert.equal(restored?.status, "idle");
     assert.match(await readFile(second.paths.sessionCatalog, "utf8"), new RegExp(created.sessionId));
+  });
+
+  test("desktop and TUI keep the selected conversation during graceful shutdown and reconnect", async () => {
+    const home = await configuredHome();
+    const runtimeFactory = async (context: { paths: { sessions: string } }) => new FakeRuntime(true, context.paths.sessions);
+    const old = await PsporeDaemon.start({ home, runtimeFactory });
+    const socketPath = old.paths.socket;
+    const terminal = new ProtocolClient({ socketPath, clientId: "shutdown-selection-tui", capabilities: [ACTIVE_TRANSCRIPTS_CAPABILITY] });
+    const bridge = new DaemonBridge({ socketPath, stagingRoot: join(home, "workspace", "staging"), reconnectDelay: () => 10,
+      versions: { pspore: "test", pi: "0.84.1", electron: "43.3.0", node: "24" } });
+    let restarted: PsporeDaemon | undefined;
+    cleanups.push(async () => {
+      await bridge.stop();
+      await terminal.close();
+      await (restarted ?? old).stop();
+      await rm(home, { recursive: true, force: true });
+    });
+    const tui = new TuiStore();
+    const desktop = new DesktopStore();
+    const observed = { desktop: [] as string[], tui: [] as string[] };
+    const closed = new Set<string>();
+    terminal.subscribe((event) => {
+      tui.applyEvent(event);
+      if (event.type === "session.closed") {
+        const { sessionId } = event.payload as { sessionId: string };
+        closed.add(sessionId);
+        observed.tui.push(tui.snapshot().selectedSessionId);
+      }
+    });
+    bridge.subscribe((frame) => {
+      desktop.applyFrame(frame);
+      if (frame.kind === "event" && frame.event.type === "session.closed") observed.desktop.push(desktop.snapshot().selectedSessionId);
+    });
+    tui.applyHello(await terminal.connect());
+    const first = await terminal.command<SessionView>("session.create", { title: "Conversation A" });
+    const other = await terminal.command<SessionView>("session.create", { title: "Conversation B" });
+    await waitFor(() => Boolean(tui.snapshot().kernel.sessions[first.sessionId]));
+    tui.selectSession(first.sessionId);
+    bridge.start();
+    await waitFor(() => Boolean(desktop.snapshot().kernel.sessions[first.sessionId]));
+    desktop.selectSession(first.sessionId);
+
+    await old.stop();
+    await waitFor(() => observed.desktop.length === 2 && observed.tui.length === 2);
+    assert.deepEqual([...closed].sort(), [first.sessionId, other.sessionId].sort());
+    assert.deepEqual(observed, {
+      desktop: [first.sessionId, first.sessionId],
+      tui: [first.sessionId, first.sessionId],
+    });
+    for (const store of [desktop, tui]) {
+      assert.equal(store.snapshot().kernel.sessions[first.sessionId]?.rootSession?.title, "Conversation A");
+    }
+    await terminal.close();
+
+    restarted = await PsporeDaemon.start({ home, runtimeFactory });
+    tui.applyHello(await terminal.connect());
+    await waitFor(() => desktop.snapshot().kernel.daemon.instanceId === restarted?.instanceId);
+    for (const store of [desktop, tui]) {
+      const snapshot = store.snapshot();
+      assert.equal(snapshot.selectedSessionId, first.sessionId);
+      const draft = conversationIntent(snapshot.kernel, snapshot.selectedSessionId, "Unsubmitted draft for A", "auto");
+      assert.equal(draft.sessionId, first.sessionId);
+      assert.deepEqual(snapshot.kernel.notifications, []);
+    }
+
+    await terminal.command("session.delete", {}, { sessionId: first.sessionId });
+    await waitFor(() => [desktop, tui].every((store) => store.snapshot().selectedSessionId === other.sessionId));
+    for (const store of [desktop, tui]) assert.equal(store.snapshot().kernel.sessions[first.sessionId], undefined);
   });
 
   test("deletes a root session, its transcript and its catalog entry, and never restores it", async () => {
