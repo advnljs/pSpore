@@ -30,6 +30,7 @@ export interface TuiStoreSnapshot {
         lines: readonly string[];
     };
 }
+export declare function canSubmitTuiInput(state: TuiStoreSnapshot): boolean;
 export declare class TuiStore {
     #private;
     constructor(now?: () => number);

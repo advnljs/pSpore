@@ -1,48 +1,28 @@
 import { Input, decodeKittyPrintable, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, } from "@earendil-works/pi-tui";
 import { formatDuration } from "../shared/activity.js";
 import { formatTokens, kernelMetrics, presentSessions, shortId } from "../shared/presentation.js";
+import { canSubmitTuiInput } from "./store.js";
 export class PsporeTuiView {
     focused = false;
     #options;
-    #input = new Input();
+    #conversations = new Map();
+    #knownSessions;
+    #provisionalInput;
     #question;
     #secretValue = "";
     #scrollOffset = 0;
     #animationTimer;
     constructor(options) {
         this.#options = options;
-        this.#input.onSubmit = (value) => {
-            if (this.#question) {
-                this.#finishQuestion(value);
-                return;
-            }
-            const input = value.trim();
-            if (!input)
-                return;
-            this.#input.setValue("");
-            this.#scrollOffset = 0;
-            options.onSubmit(input);
-            options.requestRender();
-        };
-        this.#input.onEscape = () => {
-            if (this.#question) {
-                this.#finishQuestion(undefined);
-            }
-            else {
-                if (options.state().panel)
-                    this.#scrollOffset = 0;
-                options.onBack();
-            }
-            options.requestRender();
-        };
     }
     render(width) {
         const state = this.#options.state();
         this.#syncAnimation(hasMotion(state));
-        this.#input.focused = this.focused;
+        const editor = this.#question?.input ?? this.#conversationInput(state);
+        editor.focused = this.focused;
         const input = this.#question?.secret
             ? maskSecretInput(this.#secretValue, Math.max(1, width - 22))
-            : this.#input.render(Math.max(1, width - 22))[0] ?? "";
+            : editor.render(Math.max(1, width - 22))[0] ?? "";
         return renderTuiSnapshot(state, width, this.#options.height(), input, {
             scrollOffset: this.#scrollOffset,
             // Broadcasts carry only the newest messages, so the page before them is
@@ -81,26 +61,90 @@ export class PsporeTuiView {
             this.#options.requestRender();
             return;
         }
-        this.#input.handleInput(modifyOtherKeysPrintable(data) ?? data);
+        const editor = this.#question?.input ?? this.#conversationInput(this.#options.state());
+        editor.handleInput(modifyOtherKeysPrintable(data) ?? data);
         this.#options.requestRender();
     }
     requestValue(label, options = {}) {
         if (this.#question)
             return Promise.reject(new Error("A TUI question is already active"));
-        this.#input.setValue("");
+        const input = new Input();
+        input.onSubmit = (value) => this.#finishQuestion(value);
+        input.onEscape = () => this.#finishQuestion(undefined);
         this.#secretValue = "";
         return new Promise((resolve) => {
-            this.#question = { label, secret: options.secret ?? false, resolve };
+            this.#question = { label, secret: options.secret ?? false, input, resolve };
             this.#options.requestRender();
         });
     }
     invalidate() {
-        this.#input.invalidate();
+        for (const conversation of this.#conversations.values())
+            conversation.input.invalidate();
+        this.#provisionalInput?.input.invalidate();
+        this.#question?.input.invalidate();
     }
     dispose() {
         if (this.#animationTimer)
             clearInterval(this.#animationTimer);
         this.#animationTimer = undefined;
+    }
+    #conversationInput(state) {
+        const sessionId = state.selectedSessionId;
+        const sessions = state.kernel.sessions;
+        const upstreamSessionId = sessions[sessionId]?.upstreamSessionId;
+        if (canSubmitTuiInput(state) && this.#knownSessions !== sessions) {
+            for (const [id, editor] of this.#conversations) {
+                const upstream = sessions[id]?.upstreamSessionId;
+                // A main placeholder can accept input before its first transcript exists.
+                // Any previously bound transcript must still exist and have the same ID.
+                if (editor.upstreamSessionId !== undefined && editor.upstreamSessionId !== upstream) {
+                    this.#conversations.delete(id);
+                }
+                else if (upstream === undefined && id !== "main") {
+                    this.#conversations.delete(id);
+                }
+                else {
+                    editor.upstreamSessionId ??= upstream;
+                }
+            }
+            this.#knownSessions = sessions;
+        }
+        const existing = this.#conversations.get(sessionId);
+        const provisional = this.#provisionalInput;
+        if (existing && upstreamSessionId !== undefined && existing.upstreamSessionId !== undefined
+            && existing.upstreamSessionId !== upstreamSessionId) {
+            // A non-authoritative replacement can show a different transcript under the
+            // same ID. Allow local commands without moving the original draft to it.
+            if (provisional?.sessionId === sessionId && provisional.upstreamSessionId === upstreamSessionId)
+                return provisional.input;
+            const input = this.#newConversationInput(sessionId);
+            this.#provisionalInput = { sessionId, upstreamSessionId, input };
+            return input;
+        }
+        this.#provisionalInput = undefined;
+        if (existing)
+            return existing.input;
+        // Each conversation has its own undo, kill ring and draft.
+        const input = provisional?.sessionId === sessionId && provisional.upstreamSessionId === upstreamSessionId
+            ? provisional.input : this.#newConversationInput(sessionId);
+        this.#conversations.set(sessionId, { upstreamSessionId, input });
+        return input;
+    }
+    #newConversationInput(sessionId) {
+        const input = new Input();
+        input.onSubmit = (value) => {
+            const text = value.trim();
+            if (!text || !this.#options.onSubmit(text, sessionId))
+                return;
+            input.setValue("");
+            this.#scrollOffset = 0;
+        };
+        input.onEscape = () => {
+            if (this.#options.state().panel)
+                this.#scrollOffset = 0;
+            this.#options.onBack();
+        };
+        return input;
     }
     #handleSecretInput(data) {
         if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
@@ -125,7 +169,6 @@ export class PsporeTuiView {
         if (!question)
             return;
         this.#question = undefined;
-        this.#input.setValue("");
         this.#secretValue = "";
         question.resolve(value);
         this.#options.requestRender();

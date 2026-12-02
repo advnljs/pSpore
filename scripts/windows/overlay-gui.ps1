@@ -151,6 +151,7 @@ $state = @{
   Succeeded = $false; Outcome = ''; ExitCode = 0
 }
 $runtimePreflight = Text-ForWindow '正在校验所选安装的 Node 运行时…' 'Verifying the embedded Node runtime…'
+$verificationQuietSeconds = 30
 $timer = [Windows.Forms.Timer]::new()
 $timer.Interval = 50
 $phaseText = @{
@@ -247,6 +248,14 @@ function Show-Progress($Frame) {
   }
   $state.PhaseStatus = $message
   $path = [string]$Frame.path
+  # Workers repeat their latest frame while slow I/O is pending.
+  $point = if ($Frame.phase -eq 'verify' -or ($Frame.phase -eq 'check' -and $null -ne $Frame.total)) {
+    '{0}|{1}|{2}|{3}|{4}' -f $Frame.phase, $Frame.unit, $Frame.completed, $Frame.total, $path
+  } else { $null }
+  if ($state.VerificationPoint -cne $point) {
+    $state.VerificationPoint = $point
+    $state.ProgressChangedAt = $state.OperationClock.Elapsed.TotalSeconds
+  }
   if ($currentFile.Text -cne $path) {
     $currentFile.Text = $path
     $currentFile.Visible = $path.Length -gt 0
@@ -367,6 +376,8 @@ function Start-Operation([switch] $ForceLegacy) {
     $state.ManualRetry = $false
     $state.ForceTargets = ''
     $state.OperationClock = [Diagnostics.Stopwatch]::StartNew()
+    $state.VerificationPoint = 'preflight'
+    $state.ProgressChangedAt = 0
     $state.PhaseStatus = $runtimePreflight
     $bar.Style = 'Marquee'
     $status.Text = $runtimePreflight
@@ -390,6 +401,12 @@ $timer.Add_Tick({
   Read-ProgressLines 'Stderr' $state.Process.StandardError
   $elapsed = [int][Math]::Floor($state.OperationClock.Elapsed.TotalSeconds)
   $message = (Text-ForWindow '{0}  已用 {1} 秒' '{0}  {1} s elapsed') -f $state.PhaseStatus, $elapsed
+  if ($null -ne $state.VerificationPoint) {
+    $quiet = [int][Math]::Floor($state.OperationClock.Elapsed.TotalSeconds - $state.ProgressChangedAt)
+    if ($quiet -ge $verificationQuietSeconds) {
+      $message += (Text-ForWindow '（校验进度已 {0} 秒未变化）' ' (no verification progress for {0} s)') -f $quiet
+    }
+  }
   if ($status.Text -cne $message) { $status.Text = $message }
   if ($state.Process.HasExited -and !$state.Stdout -and !$state.Stderr) { Complete-Operation $state.Process.ExitCode }
 })

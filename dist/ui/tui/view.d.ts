@@ -1,10 +1,10 @@
 import { type Component, type Focusable } from "@earendil-works/pi-tui";
-import type { TuiStoreSnapshot } from "./store.js";
+import { type TuiStoreSnapshot } from "./store.js";
 export interface TuiViewOptions {
     state: () => TuiStoreSnapshot;
     height: () => number;
     requestRender: () => void;
-    onSubmit: (input: string) => void;
+    onSubmit: (input: string, sessionId: string) => boolean;
     onInterrupt: () => void;
     onBack: () => void;
     /** Asked for when the reader scrolls past the oldest loaded message. */

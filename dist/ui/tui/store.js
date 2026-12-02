@@ -2,10 +2,15 @@ import { applyCoworkActivityEvent } from "../shared/activity.js";
 import { applyProtocolEvent, applyTranscriptPage as mergeTranscriptPage, initialProtocolUiState, replaceProtocolSnapshot, selectProtocolSession, } from "../shared/protocol-state.js";
 /** Matches the desktop settle window so both shells report outages alike. */
 export const TUI_CONNECTION_SETTLE_MS = 2_000;
+export function canSubmitTuiInput(state) {
+    const phase = state.kernel.daemon.phase;
+    return state.connected && !state.reconnecting && !state.gap && (phase === "ready" || phase === "degraded");
+}
 export class TuiStore {
     #now;
     #unsettledSince;
     #everConnected = false;
+    #restoringSelection;
     #state = {
         connected: false,
         reconnecting: false,
@@ -36,9 +41,13 @@ export class TuiStore {
     applyHello(hello) {
         const cursors = { ...this.#state.cursors, [hello.streamId]: hello.latestSeq };
         const activities = this.#state.instanceId && this.#state.instanceId !== hello.instanceId ? [] : this.#state.activities;
+        const selected = this.#restoringSelection ?? this.#state.selectedSessionId;
+        const protocol = replaceProtocolSnapshot({ ...protocolState(this.#state), selectedSessionId: selected }, hello.snapshot, cursors);
+        this.#restoringSelection = hello.snapshot.daemon.phase === "starting" && selected !== protocol.selectedSessionId
+            ? selected : undefined;
         this.#state = {
             ...this.#state,
-            ...replaceProtocolSnapshot(protocolState(this.#state), hello.snapshot, cursors),
+            ...protocol,
             activities,
             connected: true,
             reconnecting: false,
@@ -86,6 +95,7 @@ export class TuiStore {
     }
     selectSession(id) {
         const protocol = selectProtocolSession(protocolState(this.#state), id);
+        this.#restoringSelection = undefined;
         this.#state = { ...this.#state, ...protocol, notice: `Selected ${id}` };
         return protocol.selectedSessionId;
     }
@@ -100,12 +110,20 @@ export class TuiStore {
     }
     applyEvent(event) {
         const result = applyProtocolEvent(protocolState(this.#state), event);
+        let protocol = result.state;
+        if (this.#restoringSelection && protocol.kernel.sessions[this.#restoringSelection]) {
+            protocol = selectProtocolSession(protocol, this.#restoringSelection);
+            this.#restoringSelection = undefined;
+        }
+        else if (protocol.kernel.daemon.phase === "ready" || protocol.kernel.daemon.phase === "degraded") {
+            this.#restoringSelection = undefined;
+        }
         const activities = result.applied
             ? applyCoworkActivityEvent(this.#state.activities, event)
             : this.#state.activities;
         this.#state = {
             ...this.#state,
-            ...result.state,
+            ...protocol,
             activities,
             ...(result.notificationNotice ? { notice: result.notificationNotice } : {}),
             ...(result.state.gap ? { notice: `Event gap detected on ${result.state.gap.streamId}; reconnecting for a snapshot` } : {}),

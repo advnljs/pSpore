@@ -34,10 +34,16 @@ export interface TuiStoreSnapshot {
   panel?: { title: string; lines: readonly string[] };
 }
 
+export function canSubmitTuiInput(state: TuiStoreSnapshot): boolean {
+  const phase = state.kernel.daemon.phase;
+  return state.connected && !state.reconnecting && !state.gap && (phase === "ready" || phase === "degraded");
+}
+
 export class TuiStore {
   readonly #now: () => number;
   #unsettledSince: number | undefined;
   #everConnected = false;
+  #restoringSelection: string | undefined;
   #state: TuiStoreSnapshot = {
     connected: false,
     reconnecting: false,
@@ -70,9 +76,13 @@ export class TuiStore {
   applyHello(hello: ServerHelloFrame): void {
     const cursors = { ...this.#state.cursors, [hello.streamId]: hello.latestSeq };
     const activities = this.#state.instanceId && this.#state.instanceId !== hello.instanceId ? [] : this.#state.activities;
+    const selected = this.#restoringSelection ?? this.#state.selectedSessionId;
+    const protocol = replaceProtocolSnapshot({ ...protocolState(this.#state), selectedSessionId: selected }, hello.snapshot, cursors);
+    this.#restoringSelection = hello.snapshot.daemon.phase === "starting" && selected !== protocol.selectedSessionId
+      ? selected : undefined;
     this.#state = {
       ...this.#state,
-      ...replaceProtocolSnapshot(protocolState(this.#state), hello.snapshot, cursors),
+      ...protocol,
       activities,
       connected: true,
       reconnecting: false,
@@ -123,6 +133,7 @@ export class TuiStore {
 
   selectSession(id: string): string {
     const protocol = selectProtocolSession(protocolState(this.#state), id);
+    this.#restoringSelection = undefined;
     this.#state = { ...this.#state, ...protocol, notice: `Selected ${id}` };
     return protocol.selectedSessionId;
   }
@@ -138,12 +149,19 @@ export class TuiStore {
 
   applyEvent(event: EventEnvelope): void {
     const result = applyProtocolEvent(protocolState(this.#state), event);
+    let protocol = result.state;
+    if (this.#restoringSelection && protocol.kernel.sessions[this.#restoringSelection]) {
+      protocol = selectProtocolSession(protocol, this.#restoringSelection);
+      this.#restoringSelection = undefined;
+    } else if (protocol.kernel.daemon.phase === "ready" || protocol.kernel.daemon.phase === "degraded") {
+      this.#restoringSelection = undefined;
+    }
     const activities = result.applied
       ? applyCoworkActivityEvent(this.#state.activities, event)
       : this.#state.activities;
     this.#state = {
       ...this.#state,
-      ...result.state,
+      ...protocol,
       activities,
       ...(result.notificationNotice ? { notice: result.notificationNotice } : {}),
       ...(result.state.gap ? { notice: `Event gap detected on ${result.state.gap.streamId}; reconnecting for a snapshot` } : {}),

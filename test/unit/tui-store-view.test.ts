@@ -17,7 +17,7 @@ import { ProtocolClient } from "../../src/protocol/client.js";
 import type { ServerHelloFrame } from "../../src/protocol/schema.js";
 import { conversationIntent } from "../../src/ui/shared/presentation.js";
 import { TUI_HELP_LINES } from "../../src/ui/tui/commands.js";
-import { TuiStore } from "../../src/ui/tui/store.js";
+import { canSubmitTuiInput, TuiStore } from "../../src/ui/tui/store.js";
 import {
   acceptsModelSetupOffer,
   MODEL_SETUP_OFFER_LINES,
@@ -825,11 +825,146 @@ describe("TUI keyboard input in xterm's modifyOtherKeys mode", () => {
       state: () => new TuiStore().snapshot(),
       height: () => 30,
       requestRender: () => undefined,
-      onSubmit: (input) => submitted.push(input),
+      onSubmit: (input) => { submitted.push(input); return true; },
       onInterrupt: () => undefined,
       onBack: () => undefined,
     });
     for (const key of ["\u001b[27;2;72~", "i", " ", "\u001b[27;2;87~", "o", "r", "l", "d", "\r"]) view.handleInput(key);
     assert.deepEqual(submitted, ["Hi World"]);
+  });
+});
+
+describe("TUI draft ownership", () => {
+  const terminal = (store: TuiStore) => {
+    const submitted: [string, string][] = [];
+    const view = new PsporeTuiView({
+      state: () => store.snapshot(),
+      height: () => 30,
+      requestRender: () => undefined,
+      onSubmit: (input, sessionId) => {
+        if (!canSubmitTuiInput(store.snapshot()) && input !== "/help") return false;
+        if (input.startsWith("/select ")) store.selectSession(input.slice(8));
+        submitted.push([input, sessionId]);
+        return true;
+      },
+      onInterrupt: () => undefined,
+      onBack: () => undefined,
+    });
+    return { submitted, view,
+      type: (text: string) => { for (const key of text) view.handleInput(key); },
+      screen: () => stripTerminalSequences(view.render(100).join("\n")),
+    };
+  };
+
+  const twoSessions = () => {
+    const base = hello();
+    const side = { ...base.snapshot.sessions["main"]!, sessionId: "side", upstreamSessionId: "pi-side" };
+    const initial = { ...base, snapshot: { ...base.snapshot, sessions: { ...base.snapshot.sessions, side } } };
+    const store = new TuiStore();
+    store.applyHello(initial);
+    store.selectSession("side");
+    return { store, initial };
+  };
+
+  const closeSession = (store: TuiStore, sessionId: string) => store.applyEvent({
+    v: 1, kind: "event", id: "external-close", streamId: "kernel", seq: 1,
+    ts: "2026-08-09T00:00:00.000Z", durable: true, type: "session.closed", payload: { sessionId, revision: 5 },
+  });
+
+  test("external deletion before a repaint cannot send the old draft or yank it into the survivor", () => {
+    const { store } = twoSessions();
+    const { submitted, view, type, screen } = terminal(store);
+    type("SIDE_KILL_RING");
+    view.handleInput("\x15"); // Ctrl+U
+    type("SIDE_DRAFT");
+    assert.match(screen(), /SIDE_DRAFT/);
+    closeSession(store, "side");
+    assert.equal(store.snapshot().selectedSessionId, "main");
+    view.handleInput("\r"); // No renderer frame ran between deletion and Enter.
+    view.handleInput("\x19"); // Ctrl+Y
+    view.handleInput("\x1f"); // Ctrl+- (undo)
+    view.handleInput("\r");
+    assert.deepEqual(submitted, []);
+    assert.doesNotMatch(screen(), /SIDE_DRAFT|SIDE_KILL_RING/);
+    type("new text for main");
+    view.handleInput("\x15");
+    view.handleInput("\x19");
+    view.handleInput("\r");
+    assert.deepEqual(submitted, [["new text for main", "main"]]);
+  });
+
+  test("a deleted main cannot transfer its draft to the writable main placeholder", () => {
+    const store = new TuiStore();
+    store.applyHello(hello());
+    const { submitted, view, type } = terminal(store);
+    type("old main draft");
+    closeSession(store, "main");
+    assert.equal(store.snapshot().selectedSessionId, "main");
+    view.handleInput("\r");
+    assert.deepEqual(submitted, []);
+    type("new draft for main");
+    view.handleInput("\r");
+    assert.deepEqual(submitted, [["new draft for main", "main"]]);
+  });
+
+  test("switching between existing conversations keeps each conversation's editor history", () => {
+    const { store } = twoSessions();
+    const { submitted, view, type } = terminal(store);
+    type("draft for side");
+    view.handleInput("\x15");
+    type("/select main");
+    view.handleInput("\r");
+    view.handleInput("\x19");
+    view.handleInput("\r");
+    type("/select side");
+    view.handleInput("\r");
+    view.handleInput("\x19");
+    view.handleInput("\r");
+    assert.deepEqual(submitted, [["/select main", "side"], ["/select side", "main"], ["draft for side", "side"]]);
+  });
+
+  test("offline Enter and a transitional empty snapshot preserve the original session draft", () => {
+    const { store, initial } = twoSessions();
+    const { submitted, view, type, screen } = terminal(store);
+    type("retained side draft");
+    store.disconnected("temporary outage");
+    view.handleInput("\r");
+    assert.deepEqual(submitted, []);
+    assert.match(screen(), /retained side draft/);
+    const replacement = { ...initial, instanceId: "replacement" };
+    store.applyHello({ ...replacement, snapshot: { ...replacement.snapshot, sessions: {}, daemon: { phase: "starting" } } });
+    assert.doesNotMatch(screen(), /retained side draft/);
+    type("/help");
+    view.handleInput("\r");
+    assert.deepEqual(submitted, [["/help", "main"]]);
+    store.applyHello(replacement);
+    assert.equal(store.snapshot().selectedSessionId, "side");
+    assert.match(screen(), /retained side draft/);
+    view.handleInput("\r");
+    view.handleInput("\r");
+    assert.deepEqual(submitted, [["/help", "main"], ["retained side draft", "side"]]);
+  });
+
+  test("configuration answers, secret input and conversation undo history stay independent", async () => {
+    const { store } = twoSessions();
+    const { submitted, view, type, screen } = terminal(store);
+    type("conversation draft");
+    view.handleInput("\x15");
+    const question = view.requestValue("Endpoint");
+    view.handleInput("\x19");
+    assert.doesNotMatch(screen(), /conversation draft/);
+    type("test endpoint");
+    view.handleInput("\r");
+    assert.equal(await question, "test endpoint");
+    const secret = view.requestValue("API key", { secret: true });
+    type("synthetic key value");
+    store.selectSession("main");
+    assert.doesNotMatch(screen(), /synthetic key value/);
+    view.handleInput("\r");
+    assert.equal(await secret, "synthetic key value");
+    view.handleInput("\x19");
+    view.handleInput("\r");
+    assert.deepEqual(submitted, []);
+    assert.doesNotMatch(screen(), /synthetic key value|test endpoint|conversation draft/);
   });
 });

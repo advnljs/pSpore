@@ -22,7 +22,7 @@ import {
   type ProviderOption,
   type ThinkingLevel,
 } from "../../settings/llm-settings.js";
-import { TuiStore } from "./store.js";
+import { canSubmitTuiInput, TuiStore } from "./store.js";
 import { TUI_HELP_LINES } from "./commands.js";
 import { PsporeTuiView } from "./view.js";
 import { activityDetailLines } from "../shared/activity.js";
@@ -112,7 +112,16 @@ export class PsporeTuiApp {
       state: () => this.#store.snapshot(),
       height: () => this.#terminal.rows,
       requestRender: () => this.#tui.requestRender(),
-      onSubmit: (input) => void this.#submit(input),
+      onSubmit: (input, sessionId) => {
+        const snapshot = this.#store.snapshot();
+        if (snapshot.selectedSessionId !== sessionId) return false;
+        if (!canSubmitTuiInput(snapshot) && !/^(?:\/(?:quit|help|back)$|\/(?:work|config)(?: |$)|\/select )/.test(input)) {
+          this.#store.setNotice("Daemon is unavailable. Your input is kept.");
+          return false;
+        }
+        void this.#submit(input);
+        return true;
+      },
       onInterrupt: () => void this.#interrupt(),
       onBack: () => this.#store.clearPanel(),
       onScrollBack: () => void this.#loadOlderHistory(),
