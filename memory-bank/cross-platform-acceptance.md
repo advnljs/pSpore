@@ -1,6 +1,6 @@
 # 实体 Win10 与 Linux 验收
 
-从 0.1.58 正式版建立基线，后续修复验证至 0.1.61。Windows 使用 Win10 Pro 22H2 x64 实体机，Linux 使用 ARM64。两端均使用合成文件和回环模型，桌面主基准为 1920 × 1080。表中路径相对于本机 `.cache/win10-gui/evidence/`。报告保留了场景使用的版本、平台、协议事件和落盘结果。
+从 0.1.58 正式版建立基线，后续正式包验证至 0.1.62。Windows 使用 Win10 Pro 22H2 x64 实体机，Linux 使用 ARM64。两端均使用合成文件和回环模型，桌面主基准为 1920 × 1080。表中路径相对于本机 `.cache/win10-gui/evidence/`。报告保留了场景使用的版本、平台、协议事件和落盘结果。
 
 | 场景与责任模块 | Windows | Linux | 修复与复验证据 |
 | --- | --- | --- | --- |
@@ -10,10 +10,12 @@
 | 共享调度与模型发现。定时执行、审批中取消、跨重启去重；模型列表识别及实际请求 | 0.1.60 通过 | 0.1.60 通过 | 同一 UTC 计划，核对运行 ID、实际文件和模型请求。首次发现查询一次，重复保存复用；见 `streaming-reconnect/automation-discovery/parity.json` |
 | 共享子任务。父任务派发两个只读子任务、审批、汇总并在重启后继续提问 | 0.1.61 正式包 CLI 和协议通过；拒绝写入后哨兵文件原样保留 | 0.1.61 正式包真实 GUI 和终端通过，GUI 完成三次单次批准 | 独立子任务各返回 78、222，父任务得到 300。重启后父转录字节保持，两端模型收到两份回执和汇总。见 `0.1.61/physical-win10/parent-children/raw/report.json` 和 `0.1.61/p4-linux-independent/native/p4-restart-report.json` |
 | 共享协议。突发大分片、同时有正常和慢读客户端 | 旧实现丢第二片，修订通过 | 修订通过 | 合并突发分片后按序交付 33,802 字符；只暂停的客户端丢弃瞬态事件并在持续积压后断开。见 `streaming-reconnect/windows-backpressure-independent/parity.json` |
+| 跨层 20 分钟。A 持续生成，中途断开并重连；另开 B 实际提问并取得回复 | 正式 0.1.61，A 运行 1200.109 秒，B 在 A 的第 7 行完成。A 所在进程峰值 152.3 MiB，逐行递送 p95 为 2 ms | 正式 0.1.61，A 运行 1200.107 秒，B 在 A 的第 6 行完成。峰值 190.3 MiB，逐行递送 p95 为 3 ms | 第 2 行断开，重连一次恢复前 5 行，再收到 116 行。两端均为 121 行且正文 SHA 相同。B 在同一 Agent 上只执行一次，重启前后各会话原始转录保持，恢复后的模型分别收到自己的历史。见 `0.1.61/sustained-parallel/verified-parity-root.json` |
 | 共享 GUI、TUI。停服后草稿保留在原会话；主动删除后切换 | 独立复验通过 | 独立复验通过 | 停服时保留选择，重连按权威快照恢复。分别见 `streaming-reconnect/shutdown-selection/independent/windows-report.json` 和 `linux-report.json` |
 | 桌面通知。最小化、其他会话、正文省略、点击跳转 | 实体桌面通过 | X11 桌面通过 | Windows 基线及候选见 `0.1.58/physical-win10/client/client-report.json`，正式包见 `0.1.59/physical-win10/official-install/verified-official-gui.json`；Linux 见 `0.1.59/notification-preview-linux/report.json` |
 | 共享桌面。连续工具调用、详情焦点、上翻阅读与底部跟随 | 0.1.61 正式包通过；28 次工具调用，阅读位置位移 0 像素 | 0.1.61 正式包通过 | 复用工具卡节点，结算时保留正在阅读的过程组。上翻和保持在底部分别验收，见 `0.1.61/physical-win10/official-wheel-reading/verified-official-wheel-reading.json` 和 `public-linux-dec2/0.1.61/published-gui.json` |
-| Windows 工具选择与平台适配。目录分析、读取及写报告、显式指定解释器 | 包内 Node、PowerShell/cmd 显式回退均通过 | 共享文件工具通过 | Windows 普通目录分析走内置工具，回退要求声明原因。分别见 `0.1.59/physical-win10/independent-tools/report.json` 和 `0.1.58/physical-win10/files/compare-linux.json`。模型选择由可控端点驱动 |
+| Windows 工具选择与平台适配 | 正式 0.1.61 的新后台对只含 command 的输入使用包内 Node，但桌面能连接旧后台；显式系统解释器加任意理由也能执行普通盘点 | 共享文件工具通过 | 旧后台单独见 `windows-version-compatibility/old61/report.json`；三个显式回退的失败基线及修订件的实体进程观察见 `physical-win10/host-shell-directory-policy/verified-host-shell-guard.json`。两项使用不同复现条件 |
+| 0.1.62 正式包 | Win10 桌面完成 28 次工具调用，保持上翻位置和输入焦点，另测底端正常收起 | Linux ARM64 正式完整包与覆盖包均实装，启动及带三会话重启后的即时状态、新提问及上下文一致 | `0.1.62/physical-win10/official-desktop/verified-official-wheel-reading.json`、`0.1.62/linux-public-readiness/{full-installed,overlay-installed}/report.json`；公开下载核验见 `0.1.62/github/public-assets.json` |
 | 命令执行。分别写入 stdout、stderr，成功或以非零状态结束 | 覆盖升级后的正式 0.1.61 使用包内 Node，退出码分别为 0、7 | 正式 0.1.61 使用系统 shell 调用 Node，退出码分别为 0、7 | 两端的实际模型均收到相同的程序结果和换行符，随后完成本轮；Linux 就绪修订通过同一测试。见 `0.1.61/command-exit/parity.json` |
 | 服务生命周期。显式启动或重启一返回就立即查询状态和发问 | 正式 0.1.61 四次即时查询全部通过 | 正式 0.1.61 四次即时查询均找不到端点；使用修订模块后四次均连接到预期实例，首次提问成功 | `systemd` 报告程序进程活跃和 Agent 开始接受请求之间存在时间差。显式启动现等待协议握手；GUI 和 TUI 继续使用已有的自动连接方式。基线和独立复验见 `0.1.61/service-readiness/{linux-baseline,windows-baseline,linux-candidate}/report.json` |
 | npm 全新安装、两个命令入口、独立后台停启与会话保留 | 普通用户从公开 registry 安装 0.1.54，647 个文件逐一匹配；0.1.61 冻结候选 659 个文件逐一匹配 | 公开 0.1.54 和冻结 0.1.61 的独立 prefix、真实 TUI 均通过 | Windows 证据 `0.1.61/physical-win10/npm-clean-install/{public54,candidate61}-report.json`。Linux 证据在相邻的 `../build/qa-contracts/5057cfe/linux-registry-installed-evidence.json`、`../build/qa-contracts/8ffac3f/installed-evidence.json`。当前新版的公开 registry 实装仍待发布 |
