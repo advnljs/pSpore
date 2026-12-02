@@ -78,7 +78,7 @@
 
 首次安装时，下载文件名为 `windows-x64-pspore-desktop-版本号.zip` 的 [Windows 10 x64 便携包](https://github.com/advnljs/pSpore/releases/latest)，解压后双击 `pSpore.exe`。双击 `创建桌面快捷方式.cmd` 即可添加桌面图标。移动解压目录后再运行一次，即可更新图标指向。包内带有 Electron 和控制台 Node 运行时，在解压目录执行 `.\pspore.cmd tui` 可打开终端客户端，执行 `.\pspore.cmd service stop` 可停止共用的后台进程。使用普通账户，将 pSpore 数据目录放在本机 NTFS 私有目录。随包的 Windows 原生程序通过 Win32 API 核验 NTFS 权限。显式 shell 命令支持 PowerShell 和 cmd 的管道模式。交互式 PTY 和可选 Aegis 原生索引器目前仅支持 Linux。
 
-**升级已有 Windows 版**。下载 `windows-x64-pspore-desktop-版本号-overlay.zip`，单独解压到较短的目录。从系统托盘退出 pSpore，关闭其终端客户端，再在原安装目录运行 `.\pspore.cmd service stop`。双击升级包 `upgrade` 目录里的 `覆盖升级.cmd`，选择包含 `pSpore.exe` 的原安装目录。完成后继续使用原桌面快捷方式。升级程序会检查运行时并保留备份，对话和设置仍在原用户目录。如需还原，在升级包目录的命令提示符中运行 `覆盖升级.cmd --rollback "D:\Apps\pSpore"`，将示例路径换成实际安装目录。若提示运行时不匹配，请用完整包升级。
+**升级已有 Windows 版**。下载 `windows-x64-pspore-desktop-版本号-overlay.zip`，单独解压到较短的目录。双击升级包 `upgrade` 目录里的 `覆盖升级.cmd`，核对窗口列出的安装路径和版本。如果有多份安装，从列表中选择；若未找到，可点「浏览」选择含 `pSpore.exe` 的文件夹。点击「升级」后可看到正在校验的文件和已完成数量。如果提示应用仍在运行，先保存工作，再点「关闭运行中应用并升级」。完成后继续使用原桌面快捷方式。升级程序会检查运行时并保留备份，对话和设置仍在原用户目录。如需还原，在升级包目录的命令提示符中运行 `覆盖升级.cmd --rollback "D:\Apps\pSpore"`，将示例路径换成实际安装目录。若提示运行时不匹配，请用完整包升级。
 
 打开新版本后，如果窗口提示旧后台仍在运行，可以继续查看已有会话、处理审批。任务结束后点击「切换到新版后台」即可继续发新消息。终端用户也可以在新解压目录运行 `.\pspore.cmd service restart`。
 

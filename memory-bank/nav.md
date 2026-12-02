@@ -1,5 +1,7 @@
 # Project Navigation
 
+Windows 安装发现位于 `scripts/windows/overlay-discovery.ps1`。在 Windows 运行 `scripts/windows/overlay-discovery.test.ps1` 可检查并存副本、失效记录、中文特殊字符与手动选目录。桌面记录目录位置的代码在 `src/platform/windows-portable-installation.ts`，按实例退出在 `src/desktop/upgrade-quit.ts`。
+
 ## 2026-12-02 跨平台验收入口
 
 - [实体 Win10 与 Linux 验收](cross-platform-acceptance.md) 按共享核心、客户端与系统适配列出各端版本、实测结果及本机原始报告。

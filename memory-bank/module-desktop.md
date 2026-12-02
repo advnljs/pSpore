@@ -1,5 +1,7 @@
 # Module: Electron Desktop
 
+Windows 升级包的目录发现使用 Windows 自带接口读取运行实例和快捷方式。打开新版便携桌面后，路径记录位于 `%LOCALAPPDATA%\pSpore\PortableInstallations`。每次查找都重新验证程序结构和版本。桌面只对与当前执行文件及 PID 相符的升级退出请求执行正常关闭。
+
 ## 旧后台切换
 
 `DaemonBridge` 从当前连接的握手判断工具兼容性。旧实例仍提供历史、流式输出、审批和取消。横幅的切换按钮在后台空闲时可用。点击后由主进程查询该实例的最新 `status.get`，核对连接、会话队列、运行、审批及子任务，随后使用当前安装的服务入口重启并等待不同实例。旧端保存设置时等显式切换后应用。正式入口的回归在 `test/integration/desktop-daemon-bridge.test.ts`。
