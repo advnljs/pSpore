@@ -16,4 +16,6 @@ export interface CoreToolOptions {
 }
 export declare function coreToolSystemPrompt(platform?: NodeJS.Platform): string;
 export declare function createCoreTools(options: CoreToolOptions): readonly ToolDefinition[];
+export declare function validateCoreToolCall(toolName: string, input: Readonly<Record<string, unknown>>, currentUserInput: string | undefined): string | undefined;
+export declare function createCoreShellTool(options: Pick<CoreToolOptions, "workspaceRoot" | "shell" | "defaultShellTimeoutMs" | "maxShellOutputBytes">, currentUserInput?: () => string | undefined, platform?: NodeJS.Platform): ToolDefinition;
 //# sourceMappingURL=core-tools.d.ts.map

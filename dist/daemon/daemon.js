@@ -31,7 +31,7 @@ import { initializePsporeHome } from "../storage/home.js";
 import { SessionCatalog } from "../sessions/session-catalog.js";
 import { ArticleStore } from "../articles/store.js";
 import { createArticleTools } from "../articles/tool.js";
-import { coreToolSystemPrompt, createCoreTools } from "../tools/core-tools.js";
+import { coreToolSystemPrompt, createCoreShellTool, createCoreTools, validateCoreToolCall } from "../tools/core-tools.js";
 export class PsporeDaemon {
     home;
     paths;
@@ -193,7 +193,7 @@ export class PsporeDaemon {
             const memory = new MemoryService({ workspaceRoot: paths.workspace, clock, idFactory });
             const articles = new ArticleStore(join(paths.workspace, "articles"));
             await articles.ready();
-            const coreTools = createCoreTools({
+            const coreToolOptions = {
                 workspaceRoot: paths.workspace,
                 shell,
                 defaultShellTimeoutMs: config.shell.defaultTimeoutMs,
@@ -201,7 +201,8 @@ export class PsporeDaemon {
                 retrieval,
                 defaultSearchMaxResults: config.memory.maxResults,
                 defaultSearchMaxReturnedTokens: config.memory.maxReturnedTokens,
-            });
+            };
+            const coreTools = createCoreTools(coreToolOptions);
             const automationControl = () => {
                 if (!scheduler)
                     throw new Error("Scheduler is not initialized");
@@ -217,8 +218,8 @@ export class PsporeDaemon {
                     throw new Error("MCP manager is not initialized");
                 return mcp;
             };
-            const toolsFor = (sessionId, models) => [
-                ...coreTools,
+            const toolsFor = (sessionId, models, currentUserInput) => [
+                ...(currentUserInput ? coreTools.map((tool) => tool.name === "shell" ? createCoreShellTool(coreToolOptions, currentUserInput) : tool) : coreTools),
                 ...createArticleTools(sessionId, articles, models),
                 ...createMemoryTools(sessionId, memory),
                 ...createNotificationTools(sessionId, notifications),
@@ -238,6 +239,7 @@ export class PsporeDaemon {
                     sessionRoot: paths.sessions,
                     toolGate,
                     createTools: toolsFor,
+                    validateToolCall: validateCoreToolCall,
                     createSkillPaths: () => extensions?.skillPaths() ?? [],
                     createSkills: () => extensions?.sessionSkills() ?? [],
                     autoCompaction: config.context.autoCompaction,

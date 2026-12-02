@@ -134,7 +134,7 @@ describe("core tools", () => {
     assert.match(text(search), /gamma/);
     assert.match(text(search), new RegExp(updatedHash));
     const command = await execute(byName("shell"), {
-      command: process.platform === "win32" ? "[Console]::Write('tool-ok')" : "printf tool-ok",
+      command: process.platform === "win32" ? "process.stdout.write('tool-ok')" : "printf tool-ok",
       cwd: root,
     });
     assert.match(text(command), /tool-ok/);

@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { CmdOutputDecoder, resolveWindowsShell } from "../../src/shell/windows-shell.js";
 import { ShellService, type ShellRequest } from "../../src/shell/shell-service.js";
-import { createCoreTools } from "../../src/tools/core-tools.js";
+import { createCoreShellTool, createCoreTools } from "../../src/tools/core-tools.js";
 
 const system = "C:\\Windows\\System32";
 const powershell = win32.join(system, "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -46,6 +46,10 @@ test("validates explicit Windows interpreter paths without silently falling back
   await assert.rejects(resolveWindowsShell("D:\\Tools\\other.exe", env, async (path) => path), /executable must be/);
   await assert.rejects(resolveWindowsShell(explicit, env, async () => cmd), /different interpreter/);
   await assert.rejects(resolveWindowsShell(explicit, env, async () => { throw missing; }), { code: "ENOENT" });
+  assert.equal((await resolveWindowsShell(explicit, env, async (path) => path, "cmd")).path, cmd);
+  assert.equal((await resolveWindowsShell(cmd, env, async (path) => path, "powershell")).path, powershell);
+  assert.equal((await resolveWindowsShell(explicit, env, async (path) => path, "pwsh")).path, explicit);
+  await assert.rejects(resolveWindowsShell(undefined, env, async (path) => path, "pwsh"), /requires.*pwsh\.exe/);
 });
 
 test("decodes fragmented Command Prompt Unicode and native UTF-8 output", () => {
@@ -108,13 +112,13 @@ describe("native Windows shell", { skip: process.platform !== "win32" }, () => {
     assert.match(result.stdout, /命令 中文/);
   });
 
-  test("model commands run directly in Node and require a reason for host-shell fallback", async () => {
+  test("model commands use Node unless an OS operation or current user request calls for a host interpreter", async () => {
     const { service, request } = await fixture();
     await writeFile(join(request.cwd, "中文 路径.txt"), "结果");
-    const tool = createCoreTools({
+    let userInput: string | undefined;
+    const tool = createCoreShellTool({
       workspaceRoot: request.cwd, shell: service, defaultShellTimeoutMs: 10_000, maxShellOutputBytes: 4_096,
-    }).find((candidate) => candidate.name === "shell");
-    assert.ok(tool);
+    }, () => userInput);
     const call = (params: Record<string, unknown>) => tool.execute("w", params, undefined, undefined, {} as never);
     const result = await call({ command: "import { readFile } from 'node:fs/promises'; console.log(await readFile('中文 路径.txt', 'utf8'));" });
     assert.ok(result.content[0]?.type === "text");
@@ -123,11 +127,32 @@ describe("native Windows shell", { skip: process.platform !== "win32" }, () => {
     assert.equal(info.stdout.trim(), "结果");
     assert.deepEqual(await readdir(dirname(info.artifactPath)), ["output.log"]);
     await assert.rejects(call({ interpreter: "host-shell", command: "Get-Date" }), /requires fallbackReason/);
+    const artifacts = await readdir(join(request.cwd, "artifacts"));
+    for (const command of ["Get-ChildItem | Sort-Object LastWriteTime", "Get-Item '中文 路径.txt'", "Get-Content '中文 路径.txt'",
+      "$s = New-Object -ComObject WScript.Shell; Get-ChildItem"]) {
+      await assert.rejects(call({ interpreter: "host-shell", fallbackReason: "User explicitly requested PowerShell.", command }),
+        /pass JavaScript directly to Node/);
+    }
+    assert.deepEqual(await readdir(join(request.cwd, "artifacts")), artifacts);
+    const registry = await call({ interpreter: "host-shell", fallbackReason: "Read a Windows Registry value.",
+      command: "(Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion' -Name ProductName).ProductName" });
+    assert.ok(registry.content[0]?.type === "text");
+    assert.equal(JSON.parse(registry.content[0].text).exitCode, 0);
+    userInput = "Please run this in PowerShell";
     const fallback = await call({ interpreter: "host-shell", fallbackReason: "User explicitly requested PowerShell.", command: "Write-Output 'OK'" });
     assert.ok(fallback.content[0]?.type === "text");
     const shellInfo = JSON.parse(fallback.content[0].text);
     assert.match(shellInfo.shell, /powershell\.exe$/i);
     assert.equal(shellInfo.stdout.trim(), "OK");
+    userInput = "请用 cmd 执行 echo CMD_OK";
+    const commandPrompt = await call({ interpreter: "host-shell", fallbackReason: "User requested Command Prompt.", command: "echo CMD_OK" });
+    assert.ok(commandPrompt.content[0]?.type === "text");
+    const commandInfo = JSON.parse(commandPrompt.content[0].text);
+    assert.match(commandInfo.shell, /cmd\.exe$/i);
+    assert.equal(commandInfo.stdout.trim(), "CMD_OK");
+    userInput = "现在用 Node 阅读文件";
+    await assert.rejects(call({ interpreter: "host-shell", fallbackReason: "User authorized PowerShell before.", command: "Get-ChildItem" }),
+      /pass JavaScript directly to Node/);
   });
 
   test("the standalone search tool uses Node on Windows", async () => {

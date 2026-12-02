@@ -1,9 +1,10 @@
+import { type WindowsHostInterpreter } from "./windows-shell.js";
 export type ShellMode = "pipe" | "pty";
 export type ShellStream = "stdout" | "stderr";
 export interface ShellRequest {
     command: string;
     /** Opt in at the model tool boundary. Persisted shell jobs retain host syntax. */
-    interpreter?: "node" | "host-shell";
+    interpreter?: "node" | "host-shell" | WindowsHostInterpreter;
     cwd: string;
     envDelta?: Readonly<Record<string, string>>;
     mode: ShellMode;

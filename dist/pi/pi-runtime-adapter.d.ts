@@ -1,6 +1,6 @@
 import type { Model } from "@earendil-works/pi-ai";
 import { ModelRuntime, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import type { Accepted, AgentHandle, AgentRuntimePort, AgentSessionSpec, ModelRef, ResumeSessionSpec, PromptCancellation, ArticleDraftView, RuntimeEvent, RuntimeMessage, SessionId, SessionMetadata, ToolGate, TranscriptMessageSlice, TranscriptPage } from "../domain/runtime.js";
+import type { Accepted, AgentHandle, AgentRuntimePort, AgentSessionSpec, ModelRef, ResumeSessionSpec, PromptCancellation, ArticleDraftView, RuntimeEvent, RuntimeMessage, SessionId, SessionMetadata, ToolGate, TranscriptMessageSlice, TranscriptPage, PromptOrigin } from "../domain/runtime.js";
 import type { ArticleWriterModels } from "../articles/writer.js";
 import type { AutoCompactionConfig } from "../config/config.js";
 import type { SessionSkill } from "../plugins/types.js";
@@ -11,7 +11,8 @@ export interface PiRuntimeAdapterOptions {
     sessionRoot: string;
     modelRuntime?: ModelRuntime;
     resolveModel?: (ref: ModelRef | undefined, runtime: ModelRuntime) => Model<string> | undefined;
-    createTools?: (sessionId: SessionId, models: ArticleWriterModels) => readonly ToolDefinition[];
+    createTools?: (sessionId: SessionId, models: ArticleWriterModels, currentUserInput: () => string | undefined) => readonly ToolDefinition[];
+    validateToolCall?: (toolName: string, input: Readonly<Record<string, unknown>>, currentUserInput: string | undefined) => string | undefined;
     createSkillPaths?: (sessionId: SessionId) => readonly string[] | Promise<readonly string[]>;
     /**
      * Skills already resolved outside Pi — the user's own workspace skills, which
@@ -31,9 +32,9 @@ export declare class PiRuntimeAdapter implements AgentRuntimePort {
     articlePreview(toolCallId: string): ArticleDraftView | undefined;
     create(spec: AgentSessionSpec): Promise<AgentHandle>;
     resume(spec: ResumeSessionSpec): Promise<AgentHandle>;
-    prompt(sessionId: SessionId, input: string, commandId?: string): Promise<Accepted>;
-    steer(sessionId: SessionId, input: string, commandId?: string): Promise<Accepted>;
-    followUp(sessionId: SessionId, input: string, commandId?: string): Promise<Accepted>;
+    prompt(sessionId: SessionId, input: string, commandId?: string, origin?: PromptOrigin): Promise<Accepted>;
+    steer(sessionId: SessionId, input: string, commandId?: string, origin?: PromptOrigin): Promise<Accepted>;
+    followUp(sessionId: SessionId, input: string, commandId?: string, origin?: PromptOrigin): Promise<Accepted>;
     promoteFollowUp(sessionId: SessionId, index: number): Promise<Accepted>;
     abort(sessionId: SessionId, _reason: string): Promise<void>;
     cancelQueued(sessionId: SessionId, mode: "steering" | "followUp", index: number, revision: number): Promise<Accepted>;

@@ -173,10 +173,10 @@ export class AgentApplication {
                         ? this.#runtime.snapshot(sessionId).status === "running" ? "follow_up" : "prompt"
                         : mode;
                     const accepted = automaticMode === "steer"
-                        ? await this.#runtime.steer(sessionId, text, command.id)
+                        ? await this.#runtime.steer(sessionId, text, command.id, "user")
                         : automaticMode === "follow_up"
-                            ? await this.#runtime.followUp(sessionId, text, command.id)
-                            : await this.#runtime.prompt(sessionId, text, command.id);
+                            ? await this.#runtime.followUp(sessionId, text, command.id, "user")
+                            : await this.#runtime.prompt(sessionId, text, command.id, "user");
                     setImmediate(() => void this.#agents?.sessionAvailable(sessionId));
                     return accepted;
                 });

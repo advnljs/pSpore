@@ -6,6 +6,8 @@ import { StringDecoder } from "node:string_decoder";
 
 import type { ResolvedShell } from "./shell-service.js";
 
+export type WindowsHostInterpreter = "powershell" | "pwsh" | "cmd";
+
 const COMMAND_FILE_ENV = "PSPORE_SHELL_COMMAND_FILE";
 const POWERSHELL_BOOTSTRAP = Buffer.from(
   `$encoding = [System.Text.UTF8Encoding]::new($false)
@@ -26,7 +28,8 @@ export const WINDOWS_PTY_UNAVAILABLE = "PTY mode is unavailable on Windows. Use 
 export const WINDOWS_PIPE_SYNTAX_GUIDELINES = [
   "On Windows use the built-in Node tools first: list for directory inventories, read for text, document for Office/PDF, search for indexed content and edit for files.",
   "For other operations the shell tool defaults to the bundled Node runtime: pass JavaScript ES module source directly, with node: imports and process.cwd() for the working directory. Do not wrap it in node -e, PowerShell or cmd.",
-  "Select host-shell only for an operation the Node runtime cannot perform or when the user explicitly requests that interpreter. State the reason and pass the command directly in the configured interpreter's syntax; do not nest shells.",
+  "Directory lists, file sizes, sorting and byte reads always belong in the built-in tools or Node unless the current user directly requests an interpreter.",
+  "Use a separate host-shell call for a Windows Registry, service, system information, or required COM operation, or when the current user directly requests an interpreter. Explain the need in fallbackReason and use that interpreter's syntax. An explanation alone cannot select a host interpreter.",
 ] as const;
 
 function isFullyQualifiedPath(path: string): boolean {
@@ -51,16 +54,23 @@ export async function resolveWindowsShell(
   configured: string | undefined,
   env: NodeJS.ProcessEnv,
   validateExecutable: (path: string) => Promise<string>,
+  requested?: WindowsHostInterpreter,
 ): Promise<ResolvedShell> {
   if (configured !== undefined) {
     const family = configuredFamily(configured);
-    const path = await validateExecutable(configured);
-    if (configuredFamily(path) !== family) throw new Error("Windows shell executable resolves to a different interpreter");
-    return { path, family, source: "config" };
+    if (!requested || (requested === "pwsh" ? win32.basename(configured).toLowerCase() === "pwsh.exe" : family === requested)) {
+      const path = await validateExecutable(configured);
+      if (configuredFamily(path) !== family || (requested === "pwsh" && win32.basename(path).toLowerCase() !== "pwsh.exe")) {
+        throw new Error("Windows shell executable resolves to a different interpreter");
+      }
+      return { path, family, source: "config" };
+    }
   }
+  if (requested === "pwsh") throw new Error("PowerShell 7 requires an explicit absolute pwsh.exe path in pSpore shell configuration");
   const directory = systemDirectory(env);
   const powershell = win32.join(directory, "WindowsPowerShell", "v1.0", "powershell.exe");
   const cmd = win32.join(directory, "cmd.exe");
+  if (requested) return { path: await validateExecutable(requested === "cmd" ? cmd : powershell), family: requested, source: "fallback" };
   for (const [candidate, family] of [[powershell, "powershell"], [cmd, "cmd"]] as const) {
     try {
       return { path: await validateExecutable(candidate), family, source: "fallback" };

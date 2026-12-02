@@ -12,13 +12,13 @@ import {
   fauxThinking,
   fauxToolCall,
 } from "@earendil-works/pi-ai";
-import { defineTool, ModelRuntime, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
 import { validateEventEnvelope } from "../../src/desktop/validation.js";
 import type { RuntimeEvent, ToolGate } from "../../src/domain/runtime.js";
 import type { SessionSkill } from "../../src/plugins/types.js";
-import { PiRuntimeAdapter } from "../../src/pi/pi-runtime-adapter.js";
+import { PiRuntimeAdapter, type PiRuntimeAdapterOptions } from "../../src/pi/pi-runtime-adapter.js";
 import { toEventEnvelope } from "../../src/protocol/schema.js";
 import type { AutoCompactionConfig } from "../../src/settings/compaction-settings.js";
 
@@ -33,7 +33,8 @@ async function fixture(
     tokensPerSecond?: number;
     tokenSize?: { min: number; max: number };
     toolGate?: ToolGate;
-    createTools?: () => readonly ToolDefinition[];
+    createTools?: NonNullable<PiRuntimeAdapterOptions["createTools"]>;
+    validateToolCall?: NonNullable<PiRuntimeAdapterOptions["validateToolCall"]>;
     createSkillPaths?: () => readonly string[] | Promise<readonly string[]>;
     createSkills?: () => readonly SessionSkill[] | Promise<readonly SessionSkill[]>;
     autoCompaction?: AutoCompactionConfig;
@@ -58,6 +59,7 @@ async function fixture(
     resolveModel: () => faux.getModel(),
     ...(options.toolGate ? { toolGate: options.toolGate } : {}),
     ...(options.createTools ? { createTools: options.createTools } : {}),
+    ...(options.validateToolCall ? { validateToolCall: options.validateToolCall } : {}),
     ...(options.createSkillPaths ? { createSkillPaths: options.createSkillPaths } : {}),
     ...(options.createSkills ? { createSkills: options.createSkills } : {}),
     ...(options.autoCompaction ? { autoCompaction: options.autoCompaction } : {}),
@@ -78,6 +80,62 @@ const spec = (cwd: string) => ({
 });
 
 describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
+  test("passes the original user input only while its interactive turn is being handled", { timeout: 8_000 }, async () => {
+    const first = "Please run this in PowerShell";
+    const following = "Read the ordinary file";
+    let markStarting!: () => void;
+    let releaseTool!: () => void;
+    const started = new Promise<void>(resolve => { markStarting = resolve; });
+    const release = new Promise<void>(resolve => { releaseTool = resolve; });
+    const seen: Array<string | undefined> = [];
+    const checked: Array<string | undefined> = [];
+    let currentUserInput: (() => string | undefined) | undefined;
+    const { adapter, faux, root } = await fixture({
+      createTools: (_sessionId, _models, userInput) => {
+        currentUserInput = userInput;
+        return [defineTool({
+          name: "observe_input", label: "Observe input", description: "Observe the current interactive input",
+          parameters: Type.Object({}),
+          execute: async () => {
+            seen.push(userInput());
+            if (seen.length === 1) {
+              markStarting();
+              await release;
+              assert.equal(userInput(), first, "a queued prompt cannot change authority before activation");
+            }
+            return { content: [{ type: "text", text: "observed" }], details: {} };
+          },
+        })];
+      },
+      validateToolCall: (_name, _input, userInput) => { checked.push(userInput); return undefined; },
+    });
+    faux.setResponses(["first", "following", "internal"].flatMap(token => [
+      fauxAssistantMessage(fauxToolCall("observe_input", {}, { id: `observe-${token}` }), { stopReason: "toolUse" }),
+      fauxAssistantMessage(`finished-${token}`),
+    ]));
+    const created = await adapter.create(spec(root));
+    assert.ok(created.sessionFile);
+    try {
+      await adapter.prompt("main", first, "initial", "user");
+      await started;
+      await adapter.followUp("main", following, "follow-up", "user");
+      assert.equal(currentUserInput?.(), first);
+    } finally {
+      releaseTool();
+    }
+    await adapter.waitForIdle("main");
+    assert.deepEqual(seen, [first, following]);
+    assert.deepEqual(checked, [first, following]);
+    assert.equal(currentUserInput?.(), undefined);
+    await adapter.dispose("main");
+    await adapter.resume({ ...spec(root), sessionFile: created.sessionFile });
+    await adapter.prompt("main", first, "automation", "internal");
+    await adapter.waitForIdle("main");
+    assert.deepEqual(seen, [first, following, undefined]);
+    assert.deepEqual(checked, seen);
+    assert.equal(currentUserInput?.(), undefined);
+  });
+
   test("materializes a private Pi JSONL file before returning a new session", async () => {
     const { adapter, root } = await fixture();
     const handle = await adapter.create(spec(root));

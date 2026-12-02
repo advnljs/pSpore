@@ -14,6 +14,7 @@ export class PiRuntimeAdapter {
     #sessionRoot;
     #modelRuntime;
     #resolveModel;
+    #validateToolCall;
     #createTools;
     #createSkillPaths;
     #createSkills;
@@ -30,6 +31,7 @@ export class PiRuntimeAdapter {
         this.#resolveModel =
             options.resolveModel ??
                 ((ref, runtime) => (ref ? runtime.getModel(ref.provider, ref.model) : undefined));
+        this.#validateToolCall = options.validateToolCall;
         this.#createTools = options.createTools ?? (() => []);
         this.#createSkillPaths = options.createSkillPaths ?? (() => []);
         this.#createSkills = options.createSkills ?? (() => []);
@@ -69,7 +71,7 @@ export class PiRuntimeAdapter {
         const sessionManager = SessionManager.open(sessionFile, sessionDir, normalized.cwd);
         return this.#openRuntime(normalized, sessionManager);
     }
-    async prompt(sessionId, input, commandId = this.#idFactory()) {
+    async prompt(sessionId, input, commandId = this.#idFactory(), origin) {
         const record = this.#record(sessionId);
         if (record.runtime.session.isStreaming || record.activeTask) {
             throw new Error(`Session ${sessionId} is busy; use steer or followUp`);
@@ -79,7 +81,7 @@ export class PiRuntimeAdapter {
         }
         record.abortRequested = false;
         record.lastError = undefined;
-        record.startingPromptId = commandId;
+        record.startingPrompt = { commandId, userInput: origin === "user" ? input : undefined };
         let resolveAccepted;
         let rejectAccepted;
         const accepted = new Promise((resolve, reject) => {
@@ -144,7 +146,7 @@ export class PiRuntimeAdapter {
                         await this.#syncSession(record);
                         break;
                     }
-                    record.startingPromptId = nextInput.commandId;
+                    record.startingPrompt = nextInput;
                     await this.#restoreQueue(record, queue);
                     if (record.abortRequested)
                         break;
@@ -187,25 +189,25 @@ export class PiRuntimeAdapter {
         void task.catch(() => undefined);
         return accepted;
     }
-    async steer(sessionId, input, commandId = this.#idFactory()) {
+    async steer(sessionId, input, commandId = this.#idFactory(), origin) {
         const record = this.#record(sessionId);
         if (record.compactionPending) {
-            record.heldQueue.steering.push({ text: input, commandId });
+            record.heldQueue.steering.push({ text: input, commandId, userInput: origin === "user" ? input : undefined });
             this.#publishQueue(record);
         }
         else {
-            await this.#enqueue(record, "steering", { text: input, commandId });
+            await this.#enqueue(record, "steering", { text: input, commandId, userInput: origin === "user" ? input : undefined });
         }
         return this.#accepted(commandId);
     }
-    async followUp(sessionId, input, commandId = this.#idFactory()) {
+    async followUp(sessionId, input, commandId = this.#idFactory(), origin) {
         const record = this.#record(sessionId);
         if (record.compactionPending) {
-            record.heldQueue.followUp.push({ text: input, commandId });
+            record.heldQueue.followUp.push({ text: input, commandId, userInput: origin === "user" ? input : undefined });
             this.#publishQueue(record);
         }
         else {
-            await this.#enqueue(record, "followUp", { text: input, commandId });
+            await this.#enqueue(record, "followUp", { text: input, commandId, userInput: origin === "user" ? input : undefined });
         }
         return this.#accepted(commandId);
     }
@@ -232,10 +234,11 @@ export class PiRuntimeAdapter {
     async abort(sessionId, _reason) {
         const record = this.#record(sessionId);
         record.abortRequested = true;
+        record.userInput = undefined;
         for (const id of record.activePromptIds)
             record.abortedPromptIds.add(id);
-        if (record.startingPromptId !== undefined)
-            record.abortedPromptIds.add(record.startingPromptId);
+        if (record.startingPrompt?.commandId !== undefined)
+            record.abortedPromptIds.add(record.startingPrompt.commandId);
         if (record.compaction?.status === "running")
             record.compactionStopRequested = true;
         record.runtime.session.abortCompaction();
@@ -270,9 +273,9 @@ export class PiRuntimeAdapter {
                 return { status: "cancelled" };
             }
         }
-        const active = record.startingPromptId === undefined
+        const active = record.startingPrompt?.commandId === undefined
             && record.activePromptIds.length === 1 && record.activePromptIds[0] === commandId;
-        const starting = record.activePromptIds.length === 0 && record.startingPromptId === commandId;
+        const starting = record.activePromptIds.length === 0 && record.startingPrompt?.commandId === commandId;
         const { session } = record.runtime;
         // The SDK can already have pulled a batch into its loop even if it hasn't
         // emitted the corresponding user items. Keep its other work alive.
@@ -481,8 +484,9 @@ export class PiRuntimeAdapter {
             abortRequested: false,
             heldQueue: { steering: [], followUp: [] },
             livePrompts: { steering: [], followUp: [] },
-            queuedPromptIds: new WeakMap(),
-            startingPromptId: undefined,
+            queuedPrompts: new WeakMap(),
+            startingPrompt: undefined,
+            userInput: undefined,
             activePromptIds: [],
             abortedPromptIds: new Set(),
             respondedToPrompts: false,
@@ -525,7 +529,11 @@ export class PiRuntimeAdapter {
             const sessionFile = sessionManager.getSessionFile();
             if (sessionFile)
                 await ensureSessionAppendBoundary(sessionFile, this.#sessionRoot);
-            const policyExtension = this.#policyExtension(spec);
+            const currentUserInput = () => {
+                const record = this.#sessions.get(spec.sessionId);
+                return record?.runtime.session.sessionManager === sessionManager ? record.userInput : undefined;
+            };
+            const policyExtension = this.#policyExtension(spec, currentUserInput);
             const contextFiles = spec.contextFiles ? [...spec.contextFiles] : [];
             const skillPaths = [...await this.#createSkillPaths(spec.sessionId)].sort();
             const resolvedSkills = [...await this.#createSkills(spec.sessionId)];
@@ -572,7 +580,7 @@ export class PiRuntimeAdapter {
             if (spec.model && !model) {
                 throw new Error(`Configured model is unavailable: ${spec.model.provider}/${spec.model.model}`);
             }
-            const customTools = this.#createTools(spec.sessionId, this.#modelRuntime).map((tool) => ({
+            const customTools = this.#createTools(spec.sessionId, this.#modelRuntime, currentUserInput).map((tool) => ({
                 ...tool,
                 execute: async (...args) => {
                     const result = await tool.execute(...args);
@@ -665,9 +673,9 @@ export class PiRuntimeAdapter {
             throw new Error(`Could not sync the session transcript${code}`, { cause: error });
         }
     }
-    #policyExtension(spec) {
+    #policyExtension(spec, currentUserInput) {
         const gate = this.#toolGate;
-        if (!gate) {
+        if (!gate && !this.#validateToolCall) {
             return undefined;
         }
         return {
@@ -675,6 +683,11 @@ export class PiRuntimeAdapter {
             factory: (pi) => {
                 pi.on("tool_call", async (event) => {
                     try {
+                        const reason = this.#validateToolCall?.(event.toolName, event.input, currentUserInput());
+                        if (reason)
+                            return { block: true, reason };
+                        if (!gate)
+                            return undefined;
                         const result = await gate.authorize({
                             sessionId: spec.sessionId,
                             toolCallId: event.toolCallId,
@@ -721,8 +734,9 @@ export class PiRuntimeAdapter {
         record.streaming = undefined;
         record.firstUserText = undefined;
         record.livePrompts = { steering: [], followUp: [] };
-        record.queuedPromptIds = new WeakMap();
-        record.startingPromptId = undefined;
+        record.queuedPrompts = new WeakMap();
+        record.startingPrompt = undefined;
+        record.userInput = undefined;
         record.activePromptIds = [];
         record.abortedPromptIds.clear();
         record.respondedToPrompts = false;
@@ -1058,8 +1072,7 @@ export class PiRuntimeAdapter {
         // Keep identity out of the message content and off the persisted transcript.
         agent[method] = (message) => {
             record.livePrompts[mode].push({ ...input, text: messageText(message), message });
-            if (input.commandId !== undefined)
-                record.queuedPromptIds.set(message, input.commandId);
+            record.queuedPrompts.set(message, input);
             enqueue.call(agent, message);
         };
         try {
@@ -1075,8 +1088,8 @@ export class PiRuntimeAdapter {
             const remaining = [...live];
             return texts.map((text) => {
                 const index = remaining.findIndex((entry) => entry.text === text);
-                const commandId = index < 0 ? undefined : remaining.splice(index, 1)[0]?.commandId;
-                return { text, commandId };
+                const identity = index < 0 ? undefined : remaining.splice(index, 1)[0];
+                return { text, commandId: identity?.commandId, userInput: identity?.userInput };
             });
         };
         return {
@@ -1129,8 +1142,10 @@ export class PiRuntimeAdapter {
             if (index !== -1)
                 queue.splice(index, 1);
         }
-        const commandId = record.queuedPromptIds.get(message) ?? record.startingPromptId;
-        record.startingPromptId = undefined;
+        const identity = record.queuedPrompts.get(message) ?? record.startingPrompt;
+        const commandId = identity?.commandId;
+        record.userInput = identity?.userInput;
+        record.startingPrompt = undefined;
         if (record.respondedToPrompts || record.activePromptIds.some((id) => record.abortedPromptIds.has(id))) {
             record.activePromptIds = [];
             record.respondedToPrompts = false;
@@ -1149,8 +1164,8 @@ export class PiRuntimeAdapter {
             }
         }
         const commandIds = new Set([...record.activePromptIds, ...record.abortedPromptIds, ...queuedIds]);
-        if (record.startingPromptId !== undefined)
-            commandIds.add(record.startingPromptId);
+        if (record.startingPrompt?.commandId !== undefined)
+            commandIds.add(record.startingPrompt.commandId);
         this.#emit(record, type, {
             ...payload,
             ...(queuedIds.size === 0 ? {} : { queuedPromptIds: [...queuedIds] }),
@@ -1158,7 +1173,8 @@ export class PiRuntimeAdapter {
         }, false, [...commandIds]);
         record.activePromptIds = [];
         record.abortedPromptIds.clear();
-        record.startingPromptId = undefined;
+        record.startingPrompt = undefined;
+        record.userInput = undefined;
         record.respondedToPrompts = false;
     }
     #contextUsage(record) {

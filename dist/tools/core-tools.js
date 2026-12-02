@@ -8,6 +8,7 @@ import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js
 import { searchStandaloneText } from "../memory/standalone-search.js";
 import { localPathKey, readOnlyOpenFlags } from "../platform/local-filesystem.js";
 import { pipeShellSyntaxGuidelines } from "../shell/shell-service.js";
+import { windowsModelShell } from "../shell/windows-model-shell.js";
 import { atomicWriteFile } from "../storage/atomic.js";
 const listParameters = Type.Object({
     path: Type.String({ minLength: 1, description: "Directory path, relative to the workspace or absolute." }),
@@ -58,18 +59,17 @@ const shellFields = {
     cwd: Type.Optional(Type.String({ minLength: 1 })),
     timeoutMs: Type.Optional(Type.Integer({ minimum: 1, maximum: 3_600_000 })),
 };
-const shellParameters = process.platform === "win32"
-    ? Type.Object({
-        ...shellFields,
-        interpreter: Type.Optional(Type.Union([Type.Literal("node"), Type.Literal("host-shell")], {
-            description: "Defaults to node. Pass JavaScript directly. Select host-shell only for a required Windows-specific operation or an explicit user request.",
-        })),
-        fallbackReason: Type.Optional(Type.String({
-            minLength: 1, maxLength: 512,
-            description: "Required for host-shell. Explain why Node cannot perform the operation or which interpreter the user explicitly requested.",
-        })),
-    }, { additionalProperties: false })
-    : Type.Object(shellFields, { additionalProperties: false });
+const windowsShellParameters = Type.Object({
+    ...shellFields,
+    interpreter: Type.Optional(Type.Union([Type.Literal("node"), Type.Literal("host-shell")], {
+        description: "Defaults to node. Pass JavaScript directly. Select host-shell only for a Windows Registry, service, system information, or COM operation, or when the current user explicitly requests an interpreter.",
+    })),
+    fallbackReason: Type.Optional(Type.String({
+        minLength: 1, maxLength: 512,
+        description: "Required for host-shell. Explain which supported Windows operation needs it or which interpreter the current user requested. The explanation does not authorize execution.",
+    })),
+}, { additionalProperties: false });
+const posixShellParameters = Type.Object(shellFields, { additionalProperties: false });
 export function coreToolSystemPrompt(platform = process.platform) {
     return [
         "You are pSpore, a careful local agent. Explain side effects. Start directory analysis with list, including external directories. Pass paths as tool arguments. Use read for text, document for Office/PDF, search for indexed content and edit for files.",
@@ -307,29 +307,40 @@ export function createCoreTools(options) {
             };
         },
     });
-    const shell = defineTool({
+    return [list, read, document, edit, search, createCoreShellTool(options)];
+}
+export function validateCoreToolCall(toolName, input, currentUserInput) {
+    if (process.platform !== "win32" || toolName !== "shell")
+        return undefined;
+    try {
+        windowsModelShell(input, currentUserInput);
+        return undefined;
+    }
+    catch (error) {
+        return error instanceof Error ? error.message : "Invalid Windows shell request";
+    }
+}
+export function createCoreShellTool(options, currentUserInput, platform = process.platform) {
+    const parameters = platform === "win32" ? windowsShellParameters : posixShellParameters;
+    return defineTool({
         name: "shell",
         label: "Shell",
-        description: process.platform === "win32"
-            ? "Run JavaScript directly in pSpore's Node runtime by default. Use list/read/document/search/edit first. Explicit host-shell fallback requires fallbackReason. Captured output is stored as a private artifact."
+        description: platform === "win32"
+            ? "Run JavaScript directly in pSpore's Node runtime by default. Use list/read/document/search/edit first. Host-shell supports Windows-only operations or the current user's requested interpreter. Captured output is a private artifact."
             : "Run a command in the resolved host shell. Captured output is stored as a private artifact.",
-        promptSnippet: "Run commands in the host shell",
+        promptSnippet: platform === "win32" ? "Run JavaScript directly in bundled Node" : "Run commands in the host shell",
         promptGuidelines: [
             "Use shell only when the dedicated tools cannot perform the task.",
-            ...pipeShellSyntaxGuidelines(),
+            ...pipeShellSyntaxGuidelines(platform),
         ],
-        parameters: shellParameters,
+        parameters,
         executionMode: "sequential",
         execute: async (_toolCallId, params, signal) => {
             throwIfAborted(signal);
-            const interpreter = "interpreter" in params && params.interpreter === "host-shell" ? "host-shell" : "node";
-            if (process.platform === "win32" && interpreter === "host-shell"
-                && !("fallbackReason" in params && typeof params.fallbackReason === "string" && params.fallbackReason.trim())) {
-                throw new Error("host-shell requires fallbackReason. Use the built-in tools or pass JavaScript for the default Node interpreter.");
-            }
+            const interpreter = platform === "win32" ? windowsModelShell(params, currentUserInput?.()) : undefined;
             const handle = await options.shell.start({
                 command: params.command,
-                ...(process.platform === "win32" ? { interpreter } : {}),
+                ...(interpreter === undefined ? {} : { interpreter }),
                 cwd: absolutePath(params.cwd ?? options.workspaceRoot, options.workspaceRoot),
                 mode: "pipe",
                 timeoutMs: params.timeoutMs ?? options.defaultShellTimeoutMs,
@@ -361,7 +372,6 @@ export function createCoreTools(options) {
             };
         },
     });
-    return [list, read, document, edit, search, shell];
 }
 async function currentFile(path, maxBytes, signal) {
     try {

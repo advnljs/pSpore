@@ -1,4 +1,5 @@
 export type SessionId = string;
+export type PromptOrigin = "user" | "internal";
 
 export interface ModelRef {
   provider: string;
@@ -244,9 +245,9 @@ export interface ToolGate {
 export interface AgentRuntimePort {
   create(spec: AgentSessionSpec): Promise<AgentHandle>;
   resume(spec: ResumeSessionSpec): Promise<AgentHandle>;
-  prompt(sessionId: SessionId, input: string, commandId?: string): Promise<Accepted>;
-  steer(sessionId: SessionId, input: string, commandId?: string): Promise<Accepted>;
-  followUp(sessionId: SessionId, input: string, commandId?: string): Promise<Accepted>;
+  prompt(sessionId: SessionId, input: string, commandId?: string, origin?: PromptOrigin): Promise<Accepted>;
+  steer(sessionId: SessionId, input: string, commandId?: string, origin?: PromptOrigin): Promise<Accepted>;
+  followUp(sessionId: SessionId, input: string, commandId?: string, origin?: PromptOrigin): Promise<Accepted>;
   promoteFollowUp(sessionId: SessionId, index: number): Promise<Accepted>;
   cancelQueued(sessionId: SessionId, mode: "steering" | "followUp", index: number, revision: number): Promise<Accepted>;
   cancelPrompt(sessionId: SessionId, commandId: string, reason: string): Promise<PromptCancellation>;

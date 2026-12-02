@@ -8,7 +8,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 
 import {
-  CmdOutputDecoder, resolveWindowsShell, spawnWindowsShell, terminateWindowsTree,
+  CmdOutputDecoder, resolveWindowsShell, spawnWindowsShell, terminateWindowsTree, type WindowsHostInterpreter,
   WINDOWS_PIPE_SYNTAX_GUIDELINES, WINDOWS_PTY_UNAVAILABLE, windowsTaskkillPath,
 } from "./windows-shell.js";
 
@@ -18,7 +18,7 @@ export type ShellStream = "stdout" | "stderr";
 export interface ShellRequest {
   command: string;
   /** Opt in at the model tool boundary. Persisted shell jobs retain host syntax. */
-  interpreter?: "node" | "host-shell";
+  interpreter?: "node" | "host-shell" | WindowsHostInterpreter;
   cwd: string;
   envDelta?: Readonly<Record<string, string>>;
   mode: ShellMode;
@@ -184,10 +184,12 @@ export class ShellService {
     request.signal?.throwIfAborted();
     if (process.platform === "win32" && request.mode === "pty") throw new Error(WINDOWS_PTY_UNAVAILABLE);
     const useNode = process.platform === "win32" && request.interpreter === "node";
-    if (useNode) await this.#prepareArtifacts();
+    const requested = process.platform === "win32" && request.interpreter !== "node" && request.interpreter !== "host-shell"
+      ? request.interpreter : undefined;
+    if (useNode || requested) await this.#prepareArtifacts();
     const shell: ResolvedShell = useNode
       ? { family: "node", path: process.execPath, source: "runtime" }
-      : await this.#shell();
+      : requested ? await resolveWindowsShell(this.#configuredShell, this.#baseEnv, validateExecutable, requested) : await this.#shell();
     const taskkill = process.platform === "win32" ? await validateExecutable(windowsTaskkillPath(this.#baseEnv)) : undefined;
     const cwd = await realpath(request.cwd);
     const cwdStat = await stat(cwd);

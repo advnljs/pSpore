@@ -85,11 +85,13 @@ export class ShellService {
         if (process.platform === "win32" && request.mode === "pty")
             throw new Error(WINDOWS_PTY_UNAVAILABLE);
         const useNode = process.platform === "win32" && request.interpreter === "node";
-        if (useNode)
+        const requested = process.platform === "win32" && request.interpreter !== "node" && request.interpreter !== "host-shell"
+            ? request.interpreter : undefined;
+        if (useNode || requested)
             await this.#prepareArtifacts();
         const shell = useNode
             ? { family: "node", path: process.execPath, source: "runtime" }
-            : await this.#shell();
+            : requested ? await resolveWindowsShell(this.#configuredShell, this.#baseEnv, validateExecutable, requested) : await this.#shell();
         const taskkill = process.platform === "win32" ? await validateExecutable(windowsTaskkillPath(this.#baseEnv)) : undefined;
         const cwd = await realpath(request.cwd);
         const cwdStat = await stat(cwd);

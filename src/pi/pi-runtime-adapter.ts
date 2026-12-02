@@ -44,6 +44,7 @@ import type {
   TranscriptItem,
   TranscriptMessageSlice,
   TranscriptPage,
+  PromptOrigin,
 } from "../domain/runtime.js";
 import { articleDraftFromToolUpdate, articleDraftFromUpdate } from "../articles/draft.js";
 import type { ArticleWriterModels } from "../articles/writer.js";
@@ -58,7 +59,9 @@ import { boundToolResult, estimateTextTokens } from "./context-budget.js";
 type Clock = () => Date;
 type IdFactory = () => string;
 type QueueMode = "steering" | "followUp";
-type QueuedPrompt = { text: string; commandId: string | undefined };
+// This input is attached to live messages out of band, before Pi expands them.
+type PromptIdentity = { commandId: string | undefined; userInput: string | undefined };
+type QueuedPrompt = PromptIdentity & { text: string };
 type PromptQueue = Record<QueueMode, QueuedPrompt[]>;
 type LivePromptQueue = Record<QueueMode, (QueuedPrompt & { message: object })[]>;
 
@@ -67,7 +70,9 @@ export interface PiRuntimeAdapterOptions {
   sessionRoot: string;
   modelRuntime?: ModelRuntime;
   resolveModel?: (ref: ModelRef | undefined, runtime: ModelRuntime) => Model<string> | undefined;
-  createTools?: (sessionId: SessionId, models: ArticleWriterModels) => readonly ToolDefinition[];
+  createTools?: (sessionId: SessionId, models: ArticleWriterModels,
+    currentUserInput: () => string | undefined) => readonly ToolDefinition[];
+  validateToolCall?: (toolName: string, input: Readonly<Record<string, unknown>>, currentUserInput: string | undefined) => string | undefined;
   createSkillPaths?: (sessionId: SessionId) => readonly string[] | Promise<readonly string[]>;
   /**
    * Skills already resolved outside Pi — the user's own workspace skills, which
@@ -98,8 +103,9 @@ interface SessionRecord {
   abortRequested: boolean;
   heldQueue: PromptQueue;
   livePrompts: LivePromptQueue;
-  queuedPromptIds: WeakMap<object, string>;
-  startingPromptId: string | undefined;
+  queuedPrompts: WeakMap<object, PromptIdentity>;
+  startingPrompt: PromptIdentity | undefined;
+  userInput: string | undefined;
   activePromptIds: string[];
   abortedPromptIds: Set<string>;
   respondedToPrompts: boolean;
@@ -133,6 +139,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   readonly #sessionRoot: string;
   readonly #modelRuntime: ModelRuntime;
   readonly #resolveModel: NonNullable<PiRuntimeAdapterOptions["resolveModel"]>;
+  readonly #validateToolCall: PiRuntimeAdapterOptions["validateToolCall"];
   readonly #createTools: NonNullable<PiRuntimeAdapterOptions["createTools"]>;
   readonly #createSkillPaths: NonNullable<PiRuntimeAdapterOptions["createSkillPaths"]>;
   readonly #createSkills: NonNullable<PiRuntimeAdapterOptions["createSkills"]>;
@@ -150,6 +157,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     this.#resolveModel =
       options.resolveModel ??
       ((ref, runtime) => (ref ? (runtime.getModel(ref.provider, ref.model) as Model<string> | undefined) : undefined));
+    this.#validateToolCall = options.validateToolCall;
     this.#createTools = options.createTools ?? (() => []);
     this.#createSkillPaths = options.createSkillPaths ?? (() => []);
     this.#createSkills = options.createSkills ?? (() => []);
@@ -195,7 +203,8 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     return this.#openRuntime(normalized, sessionManager);
   }
 
-  async prompt(sessionId: SessionId, input: string, commandId = this.#idFactory()): Promise<Accepted> {
+  async prompt(sessionId: SessionId, input: string, commandId = this.#idFactory(),
+    origin?: PromptOrigin): Promise<Accepted> {
     const record = this.#record(sessionId);
     if (record.runtime.session.isStreaming || record.activeTask) {
       throw new Error(`Session ${sessionId} is busy; use steer or followUp`);
@@ -205,7 +214,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     }
     record.abortRequested = false;
     record.lastError = undefined;
-    record.startingPromptId = commandId;
+    record.startingPrompt = { commandId, userInput: origin === "user" ? input : undefined };
 
     let resolveAccepted!: (accepted: Accepted) => void;
     let rejectAccepted!: (error: Error) => void;
@@ -265,7 +274,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
               await this.#syncSession(record);
               break;
             }
-            record.startingPromptId = nextInput.commandId;
+            record.startingPrompt = nextInput;
             await this.#restoreQueue(record, queue);
             if (record.abortRequested) break;
             await session.prompt(nextInput.text, {
@@ -307,24 +316,26 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     return accepted;
   }
 
-  async steer(sessionId: SessionId, input: string, commandId = this.#idFactory()): Promise<Accepted> {
+  async steer(sessionId: SessionId, input: string, commandId = this.#idFactory(),
+    origin?: PromptOrigin): Promise<Accepted> {
     const record = this.#record(sessionId);
     if (record.compactionPending) {
-      record.heldQueue.steering.push({ text: input, commandId });
+      record.heldQueue.steering.push({ text: input, commandId, userInput: origin === "user" ? input : undefined });
       this.#publishQueue(record);
     } else {
-      await this.#enqueue(record, "steering", { text: input, commandId });
+      await this.#enqueue(record, "steering", { text: input, commandId, userInput: origin === "user" ? input : undefined });
     }
     return this.#accepted(commandId);
   }
 
-  async followUp(sessionId: SessionId, input: string, commandId = this.#idFactory()): Promise<Accepted> {
+  async followUp(sessionId: SessionId, input: string, commandId = this.#idFactory(),
+    origin?: PromptOrigin): Promise<Accepted> {
     const record = this.#record(sessionId);
     if (record.compactionPending) {
-      record.heldQueue.followUp.push({ text: input, commandId });
+      record.heldQueue.followUp.push({ text: input, commandId, userInput: origin === "user" ? input : undefined });
       this.#publishQueue(record);
     } else {
-      await this.#enqueue(record, "followUp", { text: input, commandId });
+      await this.#enqueue(record, "followUp", { text: input, commandId, userInput: origin === "user" ? input : undefined });
     }
     return this.#accepted(commandId);
   }
@@ -352,8 +363,9 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   async abort(sessionId: SessionId, _reason: string): Promise<void> {
     const record = this.#record(sessionId);
     record.abortRequested = true;
+    record.userInput = undefined;
     for (const id of record.activePromptIds) record.abortedPromptIds.add(id);
-    if (record.startingPromptId !== undefined) record.abortedPromptIds.add(record.startingPromptId);
+    if (record.startingPrompt?.commandId !== undefined) record.abortedPromptIds.add(record.startingPrompt.commandId);
     if (record.compaction?.status === "running") record.compactionStopRequested = true;
     record.runtime.session.abortCompaction();
     await record.runtime.session.abort();
@@ -387,9 +399,9 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         return { status: "cancelled" };
       }
     }
-    const active = record.startingPromptId === undefined
+    const active = record.startingPrompt?.commandId === undefined
       && record.activePromptIds.length === 1 && record.activePromptIds[0] === commandId;
-    const starting = record.activePromptIds.length === 0 && record.startingPromptId === commandId;
+    const starting = record.activePromptIds.length === 0 && record.startingPrompt?.commandId === commandId;
     const { session } = record.runtime;
     // The SDK can already have pulled a batch into its loop even if it hasn't
     // emitted the corresponding user items. Keep its other work alive.
@@ -614,8 +626,9 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       abortRequested: false,
       heldQueue: { steering: [], followUp: [] },
       livePrompts: { steering: [], followUp: [] },
-      queuedPromptIds: new WeakMap(),
-      startingPromptId: undefined,
+      queuedPrompts: new WeakMap(),
+      startingPrompt: undefined,
+      userInput: undefined,
       activePromptIds: [],
       abortedPromptIds: new Set(),
       respondedToPrompts: false,
@@ -656,7 +669,11 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     return async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
       const sessionFile = sessionManager.getSessionFile();
       if (sessionFile) await ensureSessionAppendBoundary(sessionFile, this.#sessionRoot);
-      const policyExtension = this.#policyExtension(spec);
+      const currentUserInput = () => {
+        const record = this.#sessions.get(spec.sessionId);
+        return record?.runtime.session.sessionManager === sessionManager ? record.userInput : undefined;
+      };
+      const policyExtension = this.#policyExtension(spec, currentUserInput);
       const contextFiles = spec.contextFiles ? [...spec.contextFiles] : [];
       const skillPaths = [...await this.#createSkillPaths(spec.sessionId)].sort();
       const resolvedSkills = [...await this.#createSkills(spec.sessionId)];
@@ -702,7 +719,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       if (spec.model && !model) {
         throw new Error(`Configured model is unavailable: ${spec.model.provider}/${spec.model.model}`);
       }
-      const customTools = this.#createTools(spec.sessionId, this.#modelRuntime).map((tool): ToolDefinition => ({
+      const customTools = this.#createTools(spec.sessionId, this.#modelRuntime, currentUserInput).map((tool): ToolDefinition => ({
         ...tool,
         execute: async (...args) => {
           const result = await tool.execute(...args);
@@ -788,9 +805,9 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     }
   }
 
-  #policyExtension(spec: AgentSessionSpec): InlineExtension | undefined {
+  #policyExtension(spec: AgentSessionSpec, currentUserInput: () => string | undefined): InlineExtension | undefined {
     const gate = this.#toolGate;
-    if (!gate) {
+    if (!gate && !this.#validateToolCall) {
       return undefined;
     }
     return {
@@ -798,6 +815,9 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       factory: (pi) => {
         pi.on("tool_call", async (event) => {
           try {
+            const reason = this.#validateToolCall?.(event.toolName, event.input, currentUserInput());
+            if (reason) return { block: true, reason };
+            if (!gate) return undefined;
             const result = await gate.authorize({
               sessionId: spec.sessionId,
               toolCallId: event.toolCallId,
@@ -844,8 +864,9 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     record.streaming = undefined;
     record.firstUserText = undefined;
     record.livePrompts = { steering: [], followUp: [] };
-    record.queuedPromptIds = new WeakMap();
-    record.startingPromptId = undefined;
+    record.queuedPrompts = new WeakMap();
+    record.startingPrompt = undefined;
+    record.userInput = undefined;
     record.activePromptIds = [];
     record.abortedPromptIds.clear();
     record.respondedToPrompts = false;
@@ -1214,7 +1235,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     // Keep identity out of the message content and off the persisted transcript.
     agent[method] = (message) => {
       record.livePrompts[mode].push({ ...input, text: messageText(message), message });
-      if (input.commandId !== undefined) record.queuedPromptIds.set(message, input.commandId);
+      record.queuedPrompts.set(message, input);
       enqueue.call(agent, message);
     };
     try {
@@ -1230,8 +1251,8 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       const remaining = [...live];
       return texts.map((text) => {
         const index = remaining.findIndex((entry) => entry.text === text);
-        const commandId = index < 0 ? undefined : remaining.splice(index, 1)[0]?.commandId;
-        return { text, commandId };
+        const identity = index < 0 ? undefined : remaining.splice(index, 1)[0];
+        return { text, commandId: identity?.commandId, userInput: identity?.userInput };
       });
     };
     return {
@@ -1287,8 +1308,10 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       const index = queue.findIndex((entry) => entry.message === message);
       if (index !== -1) queue.splice(index, 1);
     }
-    const commandId = record.queuedPromptIds.get(message) ?? record.startingPromptId;
-    record.startingPromptId = undefined;
+    const identity = record.queuedPrompts.get(message) ?? record.startingPrompt;
+    const commandId = identity?.commandId;
+    record.userInput = identity?.userInput;
+    record.startingPrompt = undefined;
     if (record.respondedToPrompts || record.activePromptIds.some((id) => record.abortedPromptIds.has(id))) {
       record.activePromptIds = [];
       record.respondedToPrompts = false;
@@ -1306,7 +1329,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       }
     }
     const commandIds = new Set([...record.activePromptIds, ...record.abortedPromptIds, ...queuedIds]);
-    if (record.startingPromptId !== undefined) commandIds.add(record.startingPromptId);
+    if (record.startingPrompt?.commandId !== undefined) commandIds.add(record.startingPrompt.commandId);
     this.#emit(record, type, {
       ...payload,
       ...(queuedIds.size === 0 ? {} : { queuedPromptIds: [...queuedIds] }),
@@ -1314,7 +1337,8 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     }, false, [...commandIds]);
     record.activePromptIds = [];
     record.abortedPromptIds.clear();
-    record.startingPromptId = undefined;
+    record.startingPrompt = undefined;
+    record.userInput = undefined;
     record.respondedToPrompts = false;
   }
 
