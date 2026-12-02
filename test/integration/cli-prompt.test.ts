@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import { PsporeDaemon } from "../../src/daemon/daemon.js";
 import { initialKernelState } from "../../src/kernel/state.js";
+import { platformAgentToolCapabilities, requiresAgentToolUpgrade } from "../../src/platform/agent-tool-contract.js";
 import { listenLocalTransport } from "../../src/platform/local-transport.js";
 import { ProtocolClient } from "../../src/protocol/client.js";
 import { decodeClientFrame, encodeFrame, type EventEnvelope } from "../../src/protocol/schema.js";
@@ -66,7 +67,7 @@ test("CLI ignores replay still arriving after hello and accepts a reply before t
         socket.write(encodeFrame({
           v: 1, kind: "hello_ack", id: "hello", protocolVersion: 1, instanceId: "fixture",
           streamId: "stream", latestSeq: 2, replayFromSeq: 1, snapshot: initialKernelState(),
-          capabilities: [promptCorrelationCapability],
+          capabilities: [promptCorrelationCapability, ...platformAgentToolCapabilities()],
         }));
         return;
       }
@@ -131,6 +132,56 @@ test("a new CLI requires an upgraded daemon before it submits the prompt", { tim
   assert.equal(result.stdout, "");
   assert.match(result.stderr, /restart the running pSpore daemon/i);
   assert.equal(submitted, false);
+});
+
+test("the local tool policy is negotiated per connection without stopping work accepted by an older Agent", async (t) => {
+  const tools = platformAgentToolCapabilities("win32");
+  assert.equal(requiresAgentToolUpgrade([promptCorrelationCapability], "win32"), true);
+  assert.equal(requiresAgentToolUpgrade(tools, "win32"), false);
+  assert.equal(requiresAgentToolUpgrade(undefined, "linux"), false);
+  const home = await temporaryHome(t);
+  const { paths } = await initializePsporeHome(home);
+  let updated = false;
+  const received: string[] = [];
+  const close = await listenLocalTransport(paths.socket, socket => {
+    createInterface({ input: socket }).on("line", line => {
+      const frame = decodeClientFrame(Buffer.from(line));
+      if (frame.kind === "hello") {
+        const supported = updated ? platformAgentToolCapabilities() : [];
+        socket.write(encodeFrame({
+          v: 1, kind: "hello_ack", id: "hello", protocolVersion: 1, instanceId: updated ? "new" : "old",
+          streamId: "stream", latestSeq: 0, replayFromSeq: 1, snapshot: initialKernelState(),
+          capabilities: [promptCorrelationCapability, ...supported.filter(item => frame.capabilities.includes(item))],
+        }));
+      } else {
+        received.push(frame.type);
+        socket.write(encodeFrame({ v: 1, kind: "response", id: "reply", commandId: frame.id, ok: true, payload: "accepted" }));
+      }
+    });
+  });
+  const client = new ProtocolClient({ socketPath: paths.socket, clientId: "upgrading" });
+  try {
+    await client.connect();
+    for (const type of ["session.prompt", "agent.spawn", "agent.send", "job.run"]) {
+      if (process.platform === "win32") {
+        await assert.rejects(client.command(type, {}), { code: "agent_upgrade_required" });
+        assert.deepEqual(received, []);
+      } else {
+        assert.equal(await client.command(type, {}), "accepted");
+      }
+    }
+    assert.equal(await client.command("status.get", {}), "accepted");
+    assert.equal(await client.command("approval.resolve", {}), "accepted");
+    assert.equal(await client.command("session.prompt.cancel", {}), "accepted");
+    await client.close();
+    updated = true;
+    assert.equal((await client.connect()).instanceId, "new");
+    assert.equal(await client.command("session.prompt", {}), "accepted");
+    assert.equal(received.at(-1), "session.prompt");
+  } finally {
+    await client.close();
+    await close();
+  }
 });
 
 test("separate CLI clients in the same session print only their own replies, including identical queued text", { timeout: 45_000 }, async (t) => {
@@ -319,7 +370,7 @@ test("CLI exits with an error if the daemon disconnects after accepting a prompt
         socket.write(encodeFrame({
           v: 1, kind: "hello_ack", id: "hello", protocolVersion: 1, instanceId: "fixture",
           streamId: "stream", latestSeq: 0, replayFromSeq: 1, snapshot: initialKernelState(),
-          capabilities: [promptCorrelationCapability],
+          capabilities: [promptCorrelationCapability, ...platformAgentToolCapabilities()],
         }));
       } else {
         socket.end(encodeFrame({

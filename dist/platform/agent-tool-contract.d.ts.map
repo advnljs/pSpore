@@ -1,0 +1,1 @@
+{"version":3,"file":"agent-tool-contract.d.ts","sourceRoot":"","sources":["../../src/platform/agent-tool-contract.ts"],"names":[],"mappings":"AAIA,wBAAgB,6BAA6B,CAAC,QAAQ,GAAE,MAAM,CAAC,QAA2B,GAAG,SAAS,MAAM,EAAE,CAE7G;AAED,wBAAgB,wBAAwB,CAAC,YAAY,EAAE,SAAS,MAAM,EAAE,GAAG,SAAS,EAAE,QAAQ,GAAE,MAAM,CAAC,QAA2B,GAAG,OAAO,CAE3I"}

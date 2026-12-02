@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { platformAgentToolCapabilities } from "../platform/agent-tool-contract.js";
 import { listenLocalTransport } from "../platform/local-transport.js";
 import { ACTIVE_TRANSCRIPTS_CAPABILITY, ActiveTranscripts } from "../protocol/active-transcripts.js";
 import { CommandError } from "../protocol/errors.js";
@@ -194,7 +195,7 @@ export class LocalGateway {
         connection.supportsServerFrameChunks = hello.capabilities.includes(SERVER_FRAME_CHUNKS_CAPABILITY);
         const cursor = hello.cursors[this.#streamId] ?? 0;
         const oldest = this.#replay[0]?.envelope.seq ?? this.#seq + 1;
-        const capabilities = [PROMPT_CORRELATION_CAPABILITY, ACTIVE_TRANSCRIPTS_CAPABILITY]
+        const capabilities = [PROMPT_CORRELATION_CAPABILITY, ACTIVE_TRANSCRIPTS_CAPABILITY, ...platformAgentToolCapabilities()]
             .filter((capability) => hello.capabilities.includes(capability));
         const resumesFromSnapshot = capabilities.includes(ACTIVE_TRANSCRIPTS_CAPABILITY);
         // The published kernel state and the live cache share the same cursor.

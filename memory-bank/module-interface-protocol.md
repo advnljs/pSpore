@@ -156,3 +156,7 @@ schema version、event mapping、共享 reducer/presentation、replay window、b
 - 客户端拼接逻辑在 DOM 无关的 `src/ui/shared/full-message.ts`：`readFullMessage(fetchSlice)` 逐片取回，遇到 offset 对不上或空片不前进时返回 `undefined`，由调用方决定提示文案——避免把同一条消息的两个版本拼在一起。
 - GUI 在被截断的消息下方渲染 `.message-truncated`（"仅显示前 N / M 个字符" + 载入全文按钮）；恢复的全文按 `session + entry` 缓存，最多 4 条，被截断消息的虚拟 key 因文本变化自然失效并重测高度。
 - TUI 的历史回溯改为渲染侧触发：`renderTuiSnapshot` 发现请求窗口越过全部已加载消息时才回调 `onHistoryExhausted`，PageUp 本身不再无条件请求。
+
+## Windows 新客户端与旧后台
+
+在协议 v1 的 hello 中协商 `windows.node-first-shell.v1`。已认证的后台只回送客户端请求且本身支持的能力。Windows 客户端每次连接均核对这项能力，再提交新提示、子任务消息或手动运行的作业。旧后台仍可交付进行中的回复，客户端继续读历史、处理审批和取消任务。Linux 使用原有的能力集合。

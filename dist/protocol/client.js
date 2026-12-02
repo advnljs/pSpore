@@ -1,8 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { platformAgentToolCapabilities, requiresAgentToolUpgrade } from "../platform/agent-tool-contract.js";
 import { connectLocalTransport, localConnectTimeoutMs } from "../platform/local-transport.js";
 import { ACTIVE_TRANSCRIPTS_CAPABILITY } from "./active-transcripts.js";
+import { CommandError } from "./errors.js";
 import { DEFAULT_MAX_FRAME_BYTES, encodeFrame, PROTOCOL_VERSION, } from "./schema.js";
 import { DEFAULT_MAX_SERVER_MESSAGE_BYTES, ServerFrameDecoder, SERVER_FRAME_CHUNKS_CAPABILITY, } from "./server-frame-codec.js";
+// Previously accepted work can still finish, including its queued messages,
+// approvals and cancellations. Only a new invocation needs the tool contract.
+const STARTS_AGENT_WORK = new Set(["session.prompt", "agent.spawn", "agent.send", "job.run"]);
 export class ProtocolClient {
     #options;
     #idFactory;
@@ -93,6 +98,8 @@ export class ProtocolClient {
             this.#resolveHello = resolve;
         });
         const capabilities = new Set(this.#options.capabilities ?? []);
+        for (const capability of platformAgentToolCapabilities())
+            capabilities.add(capability);
         capabilities.add(SERVER_FRAME_CHUNKS_CAPABILITY);
         const frame = {
             v: PROTOCOL_VERSION,
@@ -119,6 +126,9 @@ export class ProtocolClient {
         const socket = this.#socket;
         if (!socket || socket.destroyed || !this.#hello)
             throw new Error("Protocol client is not connected");
+        if (STARTS_AGENT_WORK.has(type) && requiresAgentToolUpgrade(this.#hello.capabilities)) {
+            throw new CommandError("agent_upgrade_required", "The running Agent uses an older tool policy. After its current tasks finish, switch to the updated Agent in the desktop app or run pspore service restart from the updated installation.");
+        }
         const id = options.id ?? this.#idFactory();
         const frame = {
             v: PROTOCOL_VERSION,
