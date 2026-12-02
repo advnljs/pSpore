@@ -201,6 +201,54 @@ describe("local gateway", () => {
     assert.deepEqual(connectionMessages.filter((message) => message.includes("Rejected")), []);
   });
 
+  test("delivers consecutive large Unicode deltas to a reading client before settlement", async () => {
+    const root = await gatewayDirectory("pspore-gateway-transcript-burst-");
+    const socketPath = join(root, "daemon.sock");
+    const state = { ...initialKernelState(), daemon: { phase: "ready" as const } };
+    const gateway = new LocalGateway({
+      socketPath,
+      instanceId: "daemon-transcript-burst",
+      snapshot: () => state,
+      handleCommand: async () => ({}),
+    });
+    await gateway.start();
+    const client = new ProtocolClient({ socketPath, clientId: "reading-client" });
+    cleanups.push(async () => {
+      await client.close();
+      await gateway.stop();
+      await rm(root, { recursive: true, force: true });
+    });
+
+    await client.connect();
+    const received: EventEnvelope[] = [];
+    client.subscribe((event) => received.push(event));
+    const chunks = ["HEAD" + "界".repeat(15_996), "浴".repeat(17_796) + "🧾TAIL"];
+    for (const [index, delta] of chunks.entries()) {
+      gateway.publish({
+        id: `delta-${index}`,
+        ts: "2026-12-02T00:00:00.000Z",
+        durable: false,
+        type: "transcript.delta",
+        payload: { sessionId: "main", itemId: "assistant", kind: "text", delta },
+      });
+    }
+
+    await waitFor(() => received.length === 2, 5_000);
+    assert.deepEqual(received.map(({ seq, skipped }) => [seq, skipped]), [[1, undefined], [2, undefined]]);
+    assert.ok(received.every((event, index) => (event.payload as { delta: string }).delta === chunks[index]));
+
+    gateway.publish({
+      id: "settled",
+      ts: "2026-12-02T00:00:01.000Z",
+      durable: true,
+      type: "run.settled",
+      payload: { sessionId: "main" },
+    });
+    await waitFor(() => received.length === 3, 5_000);
+    assert.equal(received[2]?.seq, 3);
+    assert.equal(received[2]?.skipped, undefined);
+  });
+
   test("sheds transient events under backpressure without opening a sequence gap", async () => {
     const root = await gatewayDirectory("pspore-gateway-backpressure-");
     const socketPath = join(root, "daemon.sock");
@@ -318,6 +366,44 @@ describe("local gateway", () => {
     }
     assert.equal(cursor, 41);
     assert.ok(received.some((event) => (event.skipped ?? 0) > 0));
+  });
+
+  test("disconnects a client when durable frames exceed its outgoing backlog limit", async () => {
+    const root = await gatewayDirectory("pspore-gateway-outgoing-limit-");
+    const socketPath = join(root, "daemon.sock");
+    const warnings: string[] = [];
+    const gateway = new LocalGateway({
+      socketPath,
+      instanceId: "daemon-outgoing-limit",
+      snapshot: initialKernelState,
+      handleCommand: async () => ({}),
+      maxOutgoingBytes: 32_000,
+      onWarning: (warning) => warnings.push(warning),
+    });
+    await gateway.start();
+    const client = new ProtocolClient({ socketPath, clientId: "backlogged-client" });
+    cleanups.push(async () => {
+      await client.close();
+      await gateway.stop();
+      await rm(root, { recursive: true, force: true });
+    });
+    await client.connect();
+    let disconnected = false;
+    client.subscribeConnection((connected) => { disconnected = !connected; });
+
+    for (let index = 0; index < 40 && warnings.length === 0; index += 1) {
+      gateway.publish({
+        id: `snapshot-${index}`,
+        ts: "2026-12-02T00:00:00.000Z",
+        durable: true,
+        type: "session.snapshot",
+        payload: { sessionId: "main", text: "界".repeat(30_000) },
+      });
+    }
+
+    await waitFor(() => disconnected, 5_000);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0] ?? "", /backlogged-client stopped reading with \d+ bytes queued/);
   });
 
   test("negotiates bounded chunks for snapshots and events larger than one frame", async () => {
