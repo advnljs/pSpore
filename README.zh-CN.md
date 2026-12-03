@@ -183,7 +183,7 @@ Windows 的管理员复查使用 UAC，需要受保护的 `Program Files\pSpore`
 |---|---|
 | `ask_risky`（默认） | 只在看起来有风险的操作前请求批准 |
 | `ask_all` | 每个会修改内容的工具调用都请求批准 |
-| `allow_all`（别名 `bypass`） | 从不询问：读写、命令、`sudo`、MCP 调用直接执行 |
+| `allow_all`（别名 `bypass`） | 常规工具调用按配置的规则自动批准。受保护进程路径的复查仍须单次确认 |
 | `deny` | 拒绝所有会修改内容的工具调用 |
 
 ```bash
