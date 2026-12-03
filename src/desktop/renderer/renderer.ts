@@ -451,12 +451,14 @@ void initialize();
 
 async function initialize(): Promise<void> {
   bindStaticActions();
+  let restoredLanguageReload = false;
   try {
     const bootstrap = await window.pspore.bootstrap(locale);
+    const reload = bootstrap.languageReload;
+    restoredLanguageReload = reload !== undefined;
     versions = bootstrap.versions;
     desktopPlaces = bootstrap.places;
     store.applyBootstrap(bootstrap);
-    const reload = bootstrap.languageReload;
     if (reload) store.restoreComposerTarget(reload.active.target);
     articles.onSessionChanged();
     initialized = true;
@@ -475,7 +477,8 @@ async function initialize(): Promise<void> {
     return;
   } finally {
     document.documentElement.dataset["ready"] = "true";
-    playIntroOnce();
+    // The intro temporarily hides the composer and blurs focus restored during a language reload.
+    if (!restoredLanguageReload) playIntroOnce();
   }
   refreshSideDataInBackground();
 }

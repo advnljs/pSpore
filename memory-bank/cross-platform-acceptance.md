@@ -1,5 +1,27 @@
 # 实体 Win10 与 Linux 验收
 
+### 正式 0.1.66
+
+同会话排队用 Linux x64 公开包的 GUI 和 160 × 45 TUI 交叉操作。A 输出期间 B、C、D 依序进入队列；桌面选中 C 立即发送，终端取消 D。C 运行时 B 仍在等待。模型实际处理 A、C、B 各一次，D 未出现在模型上下文或磁盘转录里。Agent 重启后实例更换、队列为空、转录 SHA-256 不变，原 GUI 的新问题读到三轮历史。X11 桌面为 1920 × 1080，窗口内容为 1920 × 1061；终端截图的右侧被裁切，操作及回执可见。报告在 `0.1.66/public-linux-queue/47109532421/`。[跨客户端队列验收](https://github.com/advnljs/pSpore/actions/runs/47109532421)
+
+同一公开 Linux 包通过两个只读子任务的汇总实测。使用与 0.1.61 实体 Win10 相同的合成输入清单，模型沿用 0.1.61 Linux 夹具。两个子任务各读取一次、完成一次，向同一父会话各递交一份结果（78 和 222），汇总为 300。两次派发及一次汇合均由实际的 1920 × 1080 Electron 桌面单次批准，160 × 45 TUI 显示两个结果。重启后父转录摘要保持，新问题读到两份回执与汇总。报告在 `0.1.66/github/public-p4-47109705905/native/`。[子任务汇总与恢复](https://github.com/advnljs/pSpore/actions/runs/47109705905)
+
+2026-12-03 19:57 CST 公开。已从公开端点读取并核对 8 个负载、8 个校验文件、GitHub digest、名称以及对应标签 d2ab0bd。Linux x64 和 ARM64 的独立 CLI、完整包和 0.1.65→0.1.66 覆盖安装均通过。4 次桌面实测都是 1920 × 1080，切换中英文保留草稿，显式点击后输入、发送并收到合成回复。两次覆盖升级均保留 5 个会话。四个安装均在已发布 ASAR 中取得降序排列的十个进程，6 个路径被实际拒绝。[正式包独立验收](https://github.com/advnljs/pSpore/actions/runs/47100981334)
+
+Windows 完整包与 overlay、Linux x64/ARM64 的 ASAR、最终 npm 候选和标签提交共六个来源。逐文件比对的 173 个应用脚本（171 个 JS、2 个 CJS）全部相同，覆盖共享 Agent、协议和 GUI/TUI/CLI。Windows 覆盖包保留并校验原安装的运行时，两种 Linux 架构使用对应的原生启动器。报告在 `0.1.66/shared-runtime-parity/verified-files.json`。[共享代码验收](https://github.com/advnljs/pSpore/actions/runs/47102470386)
+
+Linux x64 公开包的图形 sudo 取消另做了一次实测。Ubuntu 的 1920 × 1080 X11 测试桌面配置了随系统安装的 GNOME askpass。在只读查询实际遇到 9 个路径拒绝后，测试通过产品审批服务批准一次，并通过窗口所属进程和父进程核对了真正的 sudo 密码窗口。只发送 Esc，产品返回 `authorization-incomplete`，原始十行数据逐项保持，待批为零。该轮覆盖 sudo/askpass 的系统取消；Polkit 窗口和输入真实密码未测。报告在 `0.1.66/linux-system-askpass-cancel/`。[系统窗口取消验收](https://github.com/advnljs/pSpore/actions/runs/47102696032)
+
+在同一 Linux x64 正式 Agent 上，A 从 GUI 读到十行普通数据后等待一次审批，B 通过 CLI 同时完成了自己的任务。从正式 TUI 中止 A 后，审批数降为零，两个会话都回到空闲。审计记录一次会话中止；A 先前拿到的数据逐字节保留，B 的历史不变。A、B 均可继续对话，后台重启后原历史仍是各自新历史的精确前缀。窗口截图为 1920 × 1080，报告在 `0.1.66/public-lifecycle/47103874683/`。[跨客户端审批中止验收](https://github.com/advnljs/pSpore/actions/runs/47103874683)
+
+托管 Ubuntu x64 从公开包运行长程夹具。主流单调计时 1,200.100 秒，共 121 段。第 2 段后断线，第 3 至 5 段在离线期间生成；重连恢复前 5 段再收到 116 段。原始流、重组、磁盘和后台重启后的 SHA-256 均为 `aae1d98a22574ccd5af09622b0639931856c036c7d0856d5ffac989424fae41d`。会话 B 在第 6 段完成且只执行一次。UTC 定时任务在 12:11 触发，一次写入审批后生成 52 字节文件；重启后其内容、修改时间、任务定义、审计和转录均保留。RSS 峰值为 205.7 MiB，逐段递送 p95 为 1 ms。本次 Linux 独立选取时槽，实体 Windows 同版对照待测。报告在 `0.1.66/sustained-remote-ubuntu/remote-47102596473/result.json`。[正式包长程验收](https://github.com/advnljs/pSpore/actions/runs/47102596473)
+
+在 macOS 宿主另用正式提交的共享 Pi 运行时和 `process_details` 检查审批归属。对 Linux 和 Windows 两个适配器入口分别注入合成的进程样本和审批结果。同一会话的 B 在 A 等待时排队；工具收到的第一次审批属于 A，轮到 B 时才收到 B 的独立审批。恢复磁盘会话后，内部任务只返回普通样本。另在请求中止或身份已经切换后送达旧批准，两种情况的管理员适配器调用数均为零。六个场景与模块摘要在 `0.1.66/approval-command-ownership/result.json`。此项检验共享调度和工具逻辑，系统窗口结果另见上文。
+
+Windows Server 2022 x64 用空 npm prefix 和空缓存正常安装 0.1.66 最终候选归档，SHA-256 为 `f8a9fca4fca1efe85b248be17fe2989d891a05bd0205e09a1ce1d8c73a16ab30`。704 个归档文件与安装结果逐字节匹配，`p-spore.cmd` 与 `pspore.cmd` 均指向该 prefix 并报告 0.1.66。通过两个入口启动并重启独立 Agent，实例更换、会话 ID 和原对话字节保留；第二次模型请求读到了第一次的对话。系统使用 runner 既有的高完整性令牌。该结果覆盖冻结归档，公开 npm 安装待发布后验证。报告在 `0.1.66/windows-npm-frozen/47107201688/report.json`。[Windows 安装与重启](https://github.com/advnljs/pSpore/actions/runs/47107201688)
+
+Linux x64 公开完整桌面包的通知通过五项实际交互。前台当前会话普通回复保持安静；另一会话普通回复显示正文并保持原选择。显式通知在三行内省略，结算时未重复出卡。两个最小化用例分别覆盖其他会话和当前会话。当前会话用例实际点击 Openbox 标题栏的最小化按钮，回复到达时选中会话和外部焦点都保持，鼠标点击卡片后原工作区恢复到同一会话并显示完整回复。X11 屏幕为 1920 × 1080，装饰窗口的内容区为 1920 × 1061。初次测试的指针移动等待在相同坐标超时，修正测试动作后保留全部用例。原始报告及九张截图在 `0.1.66/public-linux-notifications/47108521297/`。[公开桌面交互验收](https://github.com/advnljs/pSpore/actions/runs/47108521297)
+
 ### 0.1.66 候选的实际权限检测
 
 产品提交 `8d970c5`，已跟踪的 704 个 npm 文件逐字节复核，候选 tarball SHA-256 为 `8367047e124212f040c0652f2fa3eb9192bf4f0c38202974fed308c33c3d3274`。隔离 prefix 安装后，两个命令、真实 systemd 用户服务、PTY 重新连接与一次审批通过。此记录对应候选 tarball，registry 实装另行验收。[npm 作业](https://github.com/advnljs/pSpore/actions/runs/47097307577)
@@ -9,6 +31,9 @@
 | Ubuntu 权限与全量回归 | `npm run check` 共 476 项，462 通过、14 项平台跳过，dist 与 Git 一致。两个合成进程排名第 1、第 3。普通查询后固定的 sudo 查询补回 6 个相同 PID 的路径。后台缺少认证入口时返回普通结果和错误原因。托管环境已有 sudo 策略，未测试实际用户输入密码。[Linux 作业](https://github.com/advnljs/pSpore/actions/runs/47097288796) |
 | Windows 托管原生探针 | PowerShell 5.1，26 项全部通过。实际命令输出 `Id ProcessName MB` 和 10 行数据。另行检查三段脚本解析、固定 Node、命名管道两端身份与普通排名的 3 个实际权限拒绝。Runner 已有高权限令牌，实体机 UAC 单列。[Windows 作业](https://github.com/advnljs/pSpore/actions/runs/47097288905) |
 | 实体 Windows 10 普通桌面 | 初版候选 `20729d1` 的正常会话，用真实点击和键盘发出中文请求后 15.167 秒读到十行不同 PID 的排名，有受限路径但此次无需 UAC。该便携安装缺少 Program Files 中的受保护辅助程序，PowerShell 有效策略为 Restricted，无法在该安装验收系统 UAC 同意及取消。本机报告在 `0.1.66/physical-win10/`。 |
+| Ubuntu 桌面审批 | 1920 × 1080 的 Electron 使用默认审批模式。普通排名返回十行，无应用审批；下一次请求需要程序路径，实际读取被拒绝的两个 PID 出现在审批框。点击拒绝后，仍得到十行和八个可用路径。审计与当前 Electron PID 一致。[桌面验收](https://github.com/advnljs/pSpore/actions/runs/47097892247) |
+| 最终候选 npm 包 | `d2ab0bd` 仅调整 README 和验收记录，产品与上表相同。最终 tarball SHA-256 为 `f8a9fca4fca1efe85b248be17fe2989d891a05bd0205e09a1ce1d8c73a16ab30`，704 项与 Git 一致。两个命令、隔离 systemd、真实终端重连和卸载通过。[最终包实装](https://github.com/advnljs/pSpore/actions/runs/47098235802) |
+| 文件访问拒绝 | Ubuntu 和 Windows 均能列出合成文件，读取分别由系统返回 EACCES/open 和 EPERM/open。缺失路径均为 ENOENT。普通程序向 stderr 打印 access denied 后退出 7，两端均按普通命令结果处理。恢复测试文件权限后可再次读取。[Ubuntu 作业](https://github.com/advnljs/pSpore/actions/runs/47098250216) · [Windows 作业](https://github.com/advnljs/pSpore/actions/runs/47098250633) |
 
 ### 正式 0.1.65 的 20 分钟流式任务
 
@@ -79,7 +104,7 @@ Linux x64 正式全量包与从 0.1.64 覆盖升级的安装均通过真实桌�
 | 共享协议。突发大分片、同时有正常和慢读客户端 | 旧实现丢第二片，修订通过 | 修订通过 | 合并突发分片后按序交付 33,802 字符；只暂停的客户端丢弃瞬态事件并在持续积压后断开。见 `streaming-reconnect/windows-backpressure-independent/parity.json` |
 | 跨层 20 分钟。A 持续生成，中途断开并重连；另开 B 实际提问并取得回复 | 正式 0.1.61，A 运行 1200.109 秒，B 在 A 的第 7 行完成。A 所在进程峰值 152.3 MiB，逐行递送 p95 为 2 ms | 正式 0.1.61，A 运行 1200.107 秒，B 在 A 的第 6 行完成。峰值 190.3 MiB，逐行递送 p95 为 3 ms | 第 2 行断开，重连一次恢复前 5 行，再收到 116 行。两端均为 121 行且正文 SHA 相同。B 在同一 Agent 上只执行一次，重启前后各会话原始转录保持，恢复后的模型分别收到自己的历史。见 `0.1.61/sustained-parallel/verified-parity-root.json` |
 | 共享 GUI、TUI。停服后草稿保留在原会话；主动删除后切换 | 独立复验通过 | 独立复验通过 | 停服时保留选择，重连按权威快照恢复。分别见 `streaming-reconnect/shutdown-selection/independent/windows-report.json` 和 `linux-report.json` |
-| 桌面通知。最小化、其他会话、正文省略、点击跳转 | 实体桌面通过 | X11 桌面通过 | Windows 基线及候选见 `0.1.58/physical-win10/client/client-report.json`，正式包见 `0.1.59/physical-win10/official-install/verified-official-gui.json`；Linux 见 `0.1.59/notification-preview-linux/report.json` |
+| 桌面通知。最小化、其他会话、正文省略、点击跳转 | 0.1.58 实体桌面验证最小化和点击恢复；0.1.59 公开包另验证前台的跨会话普通回复和显式通知 | 0.1.58 Electron/X11 验证最小化与同会话静默；0.1.59 组件级 Electron 测试验证正文，显式通知由通知服务注入 | Windows 实测见 `0.1.58/physical-win10/client/client-report.json` 和 `0.1.59/physical-win10/official-install/notification-interactive/report.json`；Linux 见 `0.1.58/physical-win10/linux-reference/gui-v2/p3-report.json` 和 `0.1.59/notification-preview-linux/report.json` |
 | 共享桌面。连续工具调用、详情焦点、上翻阅读与底部跟随 | 0.1.61 正式包通过；28 次工具调用，阅读位置位移 0 像素 | 0.1.61 正式包通过 | 复用工具卡节点，结算时保留正在阅读的过程组。上翻和保持在底部分别验收，见 `0.1.61/physical-win10/official-wheel-reading/verified-official-wheel-reading.json` 和 `public-linux-dec2/0.1.61/published-gui.json` |
 | Windows 工具选择与平台适配 | 正式 0.1.61 的新后台对只含 command 的输入使用包内 Node，但桌面能连接旧后台；显式系统解释器加任意理由也能执行普通盘点 | 共享文件工具通过 | 旧后台单独见 `windows-version-compatibility/old61/report.json`；三个显式回退的失败基线及修订件的实体进程观察见 `physical-win10/host-shell-directory-policy/verified-host-shell-guard.json`。两项使用不同复现条件 |
 | 新窗口连接仍在工作的旧后台 | 0.1.61 对照将新问题送至旧实例；0.1.63 候选保留原回复、草稿及审批，旧端不接收新问题，点击切换与显式 CLI 重启均通过 | 兼容协议及现有命令通过全量回归；1920 × 1080 Electron 以旧端模拟检查提示和草稿 | 实机原始数据及四张截图见 `windows-version-compatibility/verified-candidate.json`，Linux 桌面的合成对端证据见 `desktop-agent-upgrade-20261202/renderer-report.json` |
