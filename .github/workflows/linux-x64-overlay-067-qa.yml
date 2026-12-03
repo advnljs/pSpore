@@ -1,0 +1,56 @@
+name: Linux x64 0.1.67 candidate overlay and keyboard continuity
+on:
+  push:
+    branches: ['codex/npm-frozen-067-qa']
+    paths:
+      - '.github/workflows/linux-x64-overlay-067-qa.yml'
+      - 'scripts/qa-native-067/**'
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  overlay:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install the hosted desktop dependencies
+        run: |
+          sudo -n apt-get update
+          sudo -n apt-get install --no-install-recommends -y xvfb xauth openbox x11-utils xdotool wmctrl unzip fonts-noto-cjk libgtk-3-0 libnss3 libgbm1 libasound2
+      - name: Confirm the exact candidate packaging run is successful
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run watch 47112410209 --exit-status --interval 15 --compact
+          test "$(gh run view 47112410209 --json headSha --jq .headSha)" = "6dbaec44ea1407a8f75e03f94c271a3dc5d711c6"
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-x64-0.1.67-candidate-packages
+          github-token: ${{ github.token }}
+          run-id: 47112410209
+          path: ${{ runner.temp }}/candidate
+      - name: Apply the real overlay and continue typing at the restored selection
+        shell: bash
+        run: |
+          bash scripts/qa-native-067/overlay-smoke.sh "$RUNNER_TEMP/candidate" "$GITHUB_WORKSPACE/overlay-evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-x64-0.1.67-candidate-overlay-report
+          retention-days: 7
+          path: |
+            overlay-evidence/*.txt
+            overlay-evidence/*.sha256
+            overlay-evidence/*.log
+            overlay-evidence/*/report.json
+            overlay-evidence/*/focus.json
+            overlay-evidence/*/desktop.log
+            overlay-evidence/*/worker.stdout
+            overlay-evidence/*/worker.stderr
+            overlay-evidence/*/*.png
