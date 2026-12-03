@@ -35,6 +35,7 @@ function fileDacl(action, snapshot = "") {
   const powershell = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const script = String.raw`
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $path = $env:PSPORE_TEST_FILE
 $acl = Get-Acl -LiteralPath $path
 $section = [Security.AccessControl.AccessControlSections]::Access
@@ -81,6 +82,12 @@ async function captureError(pending) {
   return { code: failure.code, syscall: failure.syscall || null };
 }
 
+function comparableDacl(sddl) {
+  // Set-Acl can mark an otherwise identical DACL as auto-inherited. All
+  // entries and other flags (including protected inheritance) must match.
+  return sddl.replace(/^D:([A-Z]*)(?=\()/u, (_, flags) => "D:" + flags.replace("AI", ""));
+}
+
 try {
   await writeFile(file, payload, { mode: 0o600 });
   assert.ok(content(await execute("read", { path: file })).includes(payload));
@@ -92,6 +99,7 @@ try {
   let missingRead;
   let missingList;
   let program;
+  let windowsAutoInheritanceNormalized;
   try {
     if (windows) assert.equal(fileDacl("deny"), "ReadData denied");
     else {
@@ -122,7 +130,9 @@ try {
   } finally {
     if (windows) {
       fileDacl("restore", saved);
-      assert.equal(fileDacl("snapshot"), saved);
+      const restored = fileDacl("snapshot");
+      assert.equal(comparableDacl(restored), comparableDacl(saved));
+      windowsAutoInheritanceNormalized = restored !== saved;
     } else {
       await chmod(file, saved);
       assert.equal((await stat(file)).mode & 0o777, saved);
@@ -139,6 +149,7 @@ try {
     missingList,
     ordinaryProgram: program,
     readAfterRestoration: true,
+    ...(windows ? { windowsAutoInheritanceNormalized } : {}),
   }) + "\n");
 } finally {
   await rm(root, { recursive: true, force: true });
