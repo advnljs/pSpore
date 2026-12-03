@@ -36,7 +36,8 @@ export class PolicyEngine {
     }
     async evaluate(request) {
         const classified = await this.#classify(request);
-        const shellDenyCapability = request.toolName === "shell" ? shellHostPolicy(this.#platform).generalDenyCapability : undefined;
+        const shellDenyCapability = request.toolName === "shell" || request.toolName === "windows_process_details"
+            ? shellHostPolicy(this.#platform).generalDenyCapability : undefined;
         const matchingRules = this.#rules.filter((rule) => (rule.capability === "*" || rule.capability === classified.capability ||
             (shellDenyCapability !== undefined && rule.effect === "deny" && rule.capability === shellDenyCapability)) &&
             (rule.target === undefined || targetMatches(rule.target, classified.canonicalTarget, this.#platform)));
@@ -47,6 +48,11 @@ export class PolicyEngine {
                 : matchingRules.some((rule) => rule.effect === "allow")
                     ? "allow"
                     : undefined;
+        if (request.toolName === "windows_process_details" && classified.capability === "privilege.escalate") {
+            const unattended = request.jobId !== undefined || request.runId !== undefined || (request.agentPath?.length ?? 0) > 1;
+            const denied = unattended || explicit === "deny" || (this.#mode === "deny" && explicit !== "allow");
+            return { ...classified, decision: denied ? "deny" : "ask" };
+        }
         if (explicit)
             return { ...classified, decision: explicit };
         switch (this.#mode) {
@@ -107,6 +113,16 @@ export class PolicyEngine {
                             ? ["changes skill instructions that new sessions load automatically"]
                             : []),
                     ],
+                };
+            }
+            case "windows_process_details": {
+                const elevated = input["scope"] === "administrator";
+                return {
+                    capability: elevated ? "privilege.escalate" : "process.exec",
+                    canonicalTarget: this.#workspaceRoot,
+                    summary: elevated ? "Windows UAC · 只读查询内存占用前十的进程及受限的程序路径 / Inspect protected process image paths"
+                        : "Inspect the ten local processes with the largest working sets",
+                    riskReasons: elevated ? ["Requests local administrator consent for one read-only query"] : [],
                 };
             }
             case "shell": {

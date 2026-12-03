@@ -22,6 +22,33 @@ async function rootFixture() {
 }
 
 describe("policy", () => {
+  test("protected Windows process details require fresh approval and deny unattended requests", async () => {
+    const { root, state } = await rootFixture();
+    const options = { workspaceRoot: root, cwd: root, platform: "win32", mode: "allow_all" } as const;
+    const target = { toolName: "windows_process_details", sessionId: "main", toolCallId: "details", input: { scope: "administrator" } };
+    const policy = await PolicyEngine.create({ ...options, rules: [{ effect: "allow", capability: "privilege.escalate" }] });
+    const service = new ApprovalService({ pendingPath: join(state, "pending.json"), auditPath: join(state, "audit.jsonl"), timeoutMs: 2_000 });
+    await service.initialize();
+    const gate = new PolicyToolGate(policy, service);
+    assert.equal((await gate.authorize({ ...target, input: { scope: "standard" } })).decision, "allow");
+    for (const extra of [{ jobId: "j" }, { runId: "r" }, { agentPath: ["main", "child"] }, { deniedCapabilities: ["process.exec"] }]) {
+      assert.equal((await gate.authorize({ ...target, ...extra })).decision, "deny");
+    }
+    for (const capability of ["process.exec", "privilege.escalate"] as const) {
+      const blocked = await PolicyEngine.create({ ...options, rules: [{ effect: "deny", capability }] });
+      assert.equal((await blocked.evaluate(target)).decision, "deny");
+    }
+    for (const approved of [true, false]) {
+      const pending = gate.authorize(target);
+      await waitFor(() => service.list().length === 1);
+      const [first] = service.list();
+      assert.deepEqual(first!.allowedScopes, ["once"]);
+      assert.equal((await service.resolve(first!.id, { approved: true, scope: "session", actor: "tester" })).status, "invalid_scope");
+      await service.resolve(first!.id, { approved, scope: "once", actor: "tester" });
+      assert.equal((await pending).decision, approved ? "allow" : "deny");
+    }
+    await service.close();
+  });
   test("asks before running Windows shell syntax and preserves explicit process denials", async () => {
     const { root } = await rootFixture();
     const options = { workspaceRoot: root, cwd: root, platform: "win32" } as const;

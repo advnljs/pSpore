@@ -19,8 +19,11 @@ export const WINDOWS_PTY_UNAVAILABLE = "PTY mode is unavailable on Windows. Use 
 export const WINDOWS_PIPE_SYNTAX_GUIDELINES = [
     "On Windows use the built-in Node tools first: list for directory inventories, read for text, document for Office/PDF, search for indexed content and edit for files.",
     "For other operations the shell tool defaults to the bundled Node runtime: pass JavaScript ES module source directly, with node: imports and process.cwd() for the working directory. Do not wrap it in node -e, PowerShell or cmd.",
-    "Directory lists, file sizes, sorting and byte reads always belong in the built-in tools or Node unless the current user directly requests an interpreter.",
-    "Use a separate host-shell call for a Windows Registry, service, system information, or required COM operation, or when the current user directly requests an interpreter. Explain the need in fallbackReason and use that interpreter's syntax. An explanation alone cannot select a host interpreter.",
+    "Directory lists, file sizes, file sorting and byte reads always belong in the built-in tools or Node unless the current user directly requests an interpreter.",
+    "For local process memory, send a standalone command such as Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 10 Name,Id,WorkingSet64. For a CMD process list, use tasklist.exe /FO CSV /NH or tasklist.exe /FI \"MEMUSAGE gt 65536\" /FO CSV. These read-only queries use the matching system interpreter without requiring the user to name it. WorkingSet64 is in bytes and tasklist MEMUSAGE is in KB.",
+    "When Node lacks a needed Windows capability, use a separate host-shell call for a supported Registry, service, system information, Authenticode signature, or required COM operation. Use PowerShell for its native cmdlets and CMD syntax for native commands such as sc.exe query or tasklist.exe. Explain the need in fallbackReason unless invoking a supported standalone process query directly. Explicit user requests for an interpreter are also supported.",
+    "For the ten largest working sets and their executable paths, use windows_process_details with standard scope. Return the measurements from the machine. Missing protected paths do not invalidate the memory ranking. Only when the user needs those missing paths, request administrator scope for the one-time read-only diagnostic. Respect cancellation and report any remaining inaccessible fields.",
+    "If another operation is denied, report the specific permission. Changing interpreters does not grant permission. Do not automatically retry a command that may already have changed state.",
 ];
 function isFullyQualifiedPath(path) {
     return /^[a-z]:[\\/]|^\\\\[^\\]+\\[^\\]+\\/i.test(path);

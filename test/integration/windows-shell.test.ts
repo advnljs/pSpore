@@ -168,6 +168,31 @@ describe("native Windows shell", { skip: process.platform !== "win32" }, () => {
       /pass JavaScript directly to Node/);
   });
 
+  test("runs ordinary read-only process queries in the Windows interpreters without a user interpreter request", async () => {
+    const { service, request } = await fixture();
+    const tool = createCoreShellTool({
+      workspaceRoot: request.cwd, shell: service, defaultShellTimeoutMs: 25_000, maxShellOutputBytes: 4_096,
+    });
+    const call = async (command: string) => {
+      const result = await tool.execute("process-query", { command }, undefined, undefined, {} as never);
+      assert.ok(result.content[0]?.type === "text");
+      return JSON.parse(result.content[0].text);
+    };
+    const memory = await call("Get-Process | Where-Object WorkingSet64 -gt 0 | Sort-Object WorkingSet64 -Descending | Select-Object -First 5 Id,WorkingSet64 | ConvertTo-Json -Compress");
+    assert.match(memory.shell, /(?:powershell|pwsh)\.exe$/i);
+    assert.equal(memory.exitCode, 0, memory.stderr);
+    const rows = JSON.parse(memory.stdout) as { Id: number; WorkingSet64: number }[];
+    assert.equal(rows.length, 5);
+    assert.ok(rows.every(({ Id, WorkingSet64 }, index) => (
+      Number.isInteger(Id) && WorkingSet64 > 0 && (index === 0 || rows[index - 1]!.WorkingSet64 >= WorkingSet64)
+    )));
+
+    const native = await call(`tasklist.exe /FI "PID eq ${process.pid}" /FO CSV /NH`);
+    assert.match(native.shell, /cmd\.exe$/i);
+    assert.equal(native.exitCode, 0, native.stderr);
+    assert.match(native.stdout, new RegExp(`,"${process.pid}",`));
+  });
+
   test("preserves raw Node errors and offers a retry hint for pasted directory commands", async () => {
     const { service, request } = await fixture();
     const tool = createCoreShellTool({

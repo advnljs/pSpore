@@ -1,5 +1,7 @@
 # Project Navigation
 
+Windows 普通进程的命令匹配在 `src/shell/windows-process-query.ts`；内存排名工具入口是 `src/tools/windows-process-details.ts`。系统查询和受保护 Node 分别在 `src/shell/windows-process-diagnostics.ts` 和 `src/shell/windows-protected-process-node.ts`。PowerShell 5.1 解析、普通权限和错误分支的测试在 `test/unit/windows-process-diagnostics.test.ts`。
+
 Windows 安装发现位于 `scripts/windows/overlay-discovery.ps1`。在 Windows 运行 `scripts/windows/overlay-discovery.test.ps1` 可检查并存副本、失效记录、中文特殊字符与手动选目录。桌面记录目录位置的代码在 `src/platform/windows-portable-installation.ts`，按实例退出在 `src/desktop/upgrade-quit.ts`。
 
 ## 2026-12-02 跨平台验收入口

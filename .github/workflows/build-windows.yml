@@ -43,6 +43,8 @@ jobs:
             test/unit/system-open.test.ts `
             test/unit/desktop-composer-file-references.test.ts `
             test/unit/windows-private-storage.test.ts `
+            test/unit/windows-process-diagnostics.test.ts `
+            test/unit/windows-model-shell.test.ts `
             test/unit/daemon-lock.test.ts `
             test/unit/on-demand-startup.test.ts `
             test/integration/on-demand-service.test.ts `

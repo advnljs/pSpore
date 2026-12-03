@@ -1,5 +1,11 @@
 # Module: Policy and Shell
 
+## Windows 进程诊断
+
+普通对话的 `shell` 在 Windows 默认接收 JavaScript。本地 `Get-Process` 和 `tasklist` 的只读查询可在未指明解释器时直接分派，先根据参数重建命令。注册表、服务或所需 COM 操作沿用原有回退规则。普通目录工作继续通过 Node 工具完成。
+
+`windows_process_details` 用固定查询读取内存排名、PID、可见的镜像路径，工作集以字节返回。受限路径的交互式复查单次申请 `privilege.escalate`，服从执行拒绝和父级上限。Windows 适配器负责系统同意和只读执行。受保护安装中的固定诊断程序和 Node 路径分别校验，普通解压目录仅参与常规查询。
+
 ## 2026-12-02 目录清单和 Windows 默认 Node
 
 - `src/tools/core-tools.ts` 的 `list` 通过 readdir/lstat 返回有序的一层目录、类型、文件大小和更新时间；使用 offset/limit 分页，不递归跟随符号链接。它适用于索引外路径，使用与 read 相同的策略分类。Windows 模型收到的系统提示和工具描述都说明优先使用这些结构化入口。

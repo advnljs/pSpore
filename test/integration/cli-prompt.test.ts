@@ -137,6 +137,7 @@ test("a new CLI requires an upgraded daemon before it submits the prompt", { tim
 test("the local tool policy is negotiated per connection without stopping work accepted by an older Agent", async (t) => {
   const tools = platformAgentToolCapabilities("win32");
   assert.equal(requiresAgentToolUpgrade([promptCorrelationCapability], "win32"), true);
+  assert.equal(requiresAgentToolUpgrade(["windows.node-first-shell.v1"], "win32"), true);
   assert.equal(requiresAgentToolUpgrade(tools, "win32"), false);
   assert.equal(requiresAgentToolUpgrade(undefined, "linux"), false);
   const home = await temporaryHome(t);

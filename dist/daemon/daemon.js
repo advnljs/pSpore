@@ -32,6 +32,7 @@ import { SessionCatalog } from "../sessions/session-catalog.js";
 import { ArticleStore } from "../articles/store.js";
 import { createArticleTools } from "../articles/tool.js";
 import { coreToolSystemPrompt, createCoreShellTool, createCoreTools, validateCoreToolCall } from "../tools/core-tools.js";
+import { createWindowsProcessDetails } from "../tools/windows-process-details.js";
 export class PsporeDaemon {
     home;
     paths;
@@ -220,6 +221,7 @@ export class PsporeDaemon {
             };
             const toolsFor = (sessionId, models, currentUserInput) => [
                 ...(currentUserInput ? coreTools.map((tool) => tool.name === "shell" ? createCoreShellTool(coreToolOptions, currentUserInput) : tool) : coreTools),
+                ...(process.platform === "win32" ? [createWindowsProcessDetails(currentUserInput)] : []),
                 ...createArticleTools(sessionId, articles, models),
                 ...createMemoryTools(sessionId, memory),
                 ...createNotificationTools(sessionId, notifications),

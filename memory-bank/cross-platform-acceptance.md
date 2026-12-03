@@ -1,5 +1,9 @@
 # 实体 Win10 与 Linux 验收
 
+### 正式 0.1.65 的 20 分钟流式任务
+
+实体 Win10 与 GitHub 托管 Ubuntu x64 使用相同夹具、同一 UTC 触发时间和作业摘要。流分别持续 1,200.115 秒、1,200.101 秒，均有 121 行。第 2 行断开，重连补回 5 行再收 116 行。两端的侧会话均在第 6 行完成，独立运行了一次。定时作业各经一次授权写出相同的 52 字节；Agent 重启前后核验了文件与账本。峰值 RSS 分别为 168.2 MiB、209.0 MiB，逐行递送 p95 分别为 2 ms、1 ms。共同时槽严格比对通过，记录在 `0.1.65/sustained-with-schedule/both-platforms.json`。[Linux 验收作业](https://github.com/advnljs/pSpore/actions/runs/47087967804)
+
 ### 2026-12-03 正式 0.1.65
 
 远程 Ubuntu 24.04 x64 对 GitHub 的 8 个公开文件逐字节计算 SHA-256，并核对 8 个校验文件、操作系统和架构命名与标签提交。实际下载的 8 个文件合计 947,033,567 字节。证据在 `0.1.65/github/public-assets.json`。[公开发行](https://github.com/advnljs/pSpore/releases/tag/v0.1.65)

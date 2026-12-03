@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { readPrivateStorageAssets } from "./windows/private-storage-assets.mjs";
+import { windowsProcessDiagnosticsWorkerScript } from "../dist/shell/windows-process-diagnostics.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const assets = [
@@ -26,6 +27,10 @@ for (const [source, target] of assets) {
   await mkdir(dirname(destination), { recursive: true });
   await copyFile(resolve(root, source), destination);
 }
+
+// A fixed file lets enterprise execution policy and administrator-controlled ACLs
+// apply to the worker that Windows starts after consent.
+await writeFile(resolve(root, "dist/shell/windows-process-diagnostic.ps1"), windowsProcessDiagnosticsWorkerScript().trimEnd() + "\n");
 
 const privateStorageSource = resolve(root, "src/platform/private-storage");
 const privateStorageTarget = resolve(root, "dist/platform/private-storage");

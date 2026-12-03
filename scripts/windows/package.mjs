@@ -10,6 +10,7 @@ import { optimizeAppDependencies } from "./app-dependencies.mjs";
 import { assertExplorerPaths, downloadsPrefix, shortenDependencyPaths } from "./explorer-paths.mjs";
 import { readPrivateStorageAssets } from "./private-storage-assets.mjs";
 import { OVERLAY_ENTRIES, WINDOWS_LOCALE_PACKS } from "./overlay-layout.mjs";
+import { WINDOWS_DIAGNOSTIC_NODE_SHA256 } from "../../dist/shell/windows-protected-process-node.js";
 
 const root = resolve(import.meta.dirname, "../..");
 const output = join(root, "release-dist");
@@ -208,6 +209,9 @@ try {
   await copyFile(join(staging, nodeFolder, "node.exe"), join(embeddedNode, "node.exe"));
   await copyFile(join(staging, nodeFolder, "LICENSE"), join(embeddedNode, "LICENSE"));
   await assertWindowsX64(join(embeddedNode, "node.exe"));
+  if (await sha256(join(embeddedNode, "node.exe")) !== WINDOWS_DIAGNOSTIC_NODE_SHA256) {
+    throw new Error("The bundled node.exe does not match the Windows process diagnostic runtime pin.");
+  }
 
   // Install a frozen production tree for the target, even if packaging on a Mac.
   await copyFile(join(root, "package.json"), join(app, "package.json"));

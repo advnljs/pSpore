@@ -40,6 +40,7 @@ import { ArticleStore } from "../articles/store.js";
 import { createArticleTools } from "../articles/tool.js";
 import type { ArticleWriterModels } from "../articles/writer.js";
 import { coreToolSystemPrompt, createCoreShellTool, createCoreTools, validateCoreToolCall } from "../tools/core-tools.js";
+import { createWindowsProcessDetails } from "../tools/windows-process-details.js";
 
 export interface DaemonRuntimeFactoryContext {
   paths: PsporePaths;
@@ -274,6 +275,7 @@ export class PsporeDaemon {
       };
       const toolsFor = (sessionId: string, models?: ArticleWriterModels, currentUserInput?: () => string | undefined): readonly ToolDefinition[] => [
         ...(currentUserInput ? coreTools.map((tool) => tool.name === "shell" ? createCoreShellTool(coreToolOptions, currentUserInput) : tool) : coreTools),
+        ...(process.platform === "win32" ? [createWindowsProcessDetails(currentUserInput)] : []),
         ...createArticleTools(sessionId, articles, models),
         ...createMemoryTools(sessionId, memory),
         ...createNotificationTools(sessionId, notifications),

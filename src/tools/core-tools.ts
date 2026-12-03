@@ -16,7 +16,7 @@ import type { SearchHit, SearchScope, SearchService } from "../memory/search-ser
 import { searchStandaloneText } from "../memory/standalone-search.js";
 import { localPathKey, readOnlyOpenFlags } from "../platform/local-filesystem.js";
 import { pipeShellSyntaxGuidelines, type ShellService } from "../shell/shell-service.js";
-import { windowsModelShell, windowsNodeCommandHint } from "../shell/windows-model-shell.js";
+import { planWindowsModelShell, windowsModelShell, windowsNodeCommandHint } from "../shell/windows-model-shell.js";
 import { atomicWriteFile } from "../storage/atomic.js";
 
 export interface CoreToolOptions {
@@ -139,7 +139,7 @@ const shellFields = {
 const windowsShellParameters = Type.Object({
   ...shellFields,
   interpreter: Type.Optional(Type.Union([Type.Literal("node"), Type.Literal("host-shell")], {
-    description: "Defaults to node. Pass JavaScript directly. Select host-shell only for a Windows Registry, service, system information, Authenticode signature, or COM operation, or when the current user explicitly requests an interpreter.",
+    description: "Defaults to node for JavaScript. A standalone supported Get-Process or tasklist.exe query also works without specifying an interpreter. Select host-shell for other supported Windows operations or when the current user explicitly requests an interpreter.",
   })),
   fallbackReason: Type.Optional(Type.String({
     minLength: 1, maxLength: 512,
@@ -400,9 +400,16 @@ export function createCoreTools(options: CoreToolOptions): readonly ToolDefiniti
 
 export function validateCoreToolCall(toolName: string, input: Readonly<Record<string, unknown>>,
   currentUserInput: string | undefined): string | undefined {
+  if (toolName === "windows_process_details" && input["scope"] === "administrator" && !currentUserInput) {
+    return "Administrator diagnostics require a current interactive user request.";
+  }
   if (process.platform !== "win32" || toolName !== "shell") return undefined;
   try {
-    windowsModelShell(input, currentUserInput);
+    const interpreter = windowsModelShell(input, currentUserInput);
+    if (interpreter === "node" && input["interpreter"] !== "node" && typeof input["command"] === "string"
+        && /^(?:Get-Process|tasklist(?:\.exe)?)(?=\s|[|;]|$)/iu.test(input["command"].trimStart())) {
+      return "This process query uses unsupported arguments. For local memory rankings call windows_process_details with scope=standard and report its workingSetBytes. Divide by 1048576 for MiB.";
+    }
     return undefined;
   } catch (error) {
     return error instanceof Error ? error.message : "Invalid Windows shell request";
@@ -430,10 +437,10 @@ export function createCoreShellTool(
     executionMode: "sequential",
     execute: async (_toolCallId, params, signal) => {
       throwIfAborted(signal);
-      const interpreter = platform === "win32" ? windowsModelShell(params, currentUserInput?.()) : undefined;
+      const plan = platform === "win32" ? planWindowsModelShell(params, currentUserInput?.()) : undefined;
       const handle = await options.shell.start({
-        command: params.command,
-        ...(interpreter === undefined ? {} : { interpreter }),
+        command: plan?.command ?? params.command,
+        ...(plan === undefined ? {} : { interpreter: plan.interpreter }),
         cwd: absolutePath(params.cwd ?? options.workspaceRoot, options.workspaceRoot),
         mode: "pipe",
         timeoutMs: params.timeoutMs ?? options.defaultShellTimeoutMs,
@@ -453,7 +460,7 @@ export function createCoreShellTool(
         capturedBytes: result.capturedBytes,
         artifactPath: result.artifactPath,
         artifactSha256: result.artifactSha256,
-        hint: interpreter === "node" ? windowsNodeCommandHint(params.command, result) : undefined,
+        hint: plan?.interpreter === "node" ? windowsNodeCommandHint(params.command, result) : undefined,
       };
       return {
         content: [{ type: "text", text: JSON.stringify(summary, null, 2) }],

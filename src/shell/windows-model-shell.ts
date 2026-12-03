@@ -2,6 +2,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import type { ShellResult } from "./shell-service.js";
+import { windowsProcessQuery } from "./windows-process-query.js";
 import type { WindowsHostInterpreter } from "./windows-shell.js";
 
 const interpreterName = "`?(powershell(?:\\.exe)?|pwsh(?:\\.exe)?|cmd(?:\\.exe)?|command prompt)`?";
@@ -47,21 +48,41 @@ function windowsOperation(command: string): "host-shell" | "powershell" | undefi
   return undefined;
 }
 
-export function windowsModelShell(input: Readonly<Record<string, unknown>>,
-  currentUserInput?: string): "node" | "host-shell" | WindowsHostInterpreter {
-  if (input["interpreter"] !== "host-shell") return "node";
-  const reason = input["fallbackReason"];
-  if (typeof reason !== "string" || !reason.trim()) {
-    throw new Error("host-shell requires fallbackReason. Use the built-in tools or pass JavaScript to Node for ordinary work.");
+interface WindowsModelShellPlan {
+  readonly interpreter: "node" | "host-shell" | WindowsHostInterpreter;
+  readonly command?: string;
+}
+
+export function planWindowsModelShell(
+  input: Readonly<Record<string, unknown>>,
+  currentUserInput?: string,
+): WindowsModelShellPlan {
+  const host = input["interpreter"] === "host-shell";
+  if (host) {
+    const reason = input["fallbackReason"];
+    if (typeof reason !== "string" || !reason.trim()) {
+      throw new Error("host-shell requires fallbackReason. Use the built-in tools or pass JavaScript to Node for ordinary work.");
+    }
+    const requested = currentUserInput === undefined ? undefined : explicitlyRequestedWindowsInterpreter(currentUserInput);
+    if (requested) return { interpreter: requested };
   }
-  const requested = currentUserInput === undefined ? undefined : explicitlyRequestedWindowsInterpreter(currentUserInput);
-  if (requested) return requested;
   const command = input["command"];
+  if (input["interpreter"] !== "node" && typeof command === "string") {
+    const processQuery = windowsProcessQuery(command);
+    if (processQuery) return processQuery;
+  }
+  if (!host) return { interpreter: "node" };
   const fallback = typeof command === "string" ? windowsOperation(command) : undefined;
-  if (fallback) return fallback;
+  if (fallback) return { interpreter: fallback };
   throw new Error("Use list/read/document/search/edit or pass JavaScript directly to Node for listing, sorting, reading bytes and file metadata. "
     + "For example: import { readdir } from 'node:fs/promises'; console.log(await readdir(process.cwd())); "
+    + "For process memory use Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 10 Name,Id,WorkingSet64 as a standalone query. "
     + "Use a separate host-shell call for a Windows Registry, service, system information, Authenticode signature, or required COM operation, or when the current user directly requests an interpreter.");
+}
+
+export function windowsModelShell(input: Readonly<Record<string, unknown>>,
+  currentUserInput?: string): WindowsModelShellPlan["interpreter"] {
+  return planWindowsModelShell(input, currentUserInput).interpreter;
 }
 
 export function windowsNodeCommandHint(command: string, result: ShellResult): string | undefined {

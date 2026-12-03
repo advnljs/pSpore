@@ -267,7 +267,9 @@ export class PolicyToolGate implements ToolGate {
 
   async authorize(request: ToolAuthorizationRequest): Promise<ToolAuthorizationResult> {
     const evaluation = await this.#policy.evaluate(request);
-    if (request.deniedCapabilities?.includes(evaluation.capability)) {
+    const diagnostic = request.toolName === "windows_process_details";
+    const oneTimeDiagnostic = diagnostic && evaluation.capability === "privilege.escalate";
+    if (request.deniedCapabilities?.includes(evaluation.capability) || (diagnostic && request.deniedCapabilities?.includes("process.exec"))) {
       return { decision: "deny", reason: "Denied by parent agent permission ceiling", terminate: false };
     }
     if (evaluation.decision === "deny") {
@@ -276,10 +278,10 @@ export class PolicyToolGate implements ToolGate {
     if (evaluation.decision === "allow") return { decision: "allow" };
 
     const grantKey = policyGrantKey(request.sessionId, evaluation);
-    if (this.#sessionGrants.has(grantKey)) return { decision: "allow" };
-    if (request.jobId && this.#approvals.hasJobGrant(request.jobId, evaluation)) return { decision: "allow" };
+    if (!oneTimeDiagnostic && this.#sessionGrants.has(grantKey)) return { decision: "allow" };
+    if (!oneTimeDiagnostic && request.jobId && this.#approvals.hasJobGrant(request.jobId, evaluation)) return { decision: "allow" };
 
-    const allowedScopes = normalizeAllowedScopes(request.allowedApprovalScopes, request.jobId);
+    const allowedScopes = normalizeAllowedScopes(oneTimeDiagnostic ? ["once"] : request.allowedApprovalScopes, request.jobId);
 
     const resolution = await this.#approvals.request({
       sessionId: request.sessionId,

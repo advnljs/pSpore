@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { explicitlyRequestedWindowsInterpreter, windowsModelShell } from "../../src/shell/windows-model-shell.js";
+import { explicitlyRequestedWindowsInterpreter, planWindowsModelShell, windowsModelShell } from "../../src/shell/windows-model-shell.js";
 
 const fallback = (command: string) => ({ interpreter: "host-shell", fallbackReason: "The user wants PowerShell for this.", command });
 
@@ -38,6 +38,66 @@ test("keeps recognizable registry, system, and necessary COM operations in the r
     String.raw`(New-Object -ComObject WScript.Shell).CreateShortcut('C:\合成.lnk').TargetPath`,
   ]) {
     assert.equal(windowsModelShell(fallback(command)), "powershell", command);
+  }
+});
+
+test("compiles standalone Windows process queries without a user-specified interpreter", () => {
+  const inMiB = 'Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 10 Id,ProcessName,@{n="MB";e={[int]($_.WorkingSet64/1MB)}}';
+  assert.equal(planWindowsModelShell({ command: inMiB }).interpreter, "powershell");
+  assert.ok(planWindowsModelShell({ command: inMiB }).command?.includes("@{Name='MB';Expression={[int]($_.WorkingSet64 / 1MB)}}"));
+  const top = "Get-Process | Sort-Object WorkingSet -Descending | Select-Object -First 10 Name,Id,WorkingSet64";
+  assert.deepEqual(planWindowsModelShell({ command: top }), {
+    interpreter: "powershell",
+    command: String.raw`Microsoft.PowerShell.Management\Get-Process | Microsoft.PowerShell.Utility\Sort-Object -Property WorkingSet64 -Descending | Microsoft.PowerShell.Utility\Select-Object -First 10 -Property Name,Id,WorkingSet64`,
+  });
+  assert.equal(windowsModelShell(fallback(top)), "powershell");
+  assert.equal(windowsModelShell({ ...fallback(top), interpreter: "node" }), "node");
+  assert.deepEqual(planWindowsModelShell({
+    command: "Get-Process -Name 'chrome','Visual Studio' | Where-Object { $_.WorkingSet64 -gt 64 MB } | Format-Table -AutoSize",
+  }), {
+    interpreter: "powershell",
+    command: String.raw`Microsoft.PowerShell.Management\Get-Process -Name 'chrome','Visual Studio' | Microsoft.PowerShell.Core\Where-Object -Property WorkingSet64 -gt 64MB | Microsoft.PowerShell.Utility\Format-Table -AutoSize`,
+  });
+  assert.deepEqual(planWindowsModelShell({ command: "Get-Process -Id 100, 200 | Where-Object ProcessName -like chrome*" }), {
+    interpreter: "powershell",
+    command: String.raw`Microsoft.PowerShell.Management\Get-Process -Id 100,200 | Microsoft.PowerShell.Core\Where-Object -Property ProcessName -like 'chrome*'`,
+  });
+  const tasklist = 'TASKLIST.Exe /V /FI "PID gt 1000" /fi "MEMUSAGE gt 65536" /FO CSV /NH';
+  assert.deepEqual(planWindowsModelShell({ command: tasklist }), {
+    interpreter: "cmd",
+    command: String.raw`"%SystemRoot%\System32\tasklist.exe" /v /fi "PID gt 1000" /fi "MEMUSAGE gt 65536" /fo csv /nh`,
+  });
+  assert.equal(windowsModelShell(fallback("tasklist.exe /svc /fo table")), "cmd");
+});
+
+test("withholds the implicit process query fallback from extra commands, remote targets and arbitrary expressions", () => {
+  for (const command of [
+    "Get-Process -ComputerName qa-remote",
+    "Get-Process -Name chrome -ComputerName qa-remote",
+    "Get-Process -Id 1 -Module",
+    "Get-Process | Stop-Process",
+    "Get-Process | Select-Object -First 2 | Out-File result.txt",
+    "Get-Process | Select-Object -First 3 -InputObject $payload",
+    "Get-Process | Select-Object Name,@{n='x';e={Start-Process cmd}}",
+    "Get-Process | Sort-Object -Property @{Expression={Get-Item Env:PATH}}",
+    "Get-Process | Where-Object { $_.WorkingSet64 -gt 0; Start-Process cmd }",
+    "Get-Process | Where-Object Name -eq foo -ErrorAction SilentlyContinue",
+    "Get-Process -Name \"$(Start-Process cmd)\"",
+    "Get-Process; Stop-Process -Id 1",
+    "Get-Process\nStop-Process -Id 1",
+    "Get-Process > output.txt",
+    "tasklist.exe /S qa-remote /FO CSV",
+    "tasklist.exe /u qa-user /p password",
+    "tasklist.exe /FI \"IMAGENAME eq %USERNAME%\"",
+    "tasklist.exe /FI \"PID gt 1 & echo no\"",
+    "tasklist.exe /FI \"PID gt 1\" & echo no",
+    "tasklist /FO CSV /NH | findstr pSpore",
+    "tasklist.exe /FO CSV /FO LIST",
+    "tasklist.exe /FO CSV /unknown",
+    "tasklist.exe /FI \"STATUS gt RUNNING\"",
+  ]) {
+    assert.equal(windowsModelShell({ command }), "node", command);
+    assert.throws(() => windowsModelShell(fallback(command)), /pass JavaScript directly to Node/, command);
   }
 });
 
