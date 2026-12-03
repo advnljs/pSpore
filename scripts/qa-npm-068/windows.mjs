@@ -167,7 +167,7 @@ try {
     const located = await run("resolve isolated " + alias + " shim", join(system, "where.exe"), [alias + ".cmd"]);
     assert.equal(located.toLowerCase(), shim.toLowerCase());
     report.commands[alias] = await cli(alias, ["version"]);
-    assert.match(report.commands[alias], /^pSpore 0\.1\.67\b/u);
+    assert.ok(report.commands[alias].startsWith("pSpore " + version + " ("));
   }
   await new Promise((success, reject) => fixture.listen(0, "127.0.0.1", success).once("error", reject));
   assert.equal(fixture.address().address, "127.0.0.1");
