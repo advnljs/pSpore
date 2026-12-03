@@ -7,6 +7,21 @@ permissions:
   contents: read
 
 jobs:
+  asset-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify all public download names, checksums and immutable tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/qa-official-public/audit.py 64292d98499de2fd8d68918a5995638180c180f8
+      - uses: actions/upload-artifact@v4
+        with:
+          name: public-asset-hashes
+          path: scripts/qa-official-public/public-assets.json
+          retention-days: 5
+
   public-install:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
