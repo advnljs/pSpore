@@ -134,7 +134,8 @@ try {
   await check("pspore", ["init"]);
   await check("p-spore", ["config", "set", "custom-openai", model, "http://127.0.0.1:" + provider.address().port + "/v1", "chat", "off"]);
   await check("pspore", ["config", "key"], "qa-066-loopback-placeholder\n");
-  await check("pspore", ["config", "permissions", "ask_all"]);
+  await check("pspore", ["config", "permissions", "ask_risky"]);
+  report.permissionMode = "ask_risky";
   const fixtureSource = 'import ctypes,os,time\nassert ctypes.CDLL(None).prctl(15,b"pSpore QA rss",0,0,0)==0\ndata=bytearray(b"x")*(256*1024*1024)\nprint(os.getpid(),flush=True)\ntime.sleep(190)';
   subject = spawn("/usr/bin/sudo", ["-n", "-u", "nobody", "--", "/usr/bin/python3", "-c", fixtureSource],
     { cwd: "/", stdio: ["ignore", "pipe", "ignore"] });
@@ -292,6 +293,7 @@ try {
   }
   subject?.stdout.destroy();
   provider.close();
+  report.modelStages = [...seen];
   report.cleanup = clean;
   await evidence();
 }
