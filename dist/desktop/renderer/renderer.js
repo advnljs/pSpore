@@ -339,12 +339,14 @@ window.addEventListener("beforeunload", unsubscribe, { once: true });
 void initialize();
 async function initialize() {
     bindStaticActions();
+    let restoredLanguageReload = false;
     try {
         const bootstrap = await window.pspore.bootstrap(locale);
+        const reload = bootstrap.languageReload;
+        restoredLanguageReload = reload !== undefined;
         versions = bootstrap.versions;
         desktopPlaces = bootstrap.places;
         store.applyBootstrap(bootstrap);
-        const reload = bootstrap.languageReload;
         if (reload)
             store.restoreComposerTarget(reload.active.target);
         articles.onSessionChanged();
@@ -368,7 +370,9 @@ async function initialize() {
     }
     finally {
         document.documentElement.dataset["ready"] = "true";
-        playIntroOnce();
+        // The intro temporarily hides the composer and blurs focus restored during a language reload.
+        if (!restoredLanguageReload)
+            playIntroOnce();
     }
     refreshSideDataInBackground();
 }

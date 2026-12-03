@@ -247,12 +247,17 @@ async function verifyEarlyDraft() {
           }).toString() + ")()"), [draft, 2, 8, "backward", referencePath, true]);
           assert.equal(globalThis.earlyDraftReloads, 1, "Rapid clicks should request only one language reload");
           assert.equal(globalThis.earlyDraftPrompts, 0, "Changing language while offline must not submit a prompt");
+          await contents.executeJavaScript("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+          assert.equal(await contents.executeJavaScript("document.activeElement?.id"), "composer-input");
+          await contents.insertText("edited");
+          const editedDraft = draft.slice(0, 2) + "edited" + draft.slice(8);
+          assert.equal(await contents.executeJavaScript(value), editedDraft, "Typing should replace the restored selection");
 
           await agent.start();
           void (async () => {
             await waitForRenderer(target, "document.querySelector('.connection-badge').classList.contains('connected')", 15_000);
             assert.equal(await contents.executeJavaScript(progress + ".hidden"), true);
-            assert.equal(await contents.executeJavaScript(value), draft);
+            assert.equal(await contents.executeJavaScript(value), editedDraft);
             assert.equal(globalThis.earlyDraftPrompts, 0, "Connecting must not send the saved draft");
             await contents.executeJavaScript("document.querySelector('#composer-input').value = ''");
             await writeFile(new URL("../../draft-verified", import.meta.url), "ok");
