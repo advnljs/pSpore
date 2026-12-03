@@ -36,8 +36,8 @@ export class PolicyEngine {
     }
     async evaluate(request) {
         const classified = await this.#classify(request);
-        const shellDenyCapability = request.toolName === "shell" || request.toolName === "windows_process_details"
-            ? shellHostPolicy(this.#platform).generalDenyCapability : undefined;
+        const shellDenyCapability = request.toolName === "process_details" || request.toolName === "process_details.admin" ? "process.exec"
+            : request.toolName === "shell" ? shellHostPolicy(this.#platform).generalDenyCapability : undefined;
         const matchingRules = this.#rules.filter((rule) => (rule.capability === "*" || rule.capability === classified.capability ||
             (shellDenyCapability !== undefined && rule.effect === "deny" && rule.capability === shellDenyCapability)) &&
             (rule.target === undefined || targetMatches(rule.target, classified.canonicalTarget, this.#platform)));
@@ -48,7 +48,7 @@ export class PolicyEngine {
                 : matchingRules.some((rule) => rule.effect === "allow")
                     ? "allow"
                     : undefined;
-        if (request.toolName === "windows_process_details" && classified.capability === "privilege.escalate") {
+        if (request.toolName === "process_details.admin") {
             const unattended = request.jobId !== undefined || request.runId !== undefined || (request.agentPath?.length ?? 0) > 1;
             const denied = unattended || explicit === "deny" || (this.#mode === "deny" && explicit !== "allow");
             return { ...classified, decision: denied ? "deny" : "ask" };
@@ -115,14 +115,16 @@ export class PolicyEngine {
                     ],
                 };
             }
-            case "windows_process_details": {
-                const elevated = input["scope"] === "administrator";
+            case "process_details":
+            case "process_details.admin": {
+                const elevated = request.toolName === "process_details.admin";
+                const pids = Array.isArray(input["pids"]) ? input["pids"].filter(Number.isSafeInteger).slice(0, 10).join(", ") : "";
                 return {
                     capability: elevated ? "privilege.escalate" : "process.exec",
                     canonicalTarget: this.#workspaceRoot,
-                    summary: elevated ? "Windows UAC · 只读查询内存占用前十的进程及受限的程序路径 / Inspect protected process image paths"
-                        : "Inspect the ten local processes with the largest working sets",
-                    riskReasons: elevated ? ["Requests local administrator consent for one read-only query"] : [],
+                    summary: elevated ? `${this.#platform === "win32" ? "Windows UAC" : "sudo"} · 只读查询前十进程的内存及程序路径 / Inspect memory and protected image paths`
+                        : "Inspect the ten local processes using the most resident memory",
+                    riskReasons: elevated ? [`系统拒绝读取进程路径 / Access denied for PID: ${pids}`] : [],
                 };
             }
             case "shell": {

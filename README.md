@@ -214,6 +214,10 @@ The desktop shows an animated progress card and elapsed time while summarizing, 
 
 ## Approvals
 
+For local memory rankings, pSpore returns the ten largest resident processes with their PIDs, names and measured memory. Linux reads procfs through Node. Windows queries the system process API. When an executable path is needed and the OS denies access, pSpore requests one-time approval for a read-only retry. Cancelling preserves the original ranking.
+
+Windows administrator diagnostics use UAC and require an administrator-controlled `Program Files\pSpore` installation and a PowerShell policy permitting the diagnostic worker. The protected, verified Node runtime can participate in that query. Linux uses the system sudo and ps executables, with authentication in a local foreground terminal or a system-configured graphical askpass. An unavailable authentication channel is reported to the session. File tools also report the blocked system operation and target.
+
 One service-wide policy decides which tool calls need your approval:
 
 | Mode | Behaviour |

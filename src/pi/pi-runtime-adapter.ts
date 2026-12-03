@@ -71,7 +71,8 @@ export interface PiRuntimeAdapterOptions {
   modelRuntime?: ModelRuntime;
   resolveModel?: (ref: ModelRef | undefined, runtime: ModelRuntime) => Model<string> | undefined;
   createTools?: (sessionId: SessionId, models: ArticleWriterModels,
-    currentUserInput: () => string | undefined) => readonly ToolDefinition[];
+    currentUserInput: () => string | undefined,
+    context: { currentUserCommand: () => string | undefined; authorization: AgentSessionSpec["authorization"] }) => readonly ToolDefinition[];
   validateToolCall?: (toolName: string, input: Readonly<Record<string, unknown>>, currentUserInput: string | undefined) => string | undefined;
   createSkillPaths?: (sessionId: SessionId) => readonly string[] | Promise<readonly string[]>;
   /**
@@ -719,7 +720,10 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       if (spec.model && !model) {
         throw new Error(`Configured model is unavailable: ${spec.model.provider}/${spec.model.model}`);
       }
-      const customTools = this.#createTools(spec.sessionId, this.#modelRuntime, currentUserInput).map((tool): ToolDefinition => ({
+      const currentUserCommand = () => currentUserInput() ? this.#sessions.get(spec.sessionId)?.activePromptIds.at(-1) : undefined;
+      const customTools = this.#createTools(spec.sessionId, this.#modelRuntime, currentUserInput, {
+        currentUserCommand, authorization: spec.authorization,
+      }).map((tool): ToolDefinition => ({
         ...tool,
         execute: async (...args) => {
           const result = await tool.execute(...args);

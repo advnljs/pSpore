@@ -81,7 +81,11 @@ $pipeClientAccess = [IO.Pipes.PipeAccessRights]::WriteData -bor [IO.Pipes.PipeAc
 const reply = String.raw `
 function New-pSporeError([string]$code) { return @{requestId=$requestId;ok=$false;code=$code} }
 function New-pSporeResult($rows, [string]$runtime) {
-  return @{requestId=$requestId;ok=$true;scope=$scope;runtime=$runtime;processes=@($rows)}
+  $processes = @(foreach ($row in $rows) {
+    [pscustomobject]@{pid=$row.pid;name=$row.name;workingSetBytes=$row.workingSetBytes;imagePath=$row.imagePath}
+  })
+  $denied = @(foreach ($row in $rows) { if ($row.permissionDenied) { $row.pid } })
+  return @{requestId=$requestId;ok=$true;scope=$scope;runtime=$runtime;processes=$processes;permissionDeniedPids=$denied}
 }
 function Write-pSporeReply($value) {
   [Console]::WriteLine((Microsoft.PowerShell.Utility\ConvertTo-Json -InputObject $value -Depth 5 -Compress))
@@ -131,10 +135,7 @@ try {
         if ($null -ne $protected) {
           # Windows PowerShell 5.1 emits a JSON array as one pipeline object.
           $parsed = Microsoft.PowerShell.Utility\\ConvertFrom-Json -InputObject $protected
-          $rows = @(foreach ($row in $parsed) {
-            [pscustomobject]@{pid=$row.pid;name=$row.name;workingSetBytes=$row.workingSetBytes;imagePath=$row.imagePath}
-          })
-          $value = New-pSporeResult $rows 'node'
+          $value = New-pSporeResult $parsed 'node'
         } else {
           if ($broker.HasExited) { return }
           ${query}
@@ -304,10 +305,6 @@ export function windowsProcessDiagnosticsScript(scope, requestId) {
         return prefix + configure + administratorBroker();
     return prefix + configure + `
 try {
-  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-  try { $administrator = [Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
-  finally { $identity.Dispose() }
-  if ($administrator) { Write-pSporeReply (New-pSporeError 'elevation-unverified'); return }
   ${query}
   Write-pSporeReply (New-pSporeResult $rows 'powershell')
 } catch { Write-pSporeReply (New-pSporeError 'failed') }
@@ -340,12 +337,14 @@ export function decodeWindowsProcessDiagnostics(source, expectedScope, requestId
     }
     const runtime = result["runtime"];
     const rows = result["processes"];
-    if (Object.keys(result).length !== 5 || result["ok"] !== true || result["scope"] !== expectedScope ||
+    const denied = result["permissionDeniedPids"];
+    if (Object.keys(result).length !== 6 || result["ok"] !== true || result["scope"] !== expectedScope ||
         (runtime !== "powershell" && !(expectedScope === "administrator" && runtime === "node")) ||
-        !Array.isArray(rows) || rows.length > 10)
+        !Array.isArray(rows) || rows.length > 10 || !Array.isArray(denied) || denied.length > rows.length)
         throw invalid();
     const processes = [];
     const ids = new Set();
+    const missingImage = new Set();
     let previous = Infinity;
     for (const row of rows) {
         if (typeof row !== "object" || row === null || Object.keys(row).length !== 4)
@@ -360,8 +359,16 @@ export function decodeWindowsProcessDiagnostics(source, expectedScope, requestId
         processes.push({ pid, name, workingSetBytes, imagePath });
         previous = workingSetBytes;
         ids.add(pid);
+        if (imagePath === null && pid > 4)
+            missingImage.add(pid);
     }
-    return { scope: expectedScope, runtime, processes };
+    const permissionDeniedPids = [];
+    for (const pid of denied) {
+        if (typeof pid !== "number" || !missingImage.delete(pid))
+            throw invalid();
+        permissionDeniedPids.push(pid);
+    }
+    return { scope: expectedScope, runtime, processes, permissionDeniedPids };
 }
 /** Run one fixed local query. The administrator path requires the desktop's explicit UAC action. */
 export async function runWindowsProcessDiagnostics(scope, signal) {

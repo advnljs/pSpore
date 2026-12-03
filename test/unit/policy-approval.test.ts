@@ -25,12 +25,12 @@ describe("policy", () => {
   test("protected Windows process details require fresh approval and deny unattended requests", async () => {
     const { root, state } = await rootFixture();
     const options = { workspaceRoot: root, cwd: root, platform: "win32", mode: "allow_all" } as const;
-    const target = { toolName: "windows_process_details", sessionId: "main", toolCallId: "details", input: { scope: "administrator" } };
+    const target = { toolName: "process_details.admin", sessionId: "main", toolCallId: "details", input: { pids: [711] } };
     const policy = await PolicyEngine.create({ ...options, rules: [{ effect: "allow", capability: "privilege.escalate" }] });
     const service = new ApprovalService({ pendingPath: join(state, "pending.json"), auditPath: join(state, "audit.jsonl"), timeoutMs: 2_000 });
     await service.initialize();
     const gate = new PolicyToolGate(policy, service);
-    assert.equal((await gate.authorize({ ...target, input: { scope: "standard" } })).decision, "allow");
+    assert.equal((await gate.authorize({ ...target, toolName: "process_details", input: { scope: "standard" } })).decision, "allow");
     for (const extra of [{ jobId: "j" }, { runId: "r" }, { agentPath: ["main", "child"] }, { deniedCapabilities: ["process.exec"] }]) {
       assert.equal((await gate.authorize({ ...target, ...extra })).decision, "deny");
     }

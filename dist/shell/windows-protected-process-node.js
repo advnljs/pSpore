@@ -1,6 +1,18 @@
 // Keep the privileged operation independent of workspace files and model input.
 // WorkingSet64 is in bytes. Windows can withhold an image path even from an administrator.
 export const WINDOWS_PROCESS_IMAGE_QUERY = String.raw `
+function Test-pSporeImagePermissionDenied([Exception]$cause) {
+  while ($null -ne $cause) {
+    if ($cause -is [UnauthorizedAccessException]) { return $true }
+    if ($cause -is [ComponentModel.Win32Exception]) { return @(5,1314) -contains $cause.NativeErrorCode }
+    if ($cause -is [InvalidOperationException]) { return $false }
+    $cause = $cause.InnerException
+  }
+  return $false
+}
+# Calling the getter explicitly preserves errors instead of PowerShell's
+# property adapter converting an unsuccessful read into an ordinary null.
+$getMainModule = [Diagnostics.Process].GetProperty('MainModule').GetGetMethod()
 Microsoft.PowerShell.Management\Get-Process |
   Microsoft.PowerShell.Core\ForEach-Object {
     $bytes = $_.WorkingSet64
@@ -11,8 +23,16 @@ Microsoft.PowerShell.Management\Get-Process |
   Microsoft.PowerShell.Core\ForEach-Object {
     $proc = $_.process
     $bytes = $_.bytes
-    try { $image = $proc.MainModule.FileName } catch [System.ComponentModel.Win32Exception] { $image = $null } catch [System.InvalidOperationException] { $image = $null }
-    [pscustomobject]@{pid=$proc.Id;name=$proc.ProcessName;workingSetBytes=$bytes;imagePath=$image}
+    $image = $null
+    $denied = $false
+    # The Idle and System pseudo-processes do not have executable images.
+    if ($proc.Id -gt 4) {
+      try {
+        $module = $getMainModule.Invoke($proc, $null)
+        if ($null -ne $module) { $image = $module.FileName }
+      } catch { $denied = Test-pSporeImagePermissionDenied $_.Exception }
+    }
+    [pscustomobject]@{pid=$proc.Id;name=$proc.ProcessName;workingSetBytes=$bytes;imagePath=$image;permissionDenied=$denied}
   }`.trim();
 // Hash of node.exe inside the pinned Windows x64 Node distribution. The Windows
 // packager checks this against the binary it actually puts in the portable package.
@@ -30,7 +50,8 @@ const ps = join(process.cwd(), 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 const output = execFileSync(ps, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', '${queryCommand}'],
   { encoding: 'utf8', timeout: 10000, maxBuffer: 65536, windowsHide: true });
 const rows = JSON.parse(output.replace(/^\\uFEFF/, ''));
-if (!Array.isArray(rows) || !rows.every(row => Number.isSafeInteger(row.pid) && Number.isSafeInteger(row.workingSetBytes))) process.exit(1);
+if (!Array.isArray(rows) || !rows.every(row => Number.isSafeInteger(row.pid) && Number.isSafeInteger(row.workingSetBytes) &&
+    typeof row.permissionDenied === 'boolean')) process.exit(1);
 process.stdout.write(JSON.stringify(rows.sort((a, b) => b.workingSetBytes - a.workingSetBytes).slice(0, 10)));
 `.trim();
 /** Both peers resolve the same administrator-controlled installation independently. */

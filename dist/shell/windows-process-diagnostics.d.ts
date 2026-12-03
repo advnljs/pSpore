@@ -9,6 +9,7 @@ export interface WindowsProcessDiagnosticsResult {
         workingSetBytes: number;
         imagePath: string | null;
     }[];
+    permissionDeniedPids: number[];
 }
 export declare class WindowsProcessDiagnosticsError extends Error {
     readonly code: WindowsProcessDiagnosticsErrorCode;

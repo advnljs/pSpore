@@ -32,7 +32,7 @@ import { SessionCatalog } from "../sessions/session-catalog.js";
 import { ArticleStore } from "../articles/store.js";
 import { createArticleTools } from "../articles/tool.js";
 import { coreToolSystemPrompt, createCoreShellTool, createCoreTools, validateCoreToolCall } from "../tools/core-tools.js";
-import { createWindowsProcessDetails } from "../tools/windows-process-details.js";
+import { createProcessDetails } from "../tools/process-details.js";
 export class PsporeDaemon {
     home;
     paths;
@@ -219,9 +219,14 @@ export class PsporeDaemon {
                     throw new Error("MCP manager is not initialized");
                 return mcp;
             };
-            const toolsFor = (sessionId, models, currentUserInput) => [
+            const toolsFor = (sessionId, models, currentUserInput, context) => [
                 ...(currentUserInput ? coreTools.map((tool) => tool.name === "shell" ? createCoreShellTool(coreToolOptions, currentUserInput) : tool) : coreTools),
-                ...(process.platform === "win32" ? [createWindowsProcessDetails(currentUserInput)] : []),
+                ...(process.platform === "win32" || process.platform === "linux" ? [createProcessDetails(process.platform, {
+                        currentUserCommand: () => context?.currentUserCommand(),
+                        approve: (toolCallId, pids) => toolGate.authorize({
+                            ...context?.authorization, sessionId, toolCallId, toolName: "process_details.admin", input: { pids },
+                        }),
+                    })] : []),
                 ...createArticleTools(sessionId, articles, models),
                 ...createMemoryTools(sessionId, memory),
                 ...createNotificationTools(sessionId, notifications),

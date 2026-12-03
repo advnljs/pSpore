@@ -15,23 +15,26 @@ import { WINDOWS_PROCESS_IMAGE_QUERY } from "../../src/shell/windows-protected-p
 const requestId = "a".repeat(32);
 const processes = [
   { pid: 320, name: "演示程序", workingSetBytes: 4_000_000, imagePath: String.raw`C:\Program Files\Demo\app.exe` },
+  { pid: 240, name: "Protected", workingSetBytes: 2_000_000, imagePath: null },
+  { pid: 180, name: "Unavailable", workingSetBytes: 1_000_000, imagePath: null },
   { pid: 4, name: "System", workingSetBytes: 100_000, imagePath: null },
 ];
-const success = { requestId, ok: true, scope: "standard", runtime: "powershell", processes };
+const permissionDeniedPids = [240];
+const success = { requestId, ok: true, scope: "standard", runtime: "powershell", processes, permissionDeniedPids };
 
 test("accepts sorted local rows and keeps inaccessible image paths null", () => {
   assert.deepEqual(decodeWindowsProcessDiagnostics(JSON.stringify(success), "standard", requestId), {
-    scope: "standard", runtime: "powershell", processes,
+    scope: "standard", runtime: "powershell", processes, permissionDeniedPids,
   });
   for (const runtime of ["node", "powershell"]) {
     assert.deepEqual(decodeWindowsProcessDiagnostics(
       JSON.stringify({ ...success, scope: "administrator", runtime }),
       "administrator",
       requestId,
-    ), { scope: "administrator", runtime, processes });
+    ), { scope: "administrator", runtime, processes, permissionDeniedPids });
   }
   assert.deepEqual(decodeWindowsProcessDiagnostics(
-    JSON.stringify({ ...success, processes: [] }), "standard", requestId,
+    JSON.stringify({ ...success, processes: [], permissionDeniedPids: [] }), "standard", requestId,
   ).processes, []);
 });
 
@@ -52,6 +55,12 @@ test("rejects a mismatched identity, scope, runtime, or malformed or excessive r
     { ...success, scope: "administrator" },
     { ...success, runtime: "node" },
     { ...success, unexpected: null },
+    { ...success, permissionDeniedPids: undefined },
+    { ...success, permissionDeniedPids: [4] },
+    { ...success, permissionDeniedPids: [320] },
+    { ...success, permissionDeniedPids: [240, 240] },
+    { ...success, permissionDeniedPids: [9999] },
+    { ...success, permissionDeniedPids: ["240"] },
     { ...success, processes: [...processes].reverse() },
     { ...success, processes: [processes[0], { ...processes[1], pid: 320 }] },
     { ...success, processes: [{ ...processes[0], pid: 1.5 }] },
@@ -74,8 +83,9 @@ test("rejects a mismatched identity, scope, runtime, or malformed or excessive r
 test("uses the fixed standard query and accepts only an internally formatted request identity", () => {
   const standard = windowsProcessDiagnosticsScript("standard", requestId);
   assert.ok(standard.includes(WINDOWS_PROCESS_IMAGE_QUERY));
-  assert.match(standard, /\$administrator.*'elevation-unverified'/u);
-  assert.doesNotMatch(standard, /RunAs|NamedPipe|Invoke-pSporeProtectedNode/u);
+  assert.doesNotMatch(standard, /RunAs|NamedPipe|Invoke-pSporeProtectedNode|IsInRole/u);
+  assert.match(standard, /\$getMainModule.Invoke\(\$proc, \$null\)/u);
+  assert.match(standard, /if \(\$row.permissionDenied\) \{ \$row.pid \}/u);
   for (const invalid of ["extra", requestId + "\n", requestId.toUpperCase(), "'; exit 0"]) {
     assert.throws(() => windowsProcessDiagnosticsScript("administrator", invalid), { code: "failed" });
   }
@@ -125,42 +135,64 @@ test("Windows PowerShell 5.1 parses the standard, administrator broker and prote
   const root = process.env["SystemRoot"];
   assert.ok(root);
   const systemPowerShell = win32.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const scripts = [
-    windowsProcessDiagnosticsScript("standard", requestId),
-    windowsProcessDiagnosticsScript("administrator", requestId),
-    windowsProcessDiagnosticsWorkerScript(),
-  ];
+  const scripts = {
+    parsable: [
+      windowsProcessDiagnosticsScript("standard", requestId),
+      windowsProcessDiagnosticsScript("administrator", requestId),
+      windowsProcessDiagnosticsWorkerScript(),
+    ],
+    query: WINDOWS_PROCESS_IMAGE_QUERY,
+  };
   const parser = String.raw`
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'Expected Windows PowerShell 5.1' }
 $scripts = ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd())
-foreach ($source in $scripts) {
+foreach ($source in $scripts.parsable) {
   $tokens = $null
   $parseErrors = $null
   $null = [System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$parseErrors)
   if ($parseErrors.Count) { throw ($parseErrors.Message -join [Environment]::NewLine) }
 }
-[Console]::WriteLine('Parsed ' + $scripts.Count + ' scripts')
+$null = . ([ScriptBlock]::Create($scripts.query))
+$ownModule = $getMainModule.Invoke([Diagnostics.Process]::GetCurrentProcess(), $null)
+if (!$ownModule.FileName.EndsWith('\powershell.exe', [StringComparison]::OrdinalIgnoreCase)) {
+  throw 'The explicit main-module getter did not return the current executable'
+}
+foreach ($code in @(5,1314)) {
+  $wrapped = [Reflection.TargetInvocationException]::new([ComponentModel.Win32Exception]::new($code))
+  if (!(Test-pSporeImagePermissionDenied $wrapped)) { throw 'Expected permission denial' }
+}
+if (!(Test-pSporeImagePermissionDenied ([UnauthorizedAccessException]::new()))) { throw 'Expected unauthorized-access denial' }
+if (Test-pSporeImagePermissionDenied ([ComponentModel.Win32Exception]::new(299))) { throw 'Partial copy is not permission denial' }
+if (Test-pSporeImagePermissionDenied ([InvalidOperationException]::new())) { throw 'Exited process is not permission denial' }
+[Console]::WriteLine('Parsed ' + $scripts.parsable.Count + ' scripts and classified image query errors')
 `;
   assert.equal(execFileSync(systemPowerShell, [
     "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(parser, "utf16le").toString("base64"),
-  ], { input: JSON.stringify(scripts), encoding: "utf8", windowsHide: true, timeout: 15_000 }).trim(), "Parsed 3 scripts");
+  ], { input: JSON.stringify(scripts), encoding: "utf8", windowsHide: true, timeout: 15_000 }).trim(),
+  "Parsed 3 scripts and classified image query errors");
 });
 
-test("ordinary Windows token returns actual local process names and working-set sizes", {
+test("Windows standard scope returns actual rows and reports the test token's integrity level", {
   skip: process.platform !== "win32",
 }, async (context) => {
-  const result = await runWindowsProcessDiagnostics("standard").catch((error: unknown) => {
-    if (error instanceof WindowsProcessDiagnosticsError && error.code === "elevation-unverified" &&
-      process.env["PSPORE_REQUIRE_STANDARD_DIAGNOSTICS"] !== "1") {
-      context.skip("The Windows test process is elevated. Run with an ordinary account and PSPORE_REQUIRE_STANDARD_DIAGNOSTICS=1.");
-      return undefined;
-    }
-    throw error;
+  const root = process.env["SystemRoot"];
+  assert.ok(root);
+  const groups = execFileSync(win32.join(root, "System32", "whoami.exe"), ["/groups", "/fo", "csv", "/nh"], {
+    encoding: "utf8", windowsHide: true, timeout: 10_000,
   });
-  if (!result) return;
+  const integrity = /"S-1-16-(\d+)"/u.exec(groups)?.[1];
+  assert.ok(integrity, "Unable to verify the current mandatory integrity level");
+  if (process.env["PSPORE_REQUIRE_STANDARD_DIAGNOSTICS"] === "1") {
+    assert.ok(Number(integrity) < 12288, "A low-privilege Windows token is required for this run");
+  }
+  context.diagnostic("Windows integrity level SID S-1-16-" + integrity);
+  const result = await runWindowsProcessDiagnostics("standard");
   assert.equal(result.scope, "standard");
   assert.equal(result.runtime, "powershell");
   assert.equal(result.processes.length, 10);
   assert.ok(result.processes.some(({ workingSetBytes }) => workingSetBytes > 0));
+  for (const pid of result.permissionDeniedPids) {
+    assert.equal(result.processes.find(row => row.pid === pid)?.imagePath, null);
+  }
 });

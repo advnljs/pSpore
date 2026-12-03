@@ -15,6 +15,7 @@ import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js
 import type { SearchHit, SearchScope, SearchService } from "../memory/search-service.js";
 import { searchStandaloneText } from "../memory/standalone-search.js";
 import { localPathKey, readOnlyOpenFlags } from "../platform/local-filesystem.js";
+import { explainHostAccessError } from "../platform/host-access-error.js";
 import { pipeShellSyntaxGuidelines, type ShellService } from "../shell/shell-service.js";
 import { planWindowsModelShell, windowsModelShell, windowsNodeCommandHint } from "../shell/windows-model-shell.js";
 import { atomicWriteFile } from "../storage/atomic.js";
@@ -151,6 +152,7 @@ const posixShellParameters = Type.Object(shellFields, { additionalProperties: fa
 export function coreToolSystemPrompt(platform = process.platform): string {
   return [
     "You are pSpore, a careful local agent. Explain side effects. Start directory analysis with list, including external directories. Pass paths as tool arguments. Use read for text, document for Office/PDF, search for indexed content and edit for files.",
+    ...(platform === "linux" ? ["Use process_details with no arguments for the largest resident-memory processes. Rank the actual results and label units. Set requireImagePaths only when the task needs protected executable paths. If sudo authentication is needed it is handled by the host, and the user's password must stay out of the conversation."] : []),
     ...pipeShellSyntaxGuidelines(platform),
   ].join(" ");
 }
@@ -395,20 +397,24 @@ export function createCoreTools(options: CoreToolOptions): readonly ToolDefiniti
     },
   });
 
-  return [list, read, document, edit, search, createCoreShellTool(options)];
+  const files: ToolDefinition[] = [list, read, document, edit, search];
+  return [...files.map(tool => ({
+    ...tool,
+    execute: async (...args: Parameters<ToolDefinition["execute"]>) => {
+      try { return await tool.execute(...args); }
+      catch (error) { throw explainHostAccessError(tool.name, error) ?? error; }
+    },
+  })), createCoreShellTool(options)];
 }
 
 export function validateCoreToolCall(toolName: string, input: Readonly<Record<string, unknown>>,
   currentUserInput: string | undefined): string | undefined {
-  if (toolName === "windows_process_details" && input["scope"] === "administrator" && !currentUserInput) {
-    return "Administrator diagnostics require a current interactive user request.";
-  }
   if (process.platform !== "win32" || toolName !== "shell") return undefined;
   try {
     const interpreter = windowsModelShell(input, currentUserInput);
     if (interpreter === "node" && input["interpreter"] !== "node" && typeof input["command"] === "string"
         && /^(?:Get-Process|tasklist(?:\.exe)?)(?=\s|[|;]|$)/iu.test(input["command"].trimStart())) {
-      return "This process query uses unsupported arguments. For local memory rankings call windows_process_details with scope=standard and report its workingSetBytes. Divide by 1048576 for MiB.";
+      return "This process query uses unsupported arguments. For local memory rankings call process_details with no arguments and report its workingSetBytes. Divide by 1048576 for MiB.";
     }
     return undefined;
   } catch (error) {

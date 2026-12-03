@@ -11,7 +11,10 @@ export interface PiRuntimeAdapterOptions {
     sessionRoot: string;
     modelRuntime?: ModelRuntime;
     resolveModel?: (ref: ModelRef | undefined, runtime: ModelRuntime) => Model<string> | undefined;
-    createTools?: (sessionId: SessionId, models: ArticleWriterModels, currentUserInput: () => string | undefined) => readonly ToolDefinition[];
+    createTools?: (sessionId: SessionId, models: ArticleWriterModels, currentUserInput: () => string | undefined, context: {
+        currentUserCommand: () => string | undefined;
+        authorization: AgentSessionSpec["authorization"];
+    }) => readonly ToolDefinition[];
     validateToolCall?: (toolName: string, input: Readonly<Record<string, unknown>>, currentUserInput: string | undefined) => string | undefined;
     createSkillPaths?: (sessionId: SessionId) => readonly string[] | Promise<readonly string[]>;
     /**

@@ -190,8 +190,8 @@ export class PolicyToolGate {
     }
     async authorize(request) {
         const evaluation = await this.#policy.evaluate(request);
-        const diagnostic = request.toolName === "windows_process_details";
-        const oneTimeDiagnostic = diagnostic && evaluation.capability === "privilege.escalate";
+        const oneTimeDiagnostic = request.toolName === "process_details.admin";
+        const diagnostic = request.toolName === "process_details" || oneTimeDiagnostic;
         if (request.deniedCapabilities?.includes(evaluation.capability) || (diagnostic && request.deniedCapabilities?.includes("process.exec"))) {
             return { decision: "deny", reason: "Denied by parent agent permission ceiling", terminate: false };
         }

@@ -15,7 +15,7 @@ import { RunLedger } from "../automation/run-ledger.js";
 import { Scheduler } from "../automation/scheduler.js";
 import type { RunTriggerSpec } from "../automation/types.js";
 import type { PsporeConfig } from "../config/config.js";
-import type { AgentRuntimePort, ToolGate } from "../domain/runtime.js";
+import type { AgentRuntimePort, AgentSessionSpec, ToolGate } from "../domain/runtime.js";
 import { LocalGateway } from "../gateway/local-gateway.js";
 import { KernelLoop } from "../kernel/loop.js";
 import type { KernelEvent } from "../kernel/state.js";
@@ -40,7 +40,7 @@ import { ArticleStore } from "../articles/store.js";
 import { createArticleTools } from "../articles/tool.js";
 import type { ArticleWriterModels } from "../articles/writer.js";
 import { coreToolSystemPrompt, createCoreShellTool, createCoreTools, validateCoreToolCall } from "../tools/core-tools.js";
-import { createWindowsProcessDetails } from "../tools/windows-process-details.js";
+import { createProcessDetails } from "../tools/process-details.js";
 
 export interface DaemonRuntimeFactoryContext {
   paths: PsporePaths;
@@ -273,9 +273,15 @@ export class PsporeDaemon {
         if (!mcp) throw new Error("MCP manager is not initialized");
         return mcp;
       };
-      const toolsFor = (sessionId: string, models?: ArticleWriterModels, currentUserInput?: () => string | undefined): readonly ToolDefinition[] => [
+      const toolsFor = (sessionId: string, models?: ArticleWriterModels, currentUserInput?: () => string | undefined,
+        context?: { currentUserCommand: () => string | undefined; authorization: AgentSessionSpec["authorization"] }): readonly ToolDefinition[] => [
         ...(currentUserInput ? coreTools.map((tool) => tool.name === "shell" ? createCoreShellTool(coreToolOptions, currentUserInput) : tool) : coreTools),
-        ...(process.platform === "win32" ? [createWindowsProcessDetails(currentUserInput)] : []),
+        ...(process.platform === "win32" || process.platform === "linux" ? [createProcessDetails(process.platform, {
+          currentUserCommand: () => context?.currentUserCommand(),
+          approve: (toolCallId, pids) => toolGate.authorize({
+            ...context?.authorization, sessionId, toolCallId, toolName: "process_details.admin", input: { pids },
+          }),
+        })] : []),
         ...createArticleTools(sessionId, articles, models),
         ...createMemoryTools(sessionId, memory),
         ...createNotificationTools(sessionId, notifications),

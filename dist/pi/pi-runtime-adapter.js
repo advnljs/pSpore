@@ -580,7 +580,10 @@ export class PiRuntimeAdapter {
             if (spec.model && !model) {
                 throw new Error(`Configured model is unavailable: ${spec.model.provider}/${spec.model.model}`);
             }
-            const customTools = this.#createTools(spec.sessionId, this.#modelRuntime, currentUserInput).map((tool) => ({
+            const currentUserCommand = () => currentUserInput() ? this.#sessions.get(spec.sessionId)?.activePromptIds.at(-1) : undefined;
+            const customTools = this.#createTools(spec.sessionId, this.#modelRuntime, currentUserInput, {
+                currentUserCommand, authorization: spec.authorization,
+            }).map((tool) => ({
                 ...tool,
                 execute: async (...args) => {
                     const result = await tool.execute(...args);
