@@ -246,15 +246,16 @@ try {
       report.standardApprovalCount = 0;
     }
   }
+  report.stage = "desktop-audit";
   assert.deepEqual([...seen], ["0:request", "0:result", "1:request", "1:result"]);
   const audit = (await readFile(join(home, "state", "audit", "approvals.jsonl"), "utf8")).trim().split("\n").map(JSON.parse);
   assert.equal(audit.length, 1);
   assert.equal(audit[0].capability, "privilege.escalate");
   assert.equal(audit[0].resolution.approved, false);
   assert.equal(audit[0].resolution.scope, "once");
-  assert.match(audit[0].resolution.actor, /desktop/i);
+  assert.match(audit[0].resolution.actor, new RegExp("^electron-" + app.pid + "-[a-f0-9-]{36}$"));
   assert.equal(JSON.parse(await readFile(join(home, "run", "endpoint.json"), "utf8")).instanceId, endpoint.instanceId);
-  report.denial = { offered: ["once"], reviewed: true, actor: "desktop", sameAgent: true };
+  report.denial = { offered: ["once"], reviewed: true, actor: "current Electron process", sameAgent: true };
   report.modelRequests = seen.size;
   report.stage = "complete";
   report.result = "pass";
