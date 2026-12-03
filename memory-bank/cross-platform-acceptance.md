@@ -4,6 +4,14 @@
 
 实体 Win10 上从正式 0.1.64 新建独立会话，用鼠标点击输入框并通过键盘输入测试草稿。切换中文到英文后，同一窗口、Agent 和会话仍处于活动状态；输入框空白，两次读回结果一致，会话消息数仍为零。切换前后截图与原始记录在 `0.1.64/physical-win10/official-gui/physical-gui-locale-stock-3/`，汇总见 `verified-locale-draft-baseline.json`。
 
+远程 Ubuntu 24.04 x64 在 1920 × 1080 的 Electron 工作区也复现 0.1.64 的草稿和附件丢失，该样本还跳回了 `main`。0.1.65 候选双向切换语言后保持原会话、两行中英正文与文件引用，按 Enter 只产生一次原会话提交。`main` 转录哈希前后一致。第二份草稿切到 `main` 后输入框和附件为空，按 Enter 没有提交；切回原会话仍能读到原文及附件。复验记录在 `0.1.65/linux-locale/{baseline,candidate}/`。安装中英文字体后又独立复验了一轮，待窗口绘制稳定才抓取的 1920 × 1080 截图位于 `0.1.65/linux-locale-settled/{baseline,candidate}/`。[远程截图和断言](https://github.com/advnljs/pSpore/actions/runs/47083558987)
+
+同一候选在远程 Linux 通过 `npm run check`、构建与 Git 比对，以及 npm 独立 prefix 的 CLI、TUI、审批、重连历史和 systemd 测试。Linux runner 所制 npm 包与 Mac 上从同一提交冻结的 679 个归档文件逐字节相同，SHA-256 为 `456549eb684bf08029aa857d342ff4ca0bca18d21c0641a61296b201a334ea80`。证据在 `0.1.65/linux-npm-preflight/`。 [GitHub 验收作业](https://github.com/advnljs/pSpore/actions/runs/47082952713)
+
+实体 Win10 候选在核过哈希的 .64 完整包独立副本内换入 .65 应用代码。同一实体窗口鼠标操作中→英→中、读回完整草稿后单击发送。回环收到精确正文一次，原会话显示全部回复，输入框清空。只有原会话持久化了两条消息。原始截图（3840 × 2066）、单次模型回执和 `continuation-report.json` 位于 `0.1.64/physical-win10/official-gui/physical-gui-locale-candidate-64292d9/`。
+
+实体 Win10 使用普通完整性令牌、全新 npm prefix 与隔离 Agent 安装同一候选。679 项文件与归档逐一匹配，`pspore.cmd` 与 `p-spore.cmd` 均可运行。验证正常停服、更换 Agent 实例和会话恢复后已清理测试注册。报告为 `0.1.65/physical-win10/npm-clean-install/candidate65-report.json`。
+
 ### 2026-12-03 正式 0.1.64 的 Windows 图形输入
 
 | 环境与入口 | 操作与可复核的结果 |
