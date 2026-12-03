@@ -1,8 +1,8 @@
 # Architecture
 
-## 2026-12-03 Windows 进程查询
+## 2026-12-03 两端的进程查询与权限检测
 
-共享 Agent 及其既有审批继续负责工具调用。Windows 在系统适配层提供工作集、PID 和镜像路径查询，并在握手中声明 `windows.process-diagnostics.v1`。GUI 可识别旧 Agent。系统工具的语法选择与权限申请分别处理，受限路径复查使用独立的一次性进程。
+共享 Agent 及其既有审批继续负责工具调用。Windows 在系统适配层提供工作集、PID 和镜像路径查询，并在握手中声明 `windows.process-diagnostics.v1`。GUI 可识别旧 Agent。共享的 process_details 先读取当前身份可见的快照。若本轮需要程序路径且系统明确拒绝了一个或多个 PID，才会交由共享审批层申请本次查询，在原排名中补回新取得的路径。Linux 适配器优先使用 Node 读取 /proc，授权后的固定 ps 查询走系统 sudo 或本地 polkit。文件工具在系统拒绝操作时保留具体错误与目标。
 
 ## 2026-12-02 Windows 便携目录发现
 

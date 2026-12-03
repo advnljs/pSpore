@@ -75,6 +75,7 @@ describe("daemon vertical slice", () => {
       "edit",
       "search",
       "shell",
+      ...(process.platform === "linux" || process.platform === "win32" ? ["process_details"] : []),
       "article",
       "memory_append",
       "memory_curate",
