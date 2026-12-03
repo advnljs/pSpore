@@ -22,6 +22,32 @@ jobs:
       - run: npm run check
       - name: Verify committed dist exactly matches the candidate build
         run: git diff --exit-code -- dist
+      - name: Freeze and exercise the candidate npm package
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/pspore-npm-stage"
+          out="$GITHUB_WORKSPACE/npm-evidence"
+          mkdir -p "$stage" "$out"
+          git archive HEAD -- dist package.json README.md README.zh-CN.md LICENSE ':(exclude)dist/bundled-skills/*/bin/**' | tar -xf - -C "$stage"
+          pushd "$stage"
+          name=$(npm pack --offline --ignore-scripts --silent --pack-destination "$out")
+          popd
+          # Use the runner user's normal systemd manager for the real CLI/TUI.
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          if ! systemctl --user show-environment >/dev/null; then
+            sudo loginctl enable-linger "$(id -un)"
+            sudo systemctl start "user@$(id -u).service"
+          fi
+          bash scripts/qa-npm-install/verify.sh tarball "$out/$name" | tee "$out/install.log"
+          (cd "$out" && sha256sum "$name" > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-npm-preflight
+          path: npm-evidence/
+          if-no-files-found: ignore
+          retention-days: 5
 
   linux-electron:
     runs-on: ubuntu-24.04
