@@ -91,16 +91,44 @@ export async function submitDesktopTask({ home, root, evidence, previousAnswer, 
     assert.equal(initial.upgradeHidden, true);
     assert.equal(initial.ready, "true");
     await waitFor(() => evaluate("!document.getElementById('connection-banner').classList.contains('visible')"), "the startup banner to settle");
-    const editor = await waitFor(() => evaluate(`(() => {
-      const input = document.getElementById('composer-input');
-      const box = input.getBoundingClientRect();
-      return !input.disabled && box.width > 0 && box.height > 0
-        ? { x: box.x + box.width / 2, y: box.y + box.height / 2 } : false;
-    })()`), "the available composer");
-    for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
-      await call("Input.dispatchMouseEvent", { type, ...editor, button: type === "mouseMoved" ? "none" : "left", clickCount: 1 });
+    async function clickComposer() {
+      const editor = await waitFor(() => evaluate(`(() => {
+        const input = document.getElementById('composer-input');
+        const box = input.getBoundingClientRect();
+        const x = box.x + box.width / 2;
+        const y = box.y + box.height / 2;
+        return !input.disabled && document.elementFromPoint(x, y) === input ? { x, y } : false;
+      })()`), "the visible and clickable composer");
+      for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+        await call("Input.dispatchMouseEvent", { type, ...editor, button: type === "mouseMoved" ? "none" : "left", clickCount: 1 });
+      }
+      await waitFor(() => evaluate("document.activeElement?.id === 'composer-input' && document.hasFocus()"), "the focused composer after a click");
     }
-    await waitFor(() => evaluate("document.activeElement?.id === 'composer-input' && document.hasFocus()"), "the focused composer");
+
+    async function focusObservation() {
+      const dom = await evaluate(`(() => ({
+        lang: document.documentElement.lang,
+        documentHasFocus: document.hasFocus(),
+        activeElement: document.activeElement?.id || document.activeElement?.tagName || null,
+        languageButtonFocused: document.activeElement?.id === 'language-toggle'
+      }))()`);
+      const x11 = {};
+      for (const [field, args] of [
+        ["wmActiveWindow", ["getactivewindow"]],
+        ["focusedWindow", ["getwindowfocus"]],
+        ["rawXInputFocus", ["getwindowfocus", "-f"]],
+      ]) {
+        try {
+          x11[field] = (await exec("xdotool", args, { timeout: 2000 })).stdout.trim() || null;
+        } catch (error) {
+          x11[field] = null;
+          x11[field + "Error"] = String(error.code ?? error.message);
+        }
+      }
+      return { ...dom, appWindow: window, ...x11 };
+    }
+
+    await clickComposer();
     await call("Input.insertText", { text: prompt });
     await waitFor(() => evaluate("document.getElementById('composer-input').value === " + JSON.stringify(prompt)), "the text sent to the focused composer");
     const localeDraft = [];
@@ -121,9 +149,25 @@ export async function submitDesktopTask({ home, root, evidence, previousAnswer, 
       assert.equal(state.text, prompt);
       localeDraft.push({lang:state.lang,selected:state.selected,text:state.text});
     }
-    await waitFor(() => evaluate("document.activeElement?.id === 'composer-input' && document.hasFocus()"), "the restored draft focus");
-    await call("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
-    await call("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    const focus = { beforeComposerClick: await focusObservation() };
+    const focusPath = join(evidence, "focus.json");
+    await writeFile(focusPath, JSON.stringify(focus, null, 2));
+    if (focus.beforeComposerClick.wmActiveWindow !== window) {
+      await exec("xdotool", ["windowactivate", "--sync", window], { timeout: 5000 });
+    }
+    await clickComposer();
+    focus.afterComposerClick = await focusObservation();
+    await writeFile(focusPath, JSON.stringify(focus, null, 2));
+    assert.equal(focus.afterComposerClick.wmActiveWindow, window, "The packaged app must be the active window before Enter");
+    assert.equal(await evaluate("document.getElementById('composer-input').value"), prompt);
+    await evaluate(`(() => {
+      const input = document.getElementById('composer-input');
+      input.addEventListener('keyup', event => {
+        if (event.key === 'Enter' && event.isTrusted) input.dataset.qaActualEnter = 'true';
+      }, { once: true });
+    })()`);
+    await exec("xdotool", ["key", "--clearmodifiers", "Return"], { timeout: 5000 });
+    await waitFor(() => evaluate("document.getElementById('composer-input').dataset.qaActualEnter === 'true'"), "a native Enter delivered to the composer");
     await waitFor(() => evaluate("document.body.textContent.includes(" + JSON.stringify(answer) + ") && !document.getElementById('composer-input').value"), "the GUI-origin response");
     assert.equal(await evaluate("document.getElementById('agent-upgrade-banner').hidden"), true);
     assert.deepEqual(initial.viewport, { width: 1920, height: 1080 });
@@ -131,7 +175,7 @@ export async function submitDesktopTask({ home, root, evidence, previousAnswer, 
     await delay(400);
     const image = await call("Page.captureScreenshot", { format: "png", fromSurface: true });
     await writeFile(join(evidence, "desktop-after-prompt.png"), Buffer.from(image.data, "base64"));
-    return { ...initial, prompt, answer, localeDraft, source: "packaged Electron desktop composer" };
+    return { ...initial, prompt, answer, localeDraft, focus, source: "packaged Electron desktop composer" };
   } finally {
     ws?.close();
     for (const { reject, timer } of calls.values()) {
