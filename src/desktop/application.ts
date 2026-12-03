@@ -23,6 +23,7 @@ import {
   DESKTOP_ARTICLE_EXPORT_CHANNEL,
   DESKTOP_OPEN_LOCAL_PATH_CHANNEL,
   DESKTOP_BOOTSTRAP_CHANNEL,
+  DESKTOP_LANGUAGE_RELOAD_CHANNEL,
   DESKTOP_SESSION_SELECTED_CHANNEL,
   DESKTOP_RETRY_STARTUP_CHANNEL,
   DESKTOP_DISPATCH_CHANNEL,
@@ -31,6 +32,7 @@ import {
   DESKTOP_ATTACH_CHANNEL,
   DESKTOP_INDEXING_PICK_CHANNEL,
   decodeAttachmentKind,
+  decodeDesktopLanguageReload,
   decodeAgentInstanceId,
   decodeSelectedSession,
   type DesktopAttachment,
@@ -44,6 +46,7 @@ import {
   decodeDesktopLlmSettingsUpdate,
   type DesktopFrame,
   type DesktopIndexingSettings,
+  type DesktopLanguageReload,
   type DesktopSettingsSaveResult,
 } from "./ipc-contract.js";
 import { MIN_ARTICLE_WIDTH, MIN_CONVERSATION_WIDTH } from "./renderer/article-split.js";
@@ -555,7 +558,10 @@ function showMaximized(target: BrowserWindow | undefined): void {
 }
 
 function installIpc(target: BrowserWindow): void {
+  let pendingLanguageReload: DesktopLanguageReload | undefined;
+  target.webContents.once("destroyed", () => { pendingLanguageReload = undefined; });
   ipcMain.removeHandler(DESKTOP_BOOTSTRAP_CHANNEL);
+  ipcMain.removeHandler(DESKTOP_LANGUAGE_RELOAD_CHANNEL);
   ipcMain.removeHandler(DESKTOP_SESSION_SELECTED_CHANNEL);
   ipcMain.removeHandler(DESKTOP_RETRY_STARTUP_CHANNEL);
   ipcMain.removeHandler(DESKTOP_AGENT_UPGRADE_CHANNEL);
@@ -570,12 +576,27 @@ function installIpc(target: BrowserWindow): void {
   ipcMain.removeHandler(DESKTOP_OPEN_LOCAL_PATH_CHANNEL);
   ipcMain.handle(DESKTOP_BOOTSTRAP_CHANNEL, (event, reportedLocale: unknown) => {
     assertTrustedSender(event, target.webContents);
+    if (event.senderFrame !== target.webContents.mainFrame) throw new Error("Rejected bootstrap from an untrusted frame");
+    const languageReload = pendingLanguageReload;
+    pendingLanguageReload = undefined;
     // The window owns the language choice; dialogs and messages from here follow it.
     const previous = interfaceLocale();
     const next = setInterfaceLocale(reportedLocale);
     if (next && next !== previous) void rememberLocale(app.getPath("userData"), next);
     notifications?.updateLocale();
-    return { ...desktopBootstrap(), places: desktopPlaces() };
+    return { ...desktopBootstrap(), places: desktopPlaces(), ...(languageReload ? { languageReload } : {}) };
+  });
+  ipcMain.handle(DESKTOP_LANGUAGE_RELOAD_CHANNEL, (event, state: unknown) => {
+    assertTrustedSender(event, target.webContents);
+    if (event.senderFrame !== target.webContents.mainFrame) throw new Error("Rejected language reload from an untrusted frame");
+    if (pendingLanguageReload) return;
+    pendingLanguageReload = decodeDesktopLanguageReload(state);
+    try {
+      target.webContents.reload();
+    } catch (error) {
+      pendingLanguageReload = undefined;
+      throw error;
+    }
   });
   ipcMain.handle(DESKTOP_SESSION_SELECTED_CHANNEL, (event, sessionId: unknown) => {
     assertTrustedSender(event, target.webContents);
@@ -1530,6 +1551,7 @@ function assertSmokeReport(report: SmokeReport, fixture: boolean): void {
     "openLocalPath",
     "pickAttachments",
     "pickIndexDirectory",
+    "reloadLanguage",
     "reportSelectedSession",
     "retryStartup",
     "saveIndexing",

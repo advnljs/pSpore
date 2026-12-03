@@ -1,5 +1,9 @@
 # 实体 Win10 与 Linux 验收
 
+### 2026-12-03 切换界面语言时的草稿
+
+实体 Win10 上从正式 0.1.64 新建独立会话，用鼠标点击输入框并通过键盘输入测试草稿。切换中文到英文后，同一窗口、Agent 和会话仍处于活动状态；输入框空白，两次读回结果一致，会话消息数仍为零。切换前后截图与原始记录在 `0.1.64/physical-win10/official-gui/physical-gui-locale-stock-3/`，汇总见 `verified-locale-draft-baseline.json`。
+
 ### 2026-12-03 正式 0.1.64 的 Windows 图形输入
 
 | 环境与入口 | 操作与可复核的结果 |

@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { initialKernelState } from "../../src/kernel/state.js";
 import { createDesktopSmokeState } from "../../src/desktop/smoke-fixture.js";
-import { CONNECTION_SETTLE_MS, DesktopStore } from "../../src/desktop/renderer/store.js";
+import { canRestoreComposerTarget, CONNECTION_SETTLE_MS, DesktopStore } from "../../src/desktop/renderer/store.js";
 import type { DesktopBootstrap, DesktopFrame } from "../../src/desktop/ipc-contract.js";
 
 test("desktop store applies authoritative snapshot and coalesced deltas in sequence", () => {
@@ -130,6 +130,30 @@ test("a draining snapshot preserves the selected view until a ready snapshot con
   assert.equal(store.snapshot().selectedSessionId, "main");
   assert.equal(store.snapshot().kernel.sessions["selected"], undefined);
   assert.deepEqual(store.snapshot().kernel.notifications, initial.notifications);
+});
+
+test("language reload selection accepts the original transcript through disconnect but rejects a replacement or deletion", () => {
+  const store = new DesktopStore();
+  assert.equal(store.restoreComposerTarget({ sessionId: "main" }), true, "startup permits drafts in the empty main");
+  const initial = createDesktopSmokeState(initialKernelState(), false);
+  const main = initial.sessions["main"]!;
+  const side = { ...main, sessionId: "side", upstreamSessionId: "old" };
+  const owner = { sessionId: "side", upstreamSessionId: "old" };
+  store.applyFrame({ version: 1, kind: "snapshot", snapshot: { ...initial, sessions: { main, side } }, cursors: { stream: 1 } });
+  store.applyFrame({ version: 1, kind: "connection", connection: { phase: "disconnected", attempt: 1 } });
+  assert.equal(store.restoreComposerTarget(owner), true);
+  assert.equal(store.snapshot().selectedSessionId, "side");
+
+  const replaced = { ...side, upstreamSessionId: "new" };
+  store.applyFrame({ version: 1, kind: "snapshot", snapshot: { ...initial, sessions: { main, side: replaced } }, cursors: { stream: 2 } });
+  assert.equal(store.snapshot().selectedSessionId, "side");
+  assert.equal(canRestoreComposerTarget(store.snapshot(), owner), false);
+  assert.equal(store.restoreComposerTarget(owner), false);
+
+  store.applyFrame(eventFrame(3, "session.closed", { sessionId: "side", revision: 3 }));
+  assert.equal(store.snapshot().selectedSessionId, "main");
+  assert.equal(store.restoreComposerTarget(owner), false);
+  assert.equal(store.restoreComposerTarget({ sessionId: "main", upstreamSessionId: "removed-main" }), false);
 });
 
 function eventFrame(seq: number, type: string, payload: Record<string, unknown>): DesktopFrame {

@@ -93,6 +93,12 @@ export class DesktopStore {
     selectSession(id) {
         this.#state = { ...this.#state, ...selectProtocolSession(protocolState(this.#state), id), notice: t("已切换到 {id}", { id }) };
     }
+    restoreComposerTarget(target) {
+        if (!canRestoreComposerTarget(this.#state, target))
+            return false;
+        this.#state = { ...this.#state, ...selectProtocolSession(protocolState(this.#state), target.sessionId) };
+        return true;
+    }
     setNotice(notice) {
         this.#state = { ...this.#state, notice };
     }
@@ -144,6 +150,15 @@ export class DesktopStore {
             ...(result.notificationNotice ? { notice: result.notificationNotice } : {}),
         };
     }
+}
+export function canRestoreComposerTarget(snapshot, target) {
+    const { sessionId, upstreamSessionId } = target;
+    const session = Object.hasOwn(snapshot.kernel.sessions, sessionId) ? snapshot.kernel.sessions[sessionId] : undefined;
+    // A placeholder main created before the first Agent snapshot may acquire its
+    // first transcript. An existing transcript must always keep its identity.
+    if (upstreamSessionId === undefined)
+        return sessionId === "main" && (session !== undefined || snapshot.selectedSessionId === "main");
+    return session?.upstreamSessionId === upstreamSessionId;
 }
 function protocolState(state) {
     return {

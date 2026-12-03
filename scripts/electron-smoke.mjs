@@ -159,12 +159,16 @@ async function verifyEarlyDraft() {
   await symlink(join(root, "node_modules"), join(isolated, "node_modules"), "dir");
   await writeFile(join(isolated, "package.json"), JSON.stringify({ type: "module" }));
   await writeFile(join(isolated, "probe.js"), `
+    import { join } from "node:path";
     import { ipcMain } from "electron";
-    import { DESKTOP_DISPATCH_CHANNEL } from "./dist/desktop/ipc-contract.js";
+    import { DESKTOP_ATTACH_CHANNEL, DESKTOP_DISPATCH_CHANNEL, DESKTOP_LANGUAGE_RELOAD_CHANNEL } from "./dist/desktop/ipc-contract.js";
     const handle = ipcMain.handle.bind(ipcMain);
     globalThis.earlyDraftPrompts = 0;
+    globalThis.earlyDraftReloads = 0;
     ipcMain.handle = (channel, handler) => handle(channel, (event, ...args) => {
       if (channel === DESKTOP_DISPATCH_CHANNEL && args[0]?.action === "prompt") globalThis.earlyDraftPrompts++;
+      if (channel === DESKTOP_LANGUAGE_RELOAD_CHANNEL) globalThis.earlyDraftReloads++;
+      if (channel === DESKTOP_ATTACH_CHANNEL) return [{ path: join(import.meta.dirname, "draft-file.txt"), kind: "file" }];
       return handler(event, ...args);
     });
     await import("./dist/desktop/main.js");
@@ -218,6 +222,31 @@ async function verifyEarlyDraft() {
           await waitForRenderer(target, "document.querySelector('#composer-input').dataset.probeEnter === 'true'", 5_000);
           assert.equal(await contents.executeJavaScript(value), draft);
           assert.equal(globalThis.earlyDraftPrompts, 0, "Early Enter must not submit a prompt");
+
+          await contents.executeJavaScript("document.querySelector('#attach-file-button').click()");
+          const attachment = "document.querySelector('.composer-reference-path')?.title";
+          await waitForRenderer(target, attachment + "?.endsWith('/draft-file.txt')", 5_000);
+          const referencePath = await contents.executeJavaScript(attachment);
+          const originalLanguage = await contents.executeJavaScript("document.documentElement.lang");
+          const nextLanguage = originalLanguage === "en" ? "zh-CN" : "en";
+          const loaded = new Promise((resolve) => contents.once("did-finish-load", resolve));
+          await contents.executeJavaScript("(" + (() => {
+            document.querySelector('#composer-input').setSelectionRange(2, 8, 'backward');
+            const languageButton = document.querySelector('#language-toggle');
+            languageButton.click();
+            languageButton.click();
+          }).toString() + ")()");
+          await loaded;
+          await waitForRenderer(target, "document.documentElement.lang === " + JSON.stringify(nextLanguage)
+            + " && document.documentElement.dataset.ready === 'true'", 5_000);
+          assert.deepEqual(await contents.executeJavaScript("(" + (() => {
+              const input = document.querySelector('#composer-input');
+              return [input.value, input.selectionStart, input.selectionEnd, input.selectionDirection,
+                      document.querySelector('.composer-reference-path')?.title,
+                      document.querySelector('#send-button').disabled];
+          }).toString() + ")()"), [draft, 2, 8, "backward", referencePath, true]);
+          assert.equal(globalThis.earlyDraftReloads, 1, "Rapid clicks should request only one language reload");
+          assert.equal(globalThis.earlyDraftPrompts, 0, "Changing language while offline must not submit a prompt");
 
           await agent.start();
           void (async () => {
