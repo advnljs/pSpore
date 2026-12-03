@@ -138,7 +138,7 @@ try {
   report.tokenIntegritySid = "S-1-16-" + rid;
   report.npmVersion = await run("npm version", node, [npmEntry, "--version"]);
   await run("install frozen tarball into an empty prefix and cache", node, [npmEntry, "install", "--global", "--prefix", prefix, "--cache", cache,
-    "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier", archive], { timeout: 240_000 });
+    "--no-audit", "--no-fund", "--no-update-notifier", archive], { timeout: 240_000 });
   const pkgDir = join(prefix, "node_modules", "p-spore");
   const pkg = JSON.parse(await readFile(join(pkgDir, "package.json"), "utf8"));
   assert.equal(pkg.version, version);
