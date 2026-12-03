@@ -4,6 +4,14 @@
 
 2026-12-03 19:57 CST 公开。已从公开端点读取并核对 8 个负载、8 个校验文件、GitHub digest、名称以及对应标签 d2ab0bd。Linux x64 和 ARM64 的独立 CLI、完整包和 0.1.65→0.1.66 覆盖安装均通过。4 次桌面实测都是 1920 × 1080，切换中英文保留草稿，显式点击后输入、发送并收到合成回复。两次覆盖升级均保留 5 个会话。四个安装均在已发布 ASAR 中取得降序排列的十个进程，6 个路径被实际拒绝。[正式包独立验收](https://github.com/advnljs/pSpore/actions/runs/47100981334)
 
+Windows 完整包与 overlay、Linux x64/ARM64 的 ASAR、最终 npm 候选和标签提交共六个来源。逐文件比对的 173 个应用脚本（171 个 JS、2 个 CJS）全部相同，覆盖共享 Agent、协议和 GUI/TUI/CLI。Windows 覆盖包保留并校验原安装的运行时，两种 Linux 架构使用对应的原生启动器。报告在 `0.1.66/shared-runtime-parity/verified-files.json`。[共享代码验收](https://github.com/advnljs/pSpore/actions/runs/47102470386)
+
+Linux x64 公开包的图形 sudo 取消另做了一次实测。Ubuntu 的 1920 × 1080 X11 测试桌面配置了随系统安装的 GNOME askpass。在只读查询实际遇到 9 个路径拒绝后，测试通过产品审批服务批准一次，并通过窗口所属进程和父进程核对了真正的 sudo 密码窗口。只发送 Esc，产品返回 `authorization-incomplete`，原始十行数据逐项保持，待批为零。该轮覆盖 sudo/askpass 的系统取消；Polkit 窗口和输入真实密码未测。报告在 `0.1.66/linux-system-askpass-cancel/`。[系统窗口取消验收](https://github.com/advnljs/pSpore/actions/runs/47102696032)
+
+在同一 Linux x64 正式 Agent 上，A 从 GUI 读到十行普通数据后等待一次审批，B 通过 CLI 同时完成了自己的任务。从正式 TUI 中止 A 后，审批数降为零，两个会话都回到空闲。审计记录一次会话中止；A 先前拿到的数据逐字节保留，B 的历史不变。A、B 均可继续对话，后台重启后原历史仍是各自新历史的精确前缀。窗口截图为 1920 × 1080，报告在 `0.1.66/public-lifecycle/47103874683/`。[跨客户端审批中止验收](https://github.com/advnljs/pSpore/actions/runs/47103874683)
+
+托管 Ubuntu x64 从公开包运行长程夹具。主流单调计时 1,200.100 秒，共 121 段。第 2 段后断线，第 3 至 5 段在离线期间生成；重连恢复前 5 段再收到 116 段。原始流、重组、磁盘和后台重启后的 SHA-256 均为 `aae1d98a22574ccd5af09622b0639931856c036c7d0856d5ffac989424fae41d`。会话 B 在第 6 段完成且只执行一次。UTC 定时任务在 12:11 触发，一次写入审批后生成 52 字节文件；重启后其内容、修改时间、任务定义、审计和转录均保留。RSS 峰值为 205.7 MiB，逐段递送 p95 为 1 ms。本次 Linux 独立选取时槽，实体 Windows 同版对照待测。报告在 `0.1.66/sustained-remote-ubuntu/remote-47102596473/result.json`。[正式包长程验收](https://github.com/advnljs/pSpore/actions/runs/47102596473)
+
 ### 0.1.66 候选的实际权限检测
 
 产品提交 `8d970c5`，已跟踪的 704 个 npm 文件逐字节复核，候选 tarball SHA-256 为 `8367047e124212f040c0652f2fa3eb9192bf4f0c38202974fed308c33c3d3274`。隔离 prefix 安装后，两个命令、真实 systemd 用户服务、PTY 重新连接与一次审批通过。此记录对应候选 tarball，registry 实装另行验收。[npm 作业](https://github.com/advnljs/pSpore/actions/runs/47097307577)
