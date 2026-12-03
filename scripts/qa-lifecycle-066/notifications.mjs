@@ -24,6 +24,7 @@ const turns = {
   "QA066 side result": "QA other-session report is ready. Three synthetic totals agree.",
   "QA066 use notify": "QA explicit notice run settled successfully.",
   "QA066 minimized result": "QA minimized workspace report is ready. Click to open the side conversation.",
+  "QA066 same minimized result": "QA the selected synthetic conversation completed while minimized.",
 };
 const modelPhases = [];
 const report = { result: "fail", version: "0.1.66", stage: "configuration", cases: {}, modelPhases,
@@ -143,18 +144,21 @@ async function waitCard(expected) {
     return data && expected(data) ? { id, ...data } : false;
   }, "visible notification with expected text");
 }
-async function clickCard(card, session, expected) {
-  const geometry = await command("xwininfo", ["-id", hexWindow(card.id)]);
-  const x = Number(/Absolute upper-left X:\s*(-?\d+)/.exec(geometry)?.[1]);
-  const y = Number(/Absolute upper-left Y:\s*(-?\d+)/.exec(geometry)?.[1]);
-  assert.ok(Number.isInteger(x) && Number.isInteger(y) && card.button.x > 0 && card.button.y > 0);
-  const point = { x: Math.round(x + card.button.x), y: Math.round(y + card.button.y) };
+async function clickAt(point) {
   assert.ok(point.x >= 0 && point.x < 1920 && point.y >= 0 && point.y < 1080);
   await command("xdotool", ["mousemove", String(point.x), String(point.y)]);
   const pointer = await command("xdotool", ["getmouselocation", "--shell"]);
   assert.equal(Number(/^X=(\d+)$/m.exec(pointer)?.[1]), point.x);
   assert.equal(Number(/^Y=(\d+)$/m.exec(pointer)?.[1]), point.y);
   await command("xdotool", ["click", "1"]);
+}
+async function clickCard(card, session, expected) {
+  const geometry = await command("xwininfo", ["-id", hexWindow(card.id)]);
+  const x = Number(/Absolute upper-left X:\s*(-?\d+)/.exec(geometry)?.[1]);
+  const y = Number(/Absolute upper-left Y:\s*(-?\d+)/.exec(geometry)?.[1]);
+  assert.ok(Number.isInteger(x) && Number.isInteger(y) && card.button.x > 0 && card.button.y > 0);
+  const point = { x: Math.round(x + card.button.x), y: Math.round(y + card.button.y) };
+  await clickAt(point);
   const opened = await waitFor(async () => {
     const state = await workspaceState();
     return !state.minimized && state.focused === app.window && state.selected === session && !await visiblePopup()
@@ -263,9 +267,34 @@ try {
   report.stage = "native-click-restores-minimized-workspace";
   report.cases.minimized.opened = await clickCard(minimized, shortSide, turns["QA066 minimized result"]);
   await photo("07-card-restored-workspace-and-side-conversation");
+
+  report.stage = "same-session-minimized-via-native-titlebar";
+  const beforeTitlebar = await workspaceState();
+  assert.deepEqual(beforeTitlebar, { focused: app.window, selected: shortSide, minimized: false });
+  const titlebar = await command("xprop", ["-id", hexWindow(app.window), "_NET_FRAME_EXTENTS"]);
+  assert.match(titlebar, / = 0, 0, 19, 0$/);
+  // Openbox's hosted 1920x1080 maximized titlebar has Minimize as its leftmost window button.
+  const titlebarClick = { x: 1878, y: 9 };
+  await clickAt(titlebarClick);
+  await waitFor(async () => (await workspaceState()).minimized, "native titlebar minimizes workspace");
+  await command("xdotool", ["windowactivate", "--sync", witnessId]);
+  const beforeSameMin = await workspaceState();
+  assert.deepEqual(beforeSameMin, { focused: witnessId, selected: shortSide, minimized: true });
+  await submit(side, "QA066 same minimized result");
+  const sameMinimized = await waitCard(card => card.body === turns["QA066 same minimized result"]);
+  const duringSameMin = await workspaceState();
+  assert.deepEqual(duringSameMin, beforeSameMin);
+  assert.equal(sameMinimized.session, ordinary.session);
+  report.cases.minimizedSameSession = { beforeTitlebar, titlebarClick, beforeReply: beforeSameMin, during: duringSameMin,
+    replySession: shortSide, popup: sameMinimized };
+  await photo("08-reply-from-selected-session-while-minimized");
+  report.cases.minimizedSameSession.opened = await clickCard(sameMinimized, shortSide, turns["QA066 same minimized result"]);
+  await photo("09-selected-session-restored-by-actual-card-click");
+
   assert.equal(JSON.parse(await readFile(endpointPath, "utf8")).instanceId, endpoint.instanceId);
   report.sameAgentThroughout = true;
-  assert.deepEqual(modelPhases, ["QA066 initialize main", "QA066 active main", "QA066 side result", "QA066 use notify", "notify receipt", "QA066 minimized result"]);
+  assert.deepEqual(modelPhases, ["QA066 initialize main", "QA066 active main", "QA066 side result", "QA066 use notify",
+    "notify receipt", "QA066 minimized result", "QA066 same minimized result"]);
   if (modelError) throw modelError;
   report.stage = "complete";
   report.result = "pass";
