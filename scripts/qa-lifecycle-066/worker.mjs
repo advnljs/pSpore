@@ -32,6 +32,8 @@ const markers = {
   A_WAIT: "QA066_A_waiting_for_explicit_once_approval",
   B_FIRST: "QA066_B_finish_while_A_waits",
   B_REPLY: "QA066_B_completed_while_A_still_pending",
+  B_NEXT: "QA066_B_new_request_after_A_stops",
+  B_NEXT_REPLY: "QA066_B_resumed_normally",
   A_NEXT: "QA066_A_new_request_after_stop",
   A_NEXT_REPLY: "QA066_A_resumed_normally",
   A_RESTART: "QA066_A_check_history_after_restart",
@@ -153,6 +155,11 @@ const provider = createServer((req, res) => {
       assertSeparated(all, "A");
       assert.ok(all.includes(markers.A_BEGIN), "A lost the original user message at the model boundary");
       text(markers.A_NEXT_REPLY);
+    } else if (user === markers.B_NEXT) {
+      add("B next turn after A stops");
+      assertSeparated(all, "B");
+      assert.ok(all.includes(markers.B_FIRST) && all.includes(markers.B_REPLY), "B history incomplete after A stops");
+      text(markers.B_NEXT_REPLY);
     } else if (user === markers.A_RESTART) {
       add("A history after restart");
       assertSeparated(all, "A");
@@ -161,7 +168,7 @@ const provider = createServer((req, res) => {
     } else if (user === markers.B_RESTART) {
       add("B history after restart");
       assertSeparated(all, "B");
-      assert.ok(all.includes(markers.B_FIRST) && all.includes(markers.B_REPLY), "B history incomplete after restart");
+      assert.ok(all.includes(markers.B_FIRST) && all.includes(markers.B_REPLY) && all.includes(markers.B_NEXT_REPLY), "B history incomplete after restart");
       text(markers.B_RESTART_REPLY);
     } else {
       throw new Error("Unexpected controlled model request");
@@ -270,7 +277,9 @@ try {
 
   report.stage = "next-A-turn-and-restart";
   assert.equal(await cli(["prompt", "--session", alias.a, markers.A_NEXT]), markers.A_NEXT_REPLY);
+  assert.equal(await cli(["prompt", "--session", alias.b, markers.B_NEXT]), markers.B_NEXT_REPLY);
   assert.equal((await endpoint()).instanceId, initial.instanceId);
+  report.sameAgentContinuedAfterStop = { A: true, B: true };
   const beforeRestart = await transcripts();
   await observer.close();
   observer = undefined;
