@@ -1,0 +1,49 @@
+name: Public 0.1.66 session and approval lifecycle
+
+on:
+  push:
+    branches: ['codex/public-066-lifecycle']
+
+permissions:
+  contents: read
+
+jobs:
+  lifecycle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the hosted display and terminal tools
+        run: sudo -n apt-get update && sudo -n apt-get install -y --no-install-recommends xvfb xauth openbox x11-utils xdotool wmctrl unzip fonts-noto-cjk
+      - name: Verify and unpack the official Linux x64 release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage=$(mktemp -d "$RUNNER_TEMP/pspore066-lifecycle.XXXXXXXX")
+          echo "LIFECYCLE_STAGE=$stage" >> "$GITHUB_ENV"
+          name=linux-x64-pspore-desktop-0.1.66
+          sha=9790f302293d2e5c0cc3773a507fe3d55ba1092e4e506f12be03848684d64e5a
+          expected=d2ab0bdd52d0cb44941a68aa58b82ac0c0096cd1
+          [[ "$(git ls-remote origin 'refs/tags/v0.1.66^{}' | awk '{print $1}')" == "$expected" ]]
+          gh release download v0.1.66 --dir "$stage" --pattern "$name.zip" --pattern "$name.zip.sha256"
+          cd "$stage"
+          sha256sum --check "$name.zip.sha256"
+          [[ "$(sha256sum "$name.zip" | awk '{print $1}')" == "$sha" ]]
+          unzip -q "$name.zip"
+      - name: Exercise both sessions in the real desktop Agent
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/lifecycle-evidence"
+          bundle="$LIFECYCLE_STAGE/linux-x64-pspore-desktop-0.1.66"
+          bash scripts/qa-lifecycle-066/systemd-run.sh             xvfb-run -a -s '-screen 0 2048x1200x24' bash scripts/qa-lifecycle-066/x11-run.sh             env ELECTRON_RUN_AS_NODE=1 "$bundle/pspore-desktop" scripts/qa-lifecycle-066/worker.mjs "$bundle" "$GITHUB_WORKSPACE/lifecycle-evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-066-session-lifecycle
+          path: lifecycle-evidence/
+          retention-days: 5
