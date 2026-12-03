@@ -202,8 +202,6 @@ try {
   assert.match(await cli(["service", "status"]), /^Active: yes$/m);
   initial = await endpoint();
   assert.equal(initial.state, "ready");
-  alias.b = (await cli(["session", "new", "Lifecycle B"])).split("\t")[0];
-  assert.match(alias.b, /^session-[a-f0-9-]+$/);
   observer = new ProtocolClient({ socketPath: initial.socket, clientId: "qa-066-read-only-observer", connectTimeoutMs: 7000 });
   observer.subscribe(event => {
     if (!snapshot || event.seq <= snapshot.latestSeq || event.streamId !== snapshot.streamId) return;
@@ -234,6 +232,10 @@ try {
   await app.screenshot("a-before-stop.png");
 
   report.stage = "B-continues-while-A-pending";
+  // Create B only after the GUI has sent A. The desktop initially selects
+  // the first available root; creating B earlier would send A's text to B.
+  alias.b = (await cli(["session", "new", "Lifecycle B"])).split("\t")[0];
+  assert.match(alias.b, /^session-[a-f0-9-]+$/);
   assert.equal(await cli(["prompt", "--session", alias.b, markers.B_FIRST]), markers.B_REPLY);
   assert.equal((await endpoint()).instanceId, initial.instanceId);
   assert.equal((await sessionState(alias.b)).status, "idle");
@@ -309,7 +311,8 @@ try {
   report.stage = "complete";
   report.result = "pass";
 } catch (error) {
-  report.failure = { type: error.name, ...(error.message.startsWith("Timed out waiting for ") ? { evidence: error.message } : {}) };
+  report.failure = { type: error.name, sourceLine: /worker\.mjs:(\d+):\d+/.exec(error.stack ?? "")?.[1] ?? null,
+    ...(error.message.startsWith("Timed out waiting for ") ? { evidence: error.message } : {}) };
   try { report.lastObservedStates = await status(); } catch { /* original failure is authoritative */ }
   if (passive.length) report.lastEvents = passive.slice(-6);
   await writeFile(join(scratch, "verification-private.log"), String(fixtureError?.stack ?? error.stack));
