@@ -1,5 +1,9 @@
 # 实体 Win10 与 Linux 验收
 
+### 正式 0.1.66
+
+2026-12-03 19:57 CST 公开。已从公开端点读取并核对 8 个负载、8 个校验文件、GitHub digest、名称以及对应标签 d2ab0bd。Linux x64 和 ARM64 的独立 CLI、完整包和 0.1.65→0.1.66 覆盖安装均通过。4 次桌面实测都是 1920 × 1080，切换中英文保留草稿，显式点击后输入、发送并收到合成回复。两次覆盖升级均保留 5 个会话。四个安装均在已发布 ASAR 中取得降序排列的十个进程，6 个路径被实际拒绝。[正式包独立验收](https://github.com/advnljs/pSpore/actions/runs/47100981334)
+
 ### 0.1.66 候选的实际权限检测
 
 产品提交 `8d970c5`，已跟踪的 704 个 npm 文件逐字节复核，候选 tarball SHA-256 为 `8367047e124212f040c0652f2fa3eb9192bf4f0c38202974fed308c33c3d3274`。隔离 prefix 安装后，两个命令、真实 systemd 用户服务、PTY 重新连接与一次审批通过。此记录对应候选 tarball，registry 实装另行验收。[npm 作业](https://github.com/advnljs/pSpore/actions/runs/47097307577)
@@ -9,6 +13,9 @@
 | Ubuntu 权限与全量回归 | `npm run check` 共 476 项，462 通过、14 项平台跳过，dist 与 Git 一致。两个合成进程排名第 1、第 3。普通查询后固定的 sudo 查询补回 6 个相同 PID 的路径。后台缺少认证入口时返回普通结果和错误原因。托管环境已有 sudo 策略，未测试实际用户输入密码。[Linux 作业](https://github.com/advnljs/pSpore/actions/runs/47097288796) |
 | Windows 托管原生探针 | PowerShell 5.1，26 项全部通过。实际命令输出 `Id ProcessName MB` 和 10 行数据。另行检查三段脚本解析、固定 Node、命名管道两端身份与普通排名的 3 个实际权限拒绝。Runner 已有高权限令牌，实体机 UAC 单列。[Windows 作业](https://github.com/advnljs/pSpore/actions/runs/47097288905) |
 | 实体 Windows 10 普通桌面 | 初版候选 `20729d1` 的正常会话，用真实点击和键盘发出中文请求后 15.167 秒读到十行不同 PID 的排名，有受限路径但此次无需 UAC。该便携安装缺少 Program Files 中的受保护辅助程序，PowerShell 有效策略为 Restricted，无法在该安装验收系统 UAC 同意及取消。本机报告在 `0.1.66/physical-win10/`。 |
+| Ubuntu 桌面审批 | 1920 × 1080 的 Electron 使用默认审批模式。普通排名返回十行，无应用审批；下一次请求需要程序路径，实际读取被拒绝的两个 PID 出现在审批框。点击拒绝后，仍得到十行和八个可用路径。审计与当前 Electron PID 一致。[桌面验收](https://github.com/advnljs/pSpore/actions/runs/47097892247) |
+| 最终候选 npm 包 | `d2ab0bd` 仅调整 README 和验收记录，产品与上表相同。最终 tarball SHA-256 为 `f8a9fca4fca1efe85b248be17fe2989d891a05bd0205e09a1ce1d8c73a16ab30`，704 项与 Git 一致。两个命令、隔离 systemd、真实终端重连和卸载通过。[最终包实装](https://github.com/advnljs/pSpore/actions/runs/47098235802) |
+| 文件访问拒绝 | Ubuntu 和 Windows 均能列出合成文件，读取分别由系统返回 EACCES/open 和 EPERM/open。缺失路径均为 ENOENT。普通程序向 stderr 打印 access denied 后退出 7，两端均按普通命令结果处理。恢复测试文件权限后可再次读取。[Ubuntu 作业](https://github.com/advnljs/pSpore/actions/runs/47098250216) · [Windows 作业](https://github.com/advnljs/pSpore/actions/runs/47098250633) |
 
 ### 正式 0.1.65 的 20 分钟流式任务
 
