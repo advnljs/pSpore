@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-candidate=8d970c5868ee16f13b0b548f8063fd76564fb229
-expected=8367047e124212f040c0652f2fa3eb9192bf4f0c38202974fed308c33c3d3274
+candidate=d2ab0bdd52d0cb44941a68aa58b82ac0c0096cd1
+expected=f8a9fca4fca1efe85b248be17fe2989d891a05bd0205e09a1ce1d8c73a16ab30
 out=$(realpath "$1")
 work=$(mktemp -d /tmp/pspore-066-pack.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT

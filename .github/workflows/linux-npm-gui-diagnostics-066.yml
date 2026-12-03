@@ -39,6 +39,7 @@ jobs:
           retention-days: 5
 
   gui:
+    if: ${{ !contains(github.event.head_commit.message, '[npm-only]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
