@@ -1,5 +1,9 @@
 # Module: Electron Desktop
 
+## 2026-12-03 桌面语言切换与草稿
+
+Windows 与 Linux 共用 Electron 实现。切换语言前，渲染器把选中会话、原会话记录 ID、未发正文、附件引用及光标选区交给当前窗口的主进程。新页面初始化时只取一次，按会话身份还原。离开已恢复的草稿时暂存在窗口内存中，切回时在空白输入框中恢复。原会话被删除或记录被替换时丢弃对应草稿。语言偏好单独保存；草稿与附件路径仅存在内存。
+
 ## Windows 升级窗口与旧版托盘
 
 图形升级器单独计时文件校验的实际进展。工作进程重复报告同一阶段、单位、计数、总量和路径时，连续 30 秒后在状态栏显示进度未变化的时长。文件或计数前进后复位，关闭进程和替换文件阶段使用各自的状态。此提示不干预升级事务。
@@ -89,7 +93,7 @@ Windows x64 便携包在隔离目录安装生产依赖。扫描 `node_modules` �
 ## 2026-11-11 中英双语界面（0.1.44）
 
 - 共享核心 `src/desktop/i18n.ts`（无 DOM/Node）：`DesktopLocale = "zh-CN" | "en"`、`localeFromLanguageTag`（仅 `zh*` 为中文）、`formatMessage`（`{name}` 占位）、`translateMessage`（缺词回落中文）。
-- 渲染层 `src/desktop/renderer/i18n.ts`：`locale` 在模块加载时确定（localStorage `pspore.desktop.locale` > `navigator.language`；非浏览器环境即单元测试固定中文）；`t("中文原文", params)`；`translateStaticDocument` 按原文翻译 `index.html` 文本与 title/aria-label/placeholder，`data-i18n="原文#上下文"` 处理一词多义（文稿视图的「修订」→ Changes，顶栏「修订」→ Revision）；`LANGUAGE_SWITCH` 定义顶栏 EN/中 按钮（以目标语言书写）。切换语言 = 保存偏好 + `location.reload()`。
+- 渲染层 `src/desktop/renderer/i18n.ts`：`locale` 在模块加载时确定（localStorage `pspore.desktop.locale` > `navigator.language`；非浏览器环境即单元测试固定中文）；`t("中文原文", params)`；`translateStaticDocument` 按原文翻译 `index.html` 文本与 title/aria-label/placeholder，`data-i18n="原文#上下文"` 处理一词多义（文稿视图的「修订」→ Changes，顶栏「修订」→ Revision）；`LANGUAGE_SWITCH` 定义顶栏 EN/中 按钮（以目标语言书写）。0.1.44 的切换方式为保存偏好后调用 `location.reload()`。
 - 英文词典 `src/desktop/renderer/messages-en.ts`（以中文原文为键，约 370 条）；主进程 `src/desktop/main-i18n.ts` 的 `mt()` 与 `MAIN_EN_MESSAGES`：对话框标题、设置/索引保存提示、本地路径与系统打开错误、导出提示。窗口每次 `bootstrap(locale)` 上报语言，主进程据此切换并写入 `<userData>/interface-locale`，下次 Electron 启动小窗（`splash.ts` 读 `?lang=`）沿用。原生 GTK 启动窗（C）未翻译。
 - smoke 模式下 `--home` 存在时 userData 改为 `<home>/electron`，开发者自己的主题/语言偏好不再影响验收。`electron-smoke.mjs` 与 `article-stream-smoke.mjs` 固定 `--lang=zh-CN`。
 - 同期修复：运行中自动展开的工具卡片在完成后不再保持展开（只记住用户点击，不记住程序打开触发的 toggle）；运行状态行不再把整轮 `run.*` 事件当工具显示成「执行 run」。

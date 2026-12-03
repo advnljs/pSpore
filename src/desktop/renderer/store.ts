@@ -14,7 +14,7 @@ import {
   applyCoworkActivityEvent,
   type CoworkActivity,
 } from "../../ui/shared/activity.js";
-import type { DesktopBootstrap, DesktopConnectionState, DesktopFrame } from "../ipc-contract.js";
+import type { DesktopBootstrap, DesktopComposerTarget, DesktopConnectionState, DesktopFrame } from "../ipc-contract.js";
 import { t } from "./i18n.js";
 
 export type DesktopActivity = CoworkActivity;
@@ -140,6 +140,12 @@ export class DesktopStore {
     this.#state = { ...this.#state, ...selectProtocolSession(protocolState(this.#state), id), notice: t("已切换到 {id}", { id }) };
   }
 
+  restoreComposerTarget(target: DesktopComposerTarget): boolean {
+    if (!canRestoreComposerTarget(this.#state, target)) return false;
+    this.#state = { ...this.#state, ...selectProtocolSession(protocolState(this.#state), target.sessionId) };
+    return true;
+  }
+
   setNotice(notice: string): void {
     this.#state = { ...this.#state, notice };
   }
@@ -191,6 +197,15 @@ export class DesktopStore {
       ...(result.notificationNotice ? { notice: result.notificationNotice } : {}),
     };
   }
+}
+
+export function canRestoreComposerTarget(snapshot: DesktopStoreSnapshot, target: DesktopComposerTarget): boolean {
+  const { sessionId, upstreamSessionId } = target;
+  const session = Object.hasOwn(snapshot.kernel.sessions, sessionId) ? snapshot.kernel.sessions[sessionId] : undefined;
+  // A placeholder main created before the first Agent snapshot may acquire its
+  // first transcript. An existing transcript must always keep its identity.
+  if (upstreamSessionId === undefined) return sessionId === "main" && (session !== undefined || snapshot.selectedSessionId === "main");
+  return session?.upstreamSessionId === upstreamSessionId;
 }
 
 function protocolState(state: DesktopStoreSnapshot): ProtocolUiState {

@@ -17,12 +17,15 @@ import { conversationRows, conversationRowText, isToolMessage, toolCallSummary }
 import { appendMarkdown, createMarkdownSurface } from "./markdown-view.js";
 import { createSessionSearch } from "./session-search.js";
 import { animateMessagesIn, animateTranscriptHero, crossfadeText, flipStatusChip, hideOverlayMotion, introChoreography, nudgeElement, popChips, pulseStatus, revealListItems, revealPanel, setReconnectingPulse, showOverlayMotion, toggleBannerMotion, tweenMetric, } from "./motion.js";
-import { CONNECTION_SETTLE_MS, DesktopStore } from "./store.js";
+import { canRestoreComposerTarget, CONNECTION_SETTLE_MS, DesktopStore } from "./store.js";
 import { LANGUAGE_SWITCH, locale, saveLocalePreference, t, translateStaticDocument } from "./i18n.js";
 const store = new DesktopStore();
 let reportedSessionId;
 const queuedFrames = [];
 let initialized = false;
+let changingLanguage = false;
+let restoredComposerTarget;
+const parkedComposerDrafts = new Map();
 let versions;
 let jobs = [];
 let resources = [];
@@ -306,7 +309,10 @@ const unsubscribe = window.pspore.subscribe((frame) => {
     }
 });
 function applyDesktopFrame(frame) {
+    const previous = store.snapshot().selectedSessionId;
     store.applyFrame(frame);
+    if (frame.kind !== "delta")
+        reconcileRestoredComposer(store.snapshot().selectedSessionId !== previous);
     reportSelectedSession();
     if (frame.kind === "notification.open" && !frame.sessionId) {
         setPanelState("inspector", true);
@@ -325,6 +331,7 @@ function reportSelectedSession() {
 }
 function selectSession(sessionId) {
     store.selectSession(sessionId);
+    reconcileRestoredComposer(true);
     reportSelectedSession();
     articles.onSessionChanged();
 }
@@ -337,10 +344,18 @@ async function initialize() {
         versions = bootstrap.versions;
         desktopPlaces = bootstrap.places;
         store.applyBootstrap(bootstrap);
+        const reload = bootstrap.languageReload;
+        if (reload)
+            store.restoreComposerTarget(reload.active.target);
         articles.onSessionChanged();
         initialized = true;
         for (const frame of queuedFrames.splice(0))
             applyDesktopFrame(frame);
+        if (reload) {
+            for (const draft of [...reload.parked, reload.active])
+                parkComposerDraft(draft);
+            reconcileRestoredComposer(true);
+        }
         reportSelectedSession();
         articles.onSessionChanged();
         render();
@@ -356,6 +371,91 @@ async function initialize() {
         playIntroOnce();
     }
     refreshSideDataInBackground();
+}
+function composerTarget(snapshot) {
+    const sessionId = snapshot.selectedSessionId;
+    const upstreamSessionId = snapshot.kernel.sessions[sessionId]?.upstreamSessionId;
+    return { sessionId, ...(upstreamSessionId === undefined ? {} : { upstreamSessionId }) };
+}
+function readComposerDraft(target) {
+    const input = elements.composerInput;
+    return {
+        target,
+        text: input.value,
+        attachments: composerFileReferences.map(({ path, kind }) => ({ path, kind })),
+        selectionStart: input.selectionStart,
+        selectionEnd: input.selectionEnd,
+        selectionDirection: input.selectionDirection,
+    };
+}
+function parkComposerDraft(draft) {
+    if (draft.text || draft.attachments.length)
+        parkedComposerDrafts.set(draft.target.sessionId, draft);
+}
+function restoreComposerDraft(draft, snapshot) {
+    restoredComposerTarget = composerTarget(snapshot);
+    const input = elements.composerInput;
+    input.value = draft.text;
+    composerFileReferences = draft.attachments.flatMap(({ path, kind }) => {
+        const reference = composerFileReference(path, kind);
+        return reference ? [reference] : [];
+    });
+    renderComposerFileReferences();
+    input.focus();
+    input.setSelectionRange(draft.selectionStart, draft.selectionEnd, draft.selectionDirection);
+}
+function reconcileRestoredComposer(restoreSelected) {
+    if (!restoredComposerTarget && parkedComposerDrafts.size === 0)
+        return;
+    const snapshot = store.snapshot();
+    const owner = restoredComposerTarget;
+    if (owner) {
+        const available = canRestoreComposerTarget(snapshot, owner);
+        if (available && snapshot.selectedSessionId === owner.sessionId) {
+            if (owner.upstreamSessionId === undefined)
+                restoredComposerTarget = composerTarget(snapshot);
+        }
+        else {
+            if (available)
+                parkComposerDraft(readComposerDraft(owner));
+            restoredComposerTarget = undefined;
+            elements.composerInput.value = "";
+            composerFileReferences = [];
+            renderComposerFileReferences();
+        }
+    }
+    for (const [sessionId, draft] of parkedComposerDrafts) {
+        if (!canRestoreComposerTarget(snapshot, draft.target))
+            parkedComposerDrafts.delete(sessionId);
+    }
+    const selectedDraft = restoreSelected ? parkedComposerDrafts.get(snapshot.selectedSessionId) : undefined;
+    if (selectedDraft && !elements.composerInput.value && !composerFileReferences.length) {
+        parkedComposerDrafts.delete(snapshot.selectedSessionId);
+        restoreComposerDraft(selectedDraft, snapshot);
+    }
+}
+async function switchLanguage() {
+    if (!initialized || changingLanguage || submittingDraft)
+        return;
+    changingLanguage = true;
+    elements.languageToggle.disabled = true;
+    elements.send.disabled = true;
+    const input = elements.composerInput;
+    input.readOnly = true;
+    try {
+        saveLocalePreference(LANGUAGE_SWITCH[locale].lang);
+        await window.pspore.reloadLanguage({
+            active: readComposerDraft(composerTarget(store.snapshot())),
+            parked: [...parkedComposerDrafts.values()],
+        });
+    }
+    catch (error) {
+        saveLocalePreference(locale);
+        changingLanguage = false;
+        input.readOnly = false;
+        store.setNotice(commandErrorMessage(error));
+        render();
+    }
 }
 function playIntroOnce() {
     if (introPlayed)
@@ -424,12 +524,7 @@ function bindStaticActions() {
         syncResponsivePanels(false);
         scheduleResizeReflow();
     });
-    elements.languageToggle.addEventListener("click", () => {
-        saveLocalePreference(locale === "en" ? "zh-CN" : "en");
-        // Every label is written once at load; a reload rebuilds them all from the
-        // daemon's state instead of re-rendering each one in place.
-        window.location.reload();
-    });
+    elements.languageToggle.addEventListener("click", () => void switchLanguage());
     elements.themeToggle.addEventListener("click", () => {
         const theme = document.documentElement.dataset["theme"] === "light" ? "dark" : "light";
         applyTheme(theme);
@@ -1086,7 +1181,7 @@ function trapDialogFocus(event, container) {
     }
 }
 async function submitComposer() {
-    if (submittingDraft)
+    if (submittingDraft || changingLanguage)
         return;
     const draft = elements.composerInput.value;
     const fileReferences = composerFileReferences;
@@ -1102,6 +1197,7 @@ async function submitComposer() {
     if (!text)
         return;
     const snapshot = store.snapshot();
+    const target = restoredComposerTarget ? composerTarget(snapshot) : undefined;
     if (!canSendDraft(snapshot)) {
         store.setNotice(t("草稿已保留。本地助手连接后即可发送。"));
         render();
@@ -1126,15 +1222,20 @@ async function submitComposer() {
         await perform(t("发送到 {value}", { value: intent.target === "agent" ? intent.agentId : shortId(intent.sessionId) }), command, () => {
             if (elements.composerInput.value !== draft || composerFileReferences !== fileReferences)
                 return;
+            restoredComposerTarget = undefined;
             elements.composerInput.value = "";
             composerFileReferences = [];
             renderComposerFileReferences();
             elements.composerInput.focus();
-        });
+        }, target ? () => {
+            const current = store.snapshot();
+            return current.selectedSessionId === target.sessionId && canRestoreComposerTarget(current, target);
+        } : undefined);
     }
     finally {
         submittingDraft = false;
         elements.send.disabled = !canSendDraft(store.snapshot());
+        elements.languageToggle.disabled = false;
     }
 }
 function canSendDraft(snapshot) {
@@ -1142,11 +1243,11 @@ function canSendDraft(snapshot) {
     return connection.phase === "connected" && connection.instanceId !== undefined
         && connection.instanceId === kernel.daemon.instanceId;
 }
-async function perform(pendingNotice, command, onSuccess) {
+async function perform(pendingNotice, command, onSuccess, canRetry) {
     store.setNotice(t("正在{pendingNotice}…", { pendingNotice }));
     render();
     try {
-        const result = await dispatchAcrossReconnect(command);
+        const result = await dispatchAcrossReconnect(command, canRetry);
         store.setNotice(t("{pendingNotice}：完成", { pendingNotice }));
         await onSuccess?.(result);
     }
@@ -1165,7 +1266,7 @@ function commandErrorMessage(error) {
  * retried: the bridge raises it before writing anything to the socket, so the
  * retry cannot duplicate a command the daemon already ran.
  */
-async function dispatchAcrossReconnect(command) {
+async function dispatchAcrossReconnect(command, canRetry) {
     try {
         return await window.pspore.dispatch(command);
     }
@@ -1175,7 +1276,7 @@ async function dispatchAcrossReconnect(command) {
             throw error;
         store.setNotice(t("守护进程正在重连，命令将在连接恢复后发送…"));
         render();
-        if (!(await waitForConnection()))
+        if (!(await waitForConnection()) || canRetry?.() === false)
             throw error;
         return window.pspore.dispatch(command);
     }
@@ -1578,7 +1679,8 @@ function renderConversation(snapshot) {
         ? t("向 {value} 发送消息…", { value: child?.id ?? shortId(snapshot.selectedSessionId) })
         : t("可以先写草稿，连接后即可发送…");
     const connected = snapshot.stableConnection.phase === "connected";
-    elements.send.disabled = !canSend || submittingDraft;
+    elements.send.disabled = !canSend || submittingDraft || changingLanguage;
+    elements.languageToggle.disabled = submittingDraft || changingLanguage;
     elements.abort.disabled = !connected || (!child && session?.status !== "running");
     const compacting = session?.compaction?.status === "running";
     elements.compact.disabled = !connected || Boolean(child) || !session || compacting;

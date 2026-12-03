@@ -1,7 +1,7 @@
 import type { RuntimeMessage } from "../../domain/runtime.js";
 import type { KernelState } from "../../kernel/state.js";
 import { type CoworkActivity } from "../../ui/shared/activity.js";
-import type { DesktopBootstrap, DesktopConnectionState, DesktopFrame } from "../ipc-contract.js";
+import type { DesktopBootstrap, DesktopComposerTarget, DesktopConnectionState, DesktopFrame } from "../ipc-contract.js";
 export type DesktopActivity = CoworkActivity;
 /**
  * A reconnect that resolves inside this window is invisible to the user. Long
@@ -55,6 +55,8 @@ export declare class DesktopStore {
         messages: readonly RuntimeMessage[];
     }): boolean;
     selectSession(id: string): void;
+    restoreComposerTarget(target: DesktopComposerTarget): boolean;
     setNotice(notice: string): void;
 }
+export declare function canRestoreComposerTarget(snapshot: DesktopStoreSnapshot, target: DesktopComposerTarget): boolean;
 //# sourceMappingURL=store.d.ts.map

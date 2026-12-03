@@ -7,7 +7,7 @@ import { PI_VERSION, PSPORE_VERSION } from "../version.js";
 import { decodeLocalPathRequest, resolveLocalPath } from "./local-path.js";
 import { openLocalItem, revealLocalItem } from "./system-open.js";
 import { DesktopNotifications, openNotificationTarget } from "./desktop-notifications.js";
-import { DAEMON_NOT_CONNECTED_MESSAGE, DESKTOP_AGENT_UPGRADE_CHANNEL, DESKTOP_ARTICLE_EXPORT_CHANNEL, DESKTOP_OPEN_LOCAL_PATH_CHANNEL, DESKTOP_BOOTSTRAP_CHANNEL, DESKTOP_SESSION_SELECTED_CHANNEL, DESKTOP_RETRY_STARTUP_CHANNEL, DESKTOP_DISPATCH_CHANNEL, DESKTOP_FRAME_CHANNEL, DESKTOP_INDEXING_GET_CHANNEL, DESKTOP_ATTACH_CHANNEL, DESKTOP_INDEXING_PICK_CHANNEL, decodeAttachmentKind, decodeAgentInstanceId, decodeSelectedSession, DESKTOP_INDEXING_SAVE_CHANNEL, DESKTOP_SETTINGS_GET_CHANNEL, DESKTOP_SETTINGS_SAVE_CHANNEL, decodeArticleExportRequest, decodeDesktopIndexingSettingsUpdate, decodeDesktopLlmSettingsUpdate, } from "./ipc-contract.js";
+import { DAEMON_NOT_CONNECTED_MESSAGE, DESKTOP_AGENT_UPGRADE_CHANNEL, DESKTOP_ARTICLE_EXPORT_CHANNEL, DESKTOP_OPEN_LOCAL_PATH_CHANNEL, DESKTOP_BOOTSTRAP_CHANNEL, DESKTOP_LANGUAGE_RELOAD_CHANNEL, DESKTOP_SESSION_SELECTED_CHANNEL, DESKTOP_RETRY_STARTUP_CHANNEL, DESKTOP_DISPATCH_CHANNEL, DESKTOP_FRAME_CHANNEL, DESKTOP_INDEXING_GET_CHANNEL, DESKTOP_ATTACH_CHANNEL, DESKTOP_INDEXING_PICK_CHANNEL, decodeAttachmentKind, decodeDesktopLanguageReload, decodeAgentInstanceId, decodeSelectedSession, DESKTOP_INDEXING_SAVE_CHANNEL, DESKTOP_SETTINGS_GET_CHANNEL, DESKTOP_SETTINGS_SAVE_CHANNEL, decodeArticleExportRequest, decodeDesktopIndexingSettingsUpdate, decodeDesktopLlmSettingsUpdate, } from "./ipc-contract.js";
 import { MIN_ARTICLE_WIDTH, MIN_CONVERSATION_WIDTH } from "./renderer/article-split.js";
 import { DESKTOP_CSP, desktopWindowOptions, isTrustedRendererUrl } from "./security.js";
 import { hardenWindow } from "./window-security.js";
@@ -296,7 +296,10 @@ function showMaximized(target) {
         target.show();
 }
 function installIpc(target) {
+    let pendingLanguageReload;
+    target.webContents.once("destroyed", () => { pendingLanguageReload = undefined; });
     ipcMain.removeHandler(DESKTOP_BOOTSTRAP_CHANNEL);
+    ipcMain.removeHandler(DESKTOP_LANGUAGE_RELOAD_CHANNEL);
     ipcMain.removeHandler(DESKTOP_SESSION_SELECTED_CHANNEL);
     ipcMain.removeHandler(DESKTOP_RETRY_STARTUP_CHANNEL);
     ipcMain.removeHandler(DESKTOP_AGENT_UPGRADE_CHANNEL);
@@ -311,13 +314,32 @@ function installIpc(target) {
     ipcMain.removeHandler(DESKTOP_OPEN_LOCAL_PATH_CHANNEL);
     ipcMain.handle(DESKTOP_BOOTSTRAP_CHANNEL, (event, reportedLocale) => {
         assertTrustedSender(event, target.webContents);
+        if (event.senderFrame !== target.webContents.mainFrame)
+            throw new Error("Rejected bootstrap from an untrusted frame");
+        const languageReload = pendingLanguageReload;
+        pendingLanguageReload = undefined;
         // The window owns the language choice; dialogs and messages from here follow it.
         const previous = interfaceLocale();
         const next = setInterfaceLocale(reportedLocale);
         if (next && next !== previous)
             void rememberLocale(app.getPath("userData"), next);
         notifications?.updateLocale();
-        return { ...desktopBootstrap(), places: desktopPlaces() };
+        return { ...desktopBootstrap(), places: desktopPlaces(), ...(languageReload ? { languageReload } : {}) };
+    });
+    ipcMain.handle(DESKTOP_LANGUAGE_RELOAD_CHANNEL, (event, state) => {
+        assertTrustedSender(event, target.webContents);
+        if (event.senderFrame !== target.webContents.mainFrame)
+            throw new Error("Rejected language reload from an untrusted frame");
+        if (pendingLanguageReload)
+            return;
+        pendingLanguageReload = decodeDesktopLanguageReload(state);
+        try {
+            target.webContents.reload();
+        }
+        catch (error) {
+            pendingLanguageReload = undefined;
+            throw error;
+        }
     });
     ipcMain.handle(DESKTOP_SESSION_SELECTED_CHANNEL, (event, sessionId) => {
         assertTrustedSender(event, target.webContents);
@@ -1239,6 +1261,7 @@ function assertSmokeReport(report, fixture) {
         "openLocalPath",
         "pickAttachments",
         "pickIndexDirectory",
+        "reloadLanguage",
         "reportSelectedSession",
         "retryStartup",
         "saveIndexing",

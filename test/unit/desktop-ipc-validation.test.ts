@@ -5,6 +5,7 @@ import { initialKernelState } from "../../src/kernel/state.js";
 import {
   decodeAgentInstanceId,
   decodeDesktopCommand,
+  decodeDesktopLanguageReload,
   decodeDesktopLlmSettingsUpdate,
   decodeSelectedSession,
   toProtocolInvocation,
@@ -21,6 +22,31 @@ test("workspace selection reports accept only bounded session identifiers", () =
   assert.equal(decodeSelectedSession("run:job-1"), "run:job-1");
   for (const input of [undefined, "", "a\n", "a".repeat(129), { sessionId: "main" }]) {
     assert.throws(() => decodeSelectedSession(input), /selected session/);
+  }
+});
+
+test("a language reload accepts only a bounded composer handoff and preserves its exact contents", () => {
+  const handoff = {
+    target: { sessionId: "main", upstreamSessionId: "original-transcript" },
+    text: " draft across two lines\n第二行 ",
+    attachments: [{ path: "/tmp/QA 文件.txt", kind: "file" }, { path: "C:\\QA\\目录", kind: "directory" }],
+    selectionStart: 1,
+    selectionEnd: 8,
+    selectionDirection: "backward",
+  };
+  const reload = { active: handoff, parked: [handoff] };
+  assert.deepEqual(decodeDesktopLanguageReload(reload), reload);
+  const empty = { ...handoff, target: { sessionId: "main" }, text: "", attachments: [], selectionStart: 0, selectionEnd: 0 };
+  assert.deepEqual(decodeDesktopLanguageReload({ active: empty, parked: [] }), { active: empty, parked: [] });
+  for (const invalid of [
+    { selectionStart: 9 },
+    { selectionEnd: handoff.text.length + 1 },
+    { selectionDirection: "left" },
+    { attachments: [{ path: "/tmp/test", kind: "symlink" }] },
+    { text: "x".repeat(65_537) },
+    { target: { sessionId: "main", upstreamSessionId: "", extra: true } },
+  ]) {
+    assert.throws(() => decodeDesktopLanguageReload({ active: { ...handoff, ...invalid }, parked: [] }));
   }
 });
 

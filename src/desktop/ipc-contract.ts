@@ -16,6 +16,7 @@ import {
 import type { DesktopLocale } from "./i18n.js";
 
 export const DESKTOP_BOOTSTRAP_CHANNEL = "pspore:desktop:bootstrap";
+export const DESKTOP_LANGUAGE_RELOAD_CHANNEL = "pspore:desktop:language:reload";
 export const DESKTOP_SESSION_SELECTED_CHANNEL = "pspore:desktop:session:selected";
 export const DESKTOP_RETRY_STARTUP_CHANNEL = "pspore:desktop:startup:retry";
 export const DESKTOP_AGENT_UPGRADE_CHANNEL = "pspore:desktop:agent:upgrade";
@@ -80,6 +81,7 @@ export interface DesktopBootstrap {
    * can resolve them, so the daemon bridge leaves it out.
    */
   places?: DesktopPlaces;
+  languageReload?: DesktopLanguageReload;
 }
 
 export interface DesktopPlaces {
@@ -92,6 +94,26 @@ export interface DesktopPlaces {
 export interface DesktopAttachment {
   path: string;
   kind: "file" | "directory";
+}
+
+export interface DesktopComposerTarget {
+  sessionId: string;
+  upstreamSessionId?: string;
+}
+
+export interface DesktopComposerDraft {
+  target: DesktopComposerTarget;
+  text: string;
+  attachments: DesktopAttachment[];
+  selectionStart: number;
+  selectionEnd: number;
+  selectionDirection: "forward" | "backward" | "none";
+}
+
+/** Transient composer state for the one reload triggered by a language switch. */
+export interface DesktopLanguageReload {
+  active: DesktopComposerDraft;
+  parked: DesktopComposerDraft[];
 }
 
 export function decodeAttachmentKind(value: unknown): DesktopAttachment["kind"] {
@@ -167,6 +189,7 @@ export interface DesktopProtocolInvocation {
 export interface DesktopApi {
   /** Reports the window's interface language, which main-process dialogs follow. */
   bootstrap(locale?: DesktopLocale): Promise<DesktopBootstrap>;
+  reloadLanguage(state: DesktopLanguageReload): Promise<void>;
   reportSelectedSession(sessionId: string): Promise<void>;
   retryStartup(): Promise<void>;
   upgradeAgent(instanceId: string): Promise<void>;
@@ -571,6 +594,46 @@ export function decodeArticleExportRequest(value: unknown): ArticleExportRequest
 
 export function decodeSelectedSession(value: unknown): string {
   return identifier(value, "selected session");
+}
+
+export function decodeDesktopLanguageReload(value: unknown): DesktopLanguageReload {
+  const input = object(value, "language reload");
+  exactKeys(input, ["active", "parked"], "language reload");
+  const parked = input["parked"];
+  if (!Array.isArray(parked) || parked.length > 32) throw new Error("Invalid parked language reload drafts");
+  return { active: decodeDesktopComposerDraft(input["active"]), parked: parked.map(decodeDesktopComposerDraft) };
+}
+
+function decodeDesktopComposerDraft(value: unknown): DesktopComposerDraft {
+  const input = object(value, "composer draft");
+  exactKeys(input, ["target", "text", "attachments", "selectionStart", "selectionEnd", "selectionDirection"], "composer draft");
+  const target = object(input["target"], "language reload target");
+  exactKeys(target, ["sessionId", "upstreamSessionId"], "language reload target", ["upstreamSessionId"]);
+  const text = input["text"];
+  if (typeof text !== "string" || text.length > 65_536) throw new Error("Invalid language reload draft text");
+  const selectionStart = nonNegativeInteger(input["selectionStart"], "language reload selection start", text.length);
+  const selectionEnd = nonNegativeInteger(input["selectionEnd"], "language reload selection end", text.length);
+  if (selectionStart > selectionEnd) throw new Error("Invalid language reload selection range");
+  const attachments = input["attachments"];
+  if (!Array.isArray(attachments) || attachments.length > 32) throw new Error("Invalid language reload attachments");
+  return {
+    target: {
+      sessionId: decodeSelectedSession(target["sessionId"]),
+      ...(target["upstreamSessionId"] === undefined ? {} : { upstreamSessionId: identifier(target["upstreamSessionId"], "transcript ID") }),
+    },
+    text,
+    attachments: attachments.map((value) => {
+      const entry = object(value, "language reload attachment");
+      exactKeys(entry, ["path", "kind"], "language reload attachment");
+      return {
+        path: boundedString(entry["path"], "language reload attachment path", 4_096),
+        kind: decodeAttachmentKind(entry["kind"]),
+      };
+    }),
+    selectionStart,
+    selectionEnd,
+    selectionDirection: enumeration(input["selectionDirection"], ["forward", "backward", "none"], "language reload selection direction"),
+  };
 }
 
 export function decodeAgentInstanceId(value: unknown): string {

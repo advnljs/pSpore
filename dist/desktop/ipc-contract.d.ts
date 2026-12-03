@@ -4,6 +4,7 @@ import { type IndexingSettings, type IndexingSettingsUpdate } from "../settings/
 import { type LlmSettings, type LlmSettingsUpdate, type ModelApi, type ThinkingLevel } from "../settings/llm-settings.js";
 import type { DesktopLocale } from "./i18n.js";
 export declare const DESKTOP_BOOTSTRAP_CHANNEL = "pspore:desktop:bootstrap";
+export declare const DESKTOP_LANGUAGE_RELOAD_CHANNEL = "pspore:desktop:language:reload";
 export declare const DESKTOP_SESSION_SELECTED_CHANNEL = "pspore:desktop:session:selected";
 export declare const DESKTOP_RETRY_STARTUP_CHANNEL = "pspore:desktop:startup:retry";
 export declare const DESKTOP_AGENT_UPGRADE_CHANNEL = "pspore:desktop:agent:upgrade";
@@ -60,6 +61,7 @@ export interface DesktopBootstrap {
      * can resolve them, so the daemon bridge leaves it out.
      */
     places?: DesktopPlaces;
+    languageReload?: DesktopLanguageReload;
 }
 export interface DesktopPlaces {
     /** The user's desktop directory, wherever this system keeps it. */
@@ -70,6 +72,23 @@ export interface DesktopPlaces {
 export interface DesktopAttachment {
     path: string;
     kind: "file" | "directory";
+}
+export interface DesktopComposerTarget {
+    sessionId: string;
+    upstreamSessionId?: string;
+}
+export interface DesktopComposerDraft {
+    target: DesktopComposerTarget;
+    text: string;
+    attachments: DesktopAttachment[];
+    selectionStart: number;
+    selectionEnd: number;
+    selectionDirection: "forward" | "backward" | "none";
+}
+/** Transient composer state for the one reload triggered by a language switch. */
+export interface DesktopLanguageReload {
+    active: DesktopComposerDraft;
+    parked: DesktopComposerDraft[];
 }
 export declare function decodeAttachmentKind(value: unknown): DesktopAttachment["kind"];
 export type DesktopFrame = {
@@ -240,6 +259,7 @@ export interface DesktopProtocolInvocation {
 export interface DesktopApi {
     /** Reports the window's interface language, which main-process dialogs follow. */
     bootstrap(locale?: DesktopLocale): Promise<DesktopBootstrap>;
+    reloadLanguage(state: DesktopLanguageReload): Promise<void>;
     reportSelectedSession(sessionId: string): Promise<void>;
     retryStartup(): Promise<void>;
     upgradeAgent(instanceId: string): Promise<void>;
@@ -296,5 +316,6 @@ export declare function toProtocolInvocation(command: DesktopCommand, paths: {
 }): DesktopProtocolInvocation;
 export declare function decodeArticleExportRequest(value: unknown): ArticleExportRequest;
 export declare function decodeSelectedSession(value: unknown): string;
+export declare function decodeDesktopLanguageReload(value: unknown): DesktopLanguageReload;
 export declare function decodeAgentInstanceId(value: unknown): string;
 //# sourceMappingURL=ipc-contract.d.ts.map
