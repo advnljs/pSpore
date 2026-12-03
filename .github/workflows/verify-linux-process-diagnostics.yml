@@ -19,9 +19,8 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci --ignore-scripts
-      - run: npm run check
-      - run: git diff --exit-code -- dist
+      - id: install
+        run: npm ci --ignore-scripts
       - name: Verify policy and Linux process diagnostics
         shell: bash
         run: |
@@ -30,6 +29,7 @@ jobs:
           node --import tsx .qa-linux-diagnostics/policy-probe.mjs | tee qa-evidence/policy.txt
           node --import tsx .qa-linux-diagnostics/adapter-probe.mjs noninteractive | tee qa-evidence/noninteractive.json
       - name: Verify fixed sudo operation using the runner policy
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -42,6 +42,11 @@ jobs:
           timeout --signal=TERM 35s /usr/bin/script --quiet --return --command \
             'node --import tsx .qa-linux-diagnostics/adapter-probe.mjs administrator' /dev/null \
             | tr -d '\r' | tee qa-evidence/administrator.json
+      - id: check
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run check
+      - if: ${{ !cancelled() && steps.check.outcome == 'success' }}
+        run: git diff --exit-code -- dist
       - uses: actions/upload-artifact@v4
         if: always()
         with:
