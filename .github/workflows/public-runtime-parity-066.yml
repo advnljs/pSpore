@@ -1,0 +1,51 @@
+name: 0.1.66 official runtime byte parity
+
+on:
+  push:
+    branches: ['codex/public-runtime-parity-066']
+
+permissions:
+  contents: read
+
+jobs:
+  runtime-parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - name: Download published packages and reproduce the frozen npm candidate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/pspore-parity.XXXXXXXX")
+          mkdir "$work/downloads" "$work/pack" "$GITHUB_WORKSPACE/runtime-evidence"
+          echo "PARITY_WORK=$work" >> "$GITHUB_ENV"
+          expected=d2ab0bdd52d0cb44941a68aa58b82ac0c0096cd1
+          [[ "$(git ls-remote --tags origin 'refs/tags/v0.1.66^{}' | awk '{print $1}')" == "$expected" ]]
+          [[ "$(git rev-parse 'v0.1.66^{commit}')" == "$expected" ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/v0.1.66" > "$work/release.json"
+          patterns=()
+          for stem in windows-x64-pspore-desktop-0.1.66 windows-x64-pspore-desktop-0.1.66-overlay linux-x64-pspore-desktop-0.1.66 linux-arm64-pspore-desktop-0.1.66; do
+            patterns+=(--pattern "$stem.zip" --pattern "$stem.zip.sha256")
+          done
+          gh release download v0.1.66 --dir "$work/downloads" "${patterns[@]}"
+          bash scripts/qa-public-runtime/pack.sh "$work/pack" | tee runtime-evidence/npm-pack.log
+      - name: Verify every application script and the platform-specific packaging
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/qa-public-runtime/compare.py "$PARITY_WORK/downloads" "$PARITY_WORK/pack/p-spore-0.1.66.tgz" "$PARITY_WORK/release.json" runtime-evidence/verified-files.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pspore-066-official-runtime-parity
+          path: runtime-evidence/
+          retention-days: 5
