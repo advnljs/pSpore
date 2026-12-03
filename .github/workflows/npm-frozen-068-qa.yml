@@ -3,7 +3,7 @@ name: 0.1.68 frozen npm archive acceptance
 on:
   push:
     branches: ['codex/npm-frozen-068-qa']
-    paths: ['scripts/qa-npm-068/**']
+    paths: ['scripts/qa-npm-068/**', '.github/workflows/npm-frozen-068-qa.yml']
 
 permissions:
   contents: read
@@ -68,7 +68,8 @@ jobs:
           (cd "$(dirname "$archive")" && sha256sum --check "$(basename "$archive").sha256")
           bash scripts/qa-npm-068/systemd-run.sh bash scripts/qa-npm-068/verify.sh "$archive" \
             2>&1 | tee qa-evidence/ubuntu/npm-install.txt
-          version=$(sed -n '/^pSpore 0\.1\.67 (/p' qa-evidence/ubuntu/npm-install.txt)
+          expected=$(node -p 'require("./package.json").version')
+          version=$(awk -v expected="$expected" '$1 == "pSpore" && $2 == expected && $3 == "(Pi" {print}' qa-evidence/ubuntu/npm-install.txt)
           test -n "$version"
           sed -n '/^{"status": "passed",/p' qa-evidence/ubuntu/npm-install.txt |
             jq -e --arg version "$version" 'del(.session,.uid) + {version:$version,commands:["p-spore","pspore"],installedFiles:704,cleanup:true}' |
