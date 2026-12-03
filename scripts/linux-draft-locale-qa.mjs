@@ -89,16 +89,20 @@ function provider() {
 }
 
 async function shell() {
-  assert.equal(process.platform, "linux", "Run Linux GUI QA on the Linux runner");
-  assert.ok(process.env.DISPLAY, "Use xvfb-run on the runner");
   const [mode, requestedDist] = process.argv.slice(2);
-  assert.ok(["baseline", "candidate"].includes(mode));
-  const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const bootstrapOnly = mode === "--bootstrap-only";
+  assert.ok(bootstrapOnly || ["baseline", "candidate"].includes(mode));
+  if (!bootstrapOnly) {
+    assert.equal(process.platform, "linux", "Run Linux GUI QA on the Linux runner");
+    assert.ok(process.env.DISPLAY, "Use xvfb-run on the runner");
+  }
+  const repo = resolve(process.env.PSPORE_LANGUAGE_QA_REPO ?? join(dirname(fileURLToPath(import.meta.url)), ".."));
   const checkoutDist = resolve(requestedDist ?? join(repo, "dist"));
   const evidence = resolve(process.env.PSPORE_LANGUAGE_QA_EVIDENCE ?? "./language-draft-evidence", mode);
   const scratch = await mkdtemp(join(tmpdir(), "psdlg."));
   const home = join(scratch, "h"), dist = join(scratch, "dist");
   const fixturePath = join(scratch, "synthetic reference.txt");
+  const secondFixturePath = join(scratch, "synthetic second reference.txt");
   const { server, messages } = provider();
   const report = { mode, source: checkoutDist, versions: {}, releaseRendererSha256: "", observations: {} };
   let daemon, daemonRun, electron, electronRun;
@@ -115,18 +119,25 @@ async function shell() {
     assert.equal(await realpath(dirname(isolatedService)), join(await realpath(scratch), "dist", "service"));
     assert.ok((await lstat(isolatedService)).isFile(), "The copied service module must be regular");
     assert.equal(sha256(await readFile(isolatedService)), originalServiceHash);
+    const stagedOriginal = join(dirname(isolatedService), "qa-original-user-service.js");
+    await rename(isolatedService, stagedOriginal);
     await writeFile(stagedReplacement, `
-      // QA-only process supervisor stub. A real Agent supplied by the harness
-      // is already listening on the private home socket.
-      export function createUserService() { return { async ensureRunning() { return { active: true }; } }; }
+      export * from "./qa-original-user-service.js";
+      import { createUserService as createRealUserService } from "./qa-original-user-service.js";
+      // Only Electron skips creating a systemd unit. The separately spawned
+      // Agent already owns the private socket and uses the original module.
+      export function createUserService(...args) {
+        if (!process.versions.electron) return createRealUserService(...args);
+        return { async ensureRunning() { return { active: true }; } };
+      }
     `, { flag: "wx" });
     await rename(stagedReplacement, isolatedService);
     assert.equal(sha256(await readFile(sourceService)), originalServiceHash);
     report.isolation = { supervisorStubInTemporaryCopy: true, sourceServiceSha256: originalServiceHash };
     await writeFile(fixturePath, "This is a synthetic path-only desktop attachment.\n");
+    await writeFile(secondFixturePath, "This is the second test's separate file.\n");
     report.releaseRendererSha256 = sha256(await readFile(join(dist, "desktop/renderer/renderer.js")));
 
-    await new Promise((resolve, reject) => server.listen(0, "127.0.0.1", resolve).once("error", reject));
     const env = { ...process.env, PSPORE_HOME: home, PI_OFFLINE: "1", NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" };
     const entry = join(dist, "cli/main.js");
     async function cli(args, input) {
@@ -136,6 +147,21 @@ async function shell() {
     }
     report.versions.cli = await cli(["version"]);
     await cli(["init"]);
+    if (bootstrapOnly) {
+      const config = await cli(["config", "show"]);
+      assert.match(config, /^Provider:/m);
+      const result = await run(process.execPath, ["--input-type=module", "-e", `
+        import assert from "node:assert/strict";
+        import {runUserDaemon, createUserService} from ${JSON.stringify(pathToFileURL(isolatedService).href)};
+        assert.equal(typeof createUserService, "function");
+        assert.equal(await runUserDaemon(process.argv[1], [], async (home) => { assert.equal(home,process.argv[1]); return 42; }), 42);
+      `, home], { cwd: scratch, env, timeout: 30_000 });
+      assert.equal(result.stderr, "");
+      report.results = "bootstrap-passed";
+      console.log(report.results);
+      return;
+    }
+    await new Promise((resolve, reject) => server.listen(0, "127.0.0.1", resolve).once("error", reject));
     await cli(["config", "set", "custom-openai", model, `http://127.0.0.1:${server.address().port}/v1`, "chat", "off"]);
     await cli(["config", "key"], "qa-only-placeholder\n");
 
@@ -166,7 +192,7 @@ async function shell() {
     ];
     electron = spawn(electronBin, args, {
       cwd: scratch, stdio: ["ignore", "pipe", "pipe"],
-      env: { ...env, QA_DRAFT_RUN: JSON.stringify({ evidence, fixturePath, side: side.id, mode }) },
+      env: { ...env, QA_DRAFT_RUN: JSON.stringify({ evidence, fixturePath, secondFixturePath, side: side.id, mode }) },
     });
     electronRun = collect(electron);
     const [code] = await Promise.race([
@@ -216,8 +242,9 @@ async function shell() {
 async function desktop() {
   const { app, BrowserWindow, ipcMain } = await import("electron");
   const { DESKTOP_DISPATCH_CHANNEL } = await import("./dist/desktop/ipc-contract.js");
-  const { evidence, fixturePath, side, mode } = JSON.parse(process.env.QA_DRAFT_RUN);
+  const { evidence, fixturePath, secondFixturePath, side, mode } = JSON.parse(process.env.QA_DRAFT_RUN);
   const draft = marker + "\n第二行，保留原文";
+  const secondDraft = marker + "_SECOND_UNSENT\n第二个侧栏草稿";
   const observed = [];
   const report = { mode, side, expected: { draft, fixturePath }, observed };
   let window;
@@ -267,30 +294,52 @@ async function desktop() {
       }
     }
 
+    async function typeDraft(text) {
+      await click("#composer-input");
+      await waitFor(() => evaluate("document.activeElement?.id === 'composer-input' && document.hasFocus()"), "composer focus");
+      await contents.insertText(text);
+      await waitFor(async () => (await snapshot()).draft === text, "the input text");
+    }
+
+    async function dropAttachment(path) {
+      const point = await evaluate(`(() => {
+        const rect = document.querySelector('#composer-form').getBoundingClientRect();
+        return {x: rect.x + rect.width / 2, y: rect.y + Math.min(44, rect.height / 2)};
+      })()`);
+      const data = {
+        items: [{ mimeType: "text/uri-list", data: pathToFileURL(path).href }],
+        files: [path], dragOperationsMask: 1,
+      };
+      if (!contents.debugger.isAttached()) contents.debugger.attach("1.3");
+      for (const type of ["dragEnter", "dragOver", "drop"]) {
+        await contents.debugger.sendCommand("Input.dispatchDragEvent", { type, ...point, data });
+      }
+      await waitFor(async () => (await snapshot()).references[0] === path, "the attachment chip");
+    }
+
+    async function pressEnter() {
+      await click("#composer-input");
+      await waitFor(() => evaluate("document.activeElement?.id === 'composer-input' && document.hasFocus()"), "composer focus before Enter");
+      await evaluate(`(() => {
+        const input = document.querySelector('#composer-input');
+        delete input.dataset.qaEnter;
+        input.addEventListener('keyup', event => {
+          if (event.key === 'Enter' && event.isTrusted) input.dataset.qaEnter = 'true';
+        }, { once: true });
+      })()`);
+      contents.sendInputEvent({ type: "keyDown", keyCode: "Enter" });
+      contents.sendInputEvent({ type: "keyUp", keyCode: "Enter" });
+      await waitFor(() => evaluate("document.querySelector('#composer-input').dataset.qaEnter === 'true'"), "trusted Enter");
+    }
+
     await waitFor(async () => {
       const info = await snapshot();
       return info.width === 1920 && info.height === 1080;
     }, "the 1920×1080 viewport");
     await click("#session-list .session-item", sideTitle);
     await waitFor(async () => (await snapshot()).selected === sideTitle, "the non-main session");
-    await click("#composer-input");
-    await waitFor(() => evaluate("document.activeElement?.id === 'composer-input' && document.hasFocus()"), "composer focus");
-    await contents.insertText(draft);
-    await waitFor(async () => (await snapshot()).draft === draft, "the input text");
-
-    const point = await evaluate(`(() => {
-      const rect = document.querySelector('#composer-form').getBoundingClientRect();
-      return {x: rect.x + rect.width / 2, y: rect.y + Math.min(44, rect.height / 2)};
-    })()`);
-    const data = {
-      items: [{ mimeType: "text/uri-list", data: pathToFileURL(fixturePath).href }],
-      files: [fixturePath], dragOperationsMask: 1,
-    };
-    contents.debugger.attach("1.3");
-    for (const type of ["dragEnter", "dragOver", "drop"]) {
-      await contents.debugger.sendCommand("Input.dispatchDragEvent", { type, ...point, data });
-    }
-    await waitFor(async () => (await snapshot()).references[0] === fixturePath, "the attachment chip");
+    await typeDraft(draft);
+    await dropAttachment(fixturePath);
     report.before = await snapshot();
     assert.deepEqual(report.before.references, [fixturePath]);
     await writeFile(join(evidence, "before.png"), (await contents.capturePage()).toPNG());
@@ -310,12 +359,9 @@ async function desktop() {
     if (mode === "baseline") {
       assert.equal(report.after.draft, "");
       assert.deepEqual(report.after.references, []);
-      assert.notEqual(report.after.selected, sideTitle);
-      await click("#composer-input");
-      contents.sendInputEvent({ type: "keyDown", keyCode: "Enter" });
-      contents.sendInputEvent({ type: "keyUp", keyCode: "Enter" });
+      await pressEnter();
       await delay(350);
-      assert.deepEqual(observed, [], "The empty main composer dispatched a prompt");
+      assert.deepEqual(observed, [], "The empty composer dispatched a prompt");
     } else {
       for (const state of [report.after, await switchLocale()]) {
         assert.equal(state.selected, sideTitle, "Reload changed the owner of the draft");
@@ -323,14 +369,37 @@ async function desktop() {
         assert.deepEqual(state.references, [fixturePath]);
       }
       assert.deepEqual(observed, []);
-      await click("#composer-input");
-      contents.sendInputEvent({ type: "keyDown", keyCode: "Enter" });
-      contents.sendInputEvent({ type: "keyUp", keyCode: "Enter" });
+      await pressEnter();
       await waitFor(() => evaluate("document.body.textContent.includes(" + JSON.stringify(answer) + ")"), "the real model reply");
       assert.equal(observed.length, 1);
       assert.equal(observed[0].sessionId, side);
       assert.equal(observed[0].text, draft + "\n\n@" + JSON.stringify(fixturePath));
-      assert.equal((await snapshot()).draft, "");
+      await waitFor(async () => (await snapshot()).draft === "", "the first sent draft cleared");
+
+      await typeDraft(secondDraft);
+      await dropAttachment(secondFixturePath);
+      const restored = await switchLocale();
+      report.followUp = { restored };
+      assert.equal(restored.selected, sideTitle);
+      assert.equal(restored.draft, secondDraft);
+      assert.deepEqual(restored.references, [secondFixturePath]);
+
+      await click("#session-list .session-item", mainTitle);
+      await waitFor(async () => (await snapshot()).selected === mainTitle, "main selected");
+      report.followUp.main = await snapshot();
+      assert.equal(report.followUp.main.draft, "", "The side draft appeared in main");
+      assert.deepEqual(report.followUp.main.references, [], "The side attachment appeared in main");
+      await pressEnter();
+      await delay(350);
+      assert.equal(observed.length, 1, "The empty main composer dispatched another prompt");
+
+      await click("#session-list .session-item", sideTitle);
+      await waitFor(async () => (await snapshot()).selected === sideTitle, "original side selected again");
+      report.followUp.returned = await snapshot();
+      assert.equal(report.followUp.returned.draft, secondDraft);
+      assert.deepEqual(report.followUp.returned.references, [secondFixturePath]);
+      assert.equal(observed.length, 1, "Returning to the side automatically sent the second draft");
+      await writeFile(join(evidence, "returned-side.png"), (await contents.capturePage()).toPNG());
     }
     report.status = "pass";
   } catch (error) {
