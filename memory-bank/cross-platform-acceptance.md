@@ -2,6 +2,10 @@
 
 ### 正式 0.1.66
 
+同会话排队用 Linux x64 公开包的 GUI 和 160 × 45 TUI 交叉操作。A 输出期间 B、C、D 依序进入队列；桌面选中 C 立即发送，终端取消 D。C 运行时 B 仍在等待。模型实际处理 A、C、B 各一次，D 未出现在模型上下文或磁盘转录里。Agent 重启后实例更换、队列为空、转录 SHA-256 不变，原 GUI 的新问题读到三轮历史。X11 桌面为 1920 × 1080，窗口内容为 1920 × 1061；终端截图的右侧被裁切，操作及回执可见。报告在 `0.1.66/public-linux-queue/47109532421/`。[跨客户端队列验收](https://github.com/advnljs/pSpore/actions/runs/47109532421)
+
+同一公开 Linux 包通过两个只读子任务的汇总实测。使用与 0.1.61 实体 Win10 相同的合成输入清单，模型沿用 0.1.61 Linux 夹具。两个子任务各读取一次、完成一次，向同一父会话各递交一份结果（78 和 222），汇总为 300。两次派发及一次汇合均由实际的 1920 × 1080 Electron 桌面单次批准，160 × 45 TUI 显示两个结果。重启后父转录摘要保持，新问题读到两份回执与汇总。报告在 `0.1.66/github/public-p4-47109705905/native/`。[子任务汇总与恢复](https://github.com/advnljs/pSpore/actions/runs/47109705905)
+
 2026-12-03 19:57 CST 公开。已从公开端点读取并核对 8 个负载、8 个校验文件、GitHub digest、名称以及对应标签 d2ab0bd。Linux x64 和 ARM64 的独立 CLI、完整包和 0.1.65→0.1.66 覆盖安装均通过。4 次桌面实测都是 1920 × 1080，切换中英文保留草稿，显式点击后输入、发送并收到合成回复。两次覆盖升级均保留 5 个会话。四个安装均在已发布 ASAR 中取得降序排列的十个进程，6 个路径被实际拒绝。[正式包独立验收](https://github.com/advnljs/pSpore/actions/runs/47100981334)
 
 Windows 完整包与 overlay、Linux x64/ARM64 的 ASAR、最终 npm 候选和标签提交共六个来源。逐文件比对的 173 个应用脚本（171 个 JS、2 个 CJS）全部相同，覆盖共享 Agent、协议和 GUI/TUI/CLI。Windows 覆盖包保留并校验原安装的运行时，两种 Linux 架构使用对应的原生启动器。报告在 `0.1.66/shared-runtime-parity/verified-files.json`。[共享代码验收](https://github.com/advnljs/pSpore/actions/runs/47102470386)
