@@ -150,7 +150,11 @@ async function clickCard(card, session, expected) {
   assert.ok(Number.isInteger(x) && Number.isInteger(y) && card.button.x > 0 && card.button.y > 0);
   const point = { x: Math.round(x + card.button.x), y: Math.round(y + card.button.y) };
   assert.ok(point.x >= 0 && point.x < 1920 && point.y >= 0 && point.y < 1080);
-  await command("xdotool", ["mousemove", "--sync", String(point.x), String(point.y), "click", "1"]);
+  await command("xdotool", ["mousemove", String(point.x), String(point.y)]);
+  const pointer = await command("xdotool", ["getmouselocation", "--shell"]);
+  assert.equal(Number(/^X=(\d+)$/m.exec(pointer)?.[1]), point.x);
+  assert.equal(Number(/^Y=(\d+)$/m.exec(pointer)?.[1]), point.y);
+  await command("xdotool", ["click", "1"]);
   return waitFor(async () => {
     const state = await workspaceState();
     return !state.minimized && state.focused === app.window && state.selected === session && !await visiblePopup()
@@ -249,10 +253,11 @@ try {
   const minimized = await waitCard(card => card.body === turns["QA066 minimized result"]);
   const duringMin = await workspaceState();
   assert.deepEqual(duringMin, beforeMin);
+  report.cases.minimized = { entry: "Openbox minimize via xdotool", before: beforeMin, during: duringMin, popup: minimized };
   await photo("06-notice-while-minimized-retains-external-focus");
-  const openedMin = await clickCard(minimized, shortSide, turns["QA066 minimized result"]);
+  report.stage = "native-click-restores-minimized-workspace";
+  report.cases.minimized.opened = await clickCard(minimized, shortSide, turns["QA066 minimized result"]);
   await photo("07-card-restored-workspace-and-side-conversation");
-  report.cases.minimized = { entry: "Openbox minimize via xdotool", before: beforeMin, during: duringMin, popup: minimized, opened: openedMin };
   assert.equal(JSON.parse(await readFile(endpointPath, "utf8")).instanceId, endpoint.instanceId);
   report.sameAgentThroughout = true;
   assert.deepEqual(modelPhases, ["QA066 initialize main", "QA066 active main", "QA066 side result", "QA066 use notify", "notify receipt", "QA066 minimized result"]);
@@ -261,7 +266,8 @@ try {
   report.result = "pass";
 } catch (error) {
   report.failure = { kind: error.name, line: /notifications\.mjs:(\d+):\d+/.exec(error.stack)?.[1] ?? null,
-    message: error.name === "AssertionError" || error.message.startsWith("Timed out waiting for ") ? error.message : "Operation failed" };
+    message: error.name === "AssertionError" || error.message.startsWith("Timed out waiting for ") ? error.message : "Operation failed",
+    nativeExit: error.cmd && /^(xdotool|xwininfo|xprop|scrot)\b/.test(error.cmd) ? { command: error.cmd, code: error.code, killed: error.killed } : undefined };
   if (modelError) report.modelFailure = { name: modelError.name, message: modelError.message };
   await photo("verification-stopped").catch(() => {});
   console.error(`Notification verification stopped at ${report.stage}: ${report.failure.message}`);
