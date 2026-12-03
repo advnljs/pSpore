@@ -247,172 +247,196 @@ async function desktop() {
   const secondDraft = marker + "_SECOND_UNSENT\n第二个侧栏草稿";
   const observed = [];
   const report = { mode, side, expected: { draft, fixturePath }, observed };
+  const startup = { appInitiallyReady: app.isReady(), appReadyEvent: false, loadedWindows: [] };
+  report.startup = startup;
+  app.once("ready", () => { startup.appReadyEvent = true; });
+  app.on("browser-window-created", (_event, createdWindow) => {
+    createdWindow.webContents.on("did-finish-load", () => {
+      startup.loadedWindows.push(createdWindow.webContents.getURL());
+    });
+  });
   let window;
   const handle = ipcMain.handle.bind(ipcMain);
   ipcMain.handle = (channel, handler) => handle(channel, (event, ...args) => {
     if (channel === DESKTOP_DISPATCH_CHANNEL && args[0]?.action === "prompt") observed.push(args[0]);
     return handler(event, ...args);
   });
+  let startupError;
   try {
     await import("./dist/desktop/main.js");
-    window = await waitFor(() => BrowserWindow.getAllWindows().find((current) =>
-      current.isVisible() && current.webContents.getURL().endsWith("/renderer/index.html")), "the real workspace");
-    const contents = window.webContents;
-    const evaluate = (source) => contents.executeJavaScript(source);
-    const snapshot = () => evaluate(`(() => ({
-      lang: document.documentElement.lang,
-      ready: document.documentElement.dataset.ready,
-      connected: document.getElementById('connection-badge').classList.contains('connected'),
-      selected: document.querySelector('#session-list .selected small')?.textContent ?? null,
-      draft: document.getElementById('composer-input').value,
-      references: [...document.querySelectorAll('#composer-references .composer-reference-path')].map((node) => node.title),
-      width: innerWidth,
-      height: innerHeight
-    }))()`);
-    await waitFor(async () => {
-      const info = await snapshot();
-      return info.ready === "true" && info.connected;
-    }, "the real Agent connection");
-    if (window.isMaximized()) window.unmaximize();
-    await waitFor(() => !window.isMaximized(), "workspace unmaximize");
-    window.setContentSize(1_920, 1_080);
-    window.focus();
-    contents.focus();
-
-    async function click(selector, text) {
-      const { x, y } = await waitFor(() => evaluate(`(() => {
-        const node = Array.from(document.querySelectorAll(${JSON.stringify(selector)}))
-          .find((item) => ${JSON.stringify(text ?? null)} === null || item.textContent.includes(${JSON.stringify(text ?? null)}));
-        if (!node || node.disabled) return null;
-        const r = node.getBoundingClientRect();
-        const x = Math.round(r.x + r.width / 2), y = Math.round(r.y + r.height / 2);
-        const found = document.elementFromPoint(x,y);
-        return found && (node === found || node.contains(found)) ? {x,y} : null;
-      })()`), selector);
-      for (const type of ["mouseMove", "mouseDown", "mouseUp"]) {
-        contents.sendInputEvent({ type, x, y, button: "left", clickCount: 1 });
-      }
-    }
-
-    async function typeDraft(text) {
-      await click("#composer-input");
-      await waitFor(() => evaluate("document.activeElement?.id === 'composer-input' && document.hasFocus()"), "composer focus");
-      await contents.insertText(text);
-      await waitFor(async () => (await snapshot()).draft === text, "the input text");
-    }
-
-    async function dropAttachment(path) {
-      const point = await evaluate(`(() => {
-        const rect = document.querySelector('#composer-form').getBoundingClientRect();
-        return {x: rect.x + rect.width / 2, y: rect.y + Math.min(44, rect.height / 2)};
-      })()`);
-      const data = {
-        items: [{ mimeType: "text/uri-list", data: pathToFileURL(path).href }],
-        files: [path], dragOperationsMask: 1,
-      };
-      if (!contents.debugger.isAttached()) contents.debugger.attach("1.3");
-      for (const type of ["dragEnter", "dragOver", "drop"]) {
-        await contents.debugger.sendCommand("Input.dispatchDragEvent", { type, ...point, data });
-      }
-      await waitFor(async () => (await snapshot()).references[0] === path, "the attachment chip");
-    }
-
-    async function pressEnter() {
-      await click("#composer-input");
-      await waitFor(() => evaluate("document.activeElement?.id === 'composer-input' && document.hasFocus()"), "composer focus before Enter");
-      await evaluate(`(() => {
-        const input = document.querySelector('#composer-input');
-        delete input.dataset.qaEnter;
-        input.addEventListener('keyup', event => {
-          if (event.key === 'Enter' && event.isTrusted) input.dataset.qaEnter = 'true';
-        }, { once: true });
-      })()`);
-      contents.sendInputEvent({ type: "keyDown", keyCode: "Enter" });
-      contents.sendInputEvent({ type: "keyUp", keyCode: "Enter" });
-      await waitFor(() => evaluate("document.querySelector('#composer-input').dataset.qaEnter === 'true'"), "trusted Enter");
-    }
-
-    await waitFor(async () => {
-      const info = await snapshot();
-      return info.width === 1920 && info.height === 1080;
-    }, "the 1920×1080 viewport");
-    await click("#session-list .session-item", sideTitle);
-    await waitFor(async () => (await snapshot()).selected === sideTitle, "the non-main session");
-    await typeDraft(draft);
-    await dropAttachment(fixturePath);
-    report.before = await snapshot();
-    assert.deepEqual(report.before.references, [fixturePath]);
-    await writeFile(join(evidence, "before.png"), (await contents.capturePage()).toPNG());
-
-    async function switchLocale() {
-      const old = (await snapshot()).lang;
-      assert.ok(["zh-CN", "en"].includes(old));
-      await click("#language-toggle");
-      return waitFor(async () => {
-        const next = await snapshot();
-        return next.lang === (old === "en" ? "zh-CN" : "en") && next.ready === "true" && next.connected ? next : null;
-      }, "the replacement language and the ready workspace");
-    }
-    report.after = await switchLocale();
-    await writeFile(join(evidence, "after.png"), (await contents.capturePage()).toPNG());
-    assert.deepEqual(observed, [], "A language change automatically submitted a draft");
-    if (mode === "baseline") {
-      assert.equal(report.after.draft, "");
-      assert.deepEqual(report.after.references, []);
-      await pressEnter();
-      await delay(350);
-      assert.deepEqual(observed, [], "The empty composer dispatched a prompt");
-    } else {
-      for (const state of [report.after, await switchLocale()]) {
-        assert.equal(state.selected, sideTitle, "Reload changed the owner of the draft");
-        assert.equal(state.draft, draft);
-        assert.deepEqual(state.references, [fixturePath]);
-      }
-      assert.deepEqual(observed, []);
-      await pressEnter();
-      await waitFor(() => evaluate("document.body.textContent.includes(" + JSON.stringify(answer) + ")"), "the real model reply");
-      assert.equal(observed.length, 1);
-      assert.equal(observed[0].sessionId, side);
-      assert.equal(observed[0].text, draft + "\n\n@" + JSON.stringify(fixturePath));
-      await waitFor(async () => (await snapshot()).draft === "", "the first sent draft cleared");
-
-      await typeDraft(secondDraft);
-      await dropAttachment(secondFixturePath);
-      const restored = await switchLocale();
-      report.followUp = { restored };
-      assert.equal(restored.selected, sideTitle);
-      assert.equal(restored.draft, secondDraft);
-      assert.deepEqual(restored.references, [secondFixturePath]);
-
-      await click("#session-list .session-item", mainTitle);
-      await waitFor(async () => (await snapshot()).selected === mainTitle, "main selected");
-      report.followUp.main = await snapshot();
-      assert.equal(report.followUp.main.draft, "", "The side draft appeared in main");
-      assert.deepEqual(report.followUp.main.references, [], "The side attachment appeared in main");
-      await pressEnter();
-      await delay(350);
-      assert.equal(observed.length, 1, "The empty main composer dispatched another prompt");
-
-      await click("#session-list .session-item", sideTitle);
-      await waitFor(async () => (await snapshot()).selected === sideTitle, "original side selected again");
-      report.followUp.returned = await snapshot();
-      assert.equal(report.followUp.returned.draft, secondDraft);
-      assert.deepEqual(report.followUp.returned.references, [secondFixturePath]);
-      assert.equal(observed.length, 1, "Returning to the side automatically sent the second draft");
-      await writeFile(join(evidence, "returned-side.png"), (await contents.capturePage()).toPNG());
-    }
-    report.status = "pass";
   } catch (error) {
-    console.error(error);
-    report.status = "fail";
-    report.error = error.stack;
-    if (window && !window.isDestroyed()) {
-      try { await writeFile(join(evidence, "failure.png"), (await window.webContents.capturePage()).toPNG()); } catch {}
+    startupError = error;
+  }
+  // Electron dispatches app.ready after evaluating its ESM entry module.
+  // Awaiting the workspace here would keep that event from firing.
+  void verifyWorkspace();
+
+  async function verifyWorkspace() {
+    try {
+      if (startupError) throw startupError;
+      window = await waitFor(() => BrowserWindow.getAllWindows().find((current) =>
+        current.isVisible() && current.webContents.getURL().endsWith("/renderer/index.html")), "the real workspace");
+      const contents = window.webContents;
+      const evaluate = (source) => contents.executeJavaScript(source);
+      const snapshot = () => evaluate(`(() => ({
+        lang: document.documentElement.lang,
+        ready: document.documentElement.dataset.ready,
+        connected: document.getElementById('connection-badge').classList.contains('connected'),
+        selected: document.querySelector('#session-list .selected small')?.textContent ?? null,
+        draft: document.getElementById('composer-input').value,
+        references: [...document.querySelectorAll('#composer-references .composer-reference-path')].map((node) => node.title),
+        width: innerWidth,
+        height: innerHeight
+      }))()`);
+      await waitFor(async () => {
+        const info = await snapshot();
+        return info.ready === "true" && info.connected;
+      }, "the real Agent connection");
+      if (window.isMaximized()) window.unmaximize();
+      await waitFor(() => !window.isMaximized(), "workspace unmaximize");
+      window.setContentSize(1_920, 1_080);
+      window.focus();
+      contents.focus();
+
+      async function click(selector, text) {
+        const { x, y } = await waitFor(() => evaluate(`(() => {
+          const node = Array.from(document.querySelectorAll(${JSON.stringify(selector)}))
+            .find((item) => ${JSON.stringify(text ?? null)} === null || item.textContent.includes(${JSON.stringify(text ?? null)}));
+          if (!node || node.disabled) return null;
+          const r = node.getBoundingClientRect();
+          const x = Math.round(r.x + r.width / 2), y = Math.round(r.y + r.height / 2);
+          const found = document.elementFromPoint(x,y);
+          return found && (node === found || node.contains(found)) ? {x,y} : null;
+        })()`), selector);
+        for (const type of ["mouseMove", "mouseDown", "mouseUp"]) {
+          contents.sendInputEvent({ type, x, y, button: "left", clickCount: 1 });
+        }
+      }
+
+      async function typeDraft(text) {
+        await click("#composer-input");
+        await waitFor(() => evaluate("document.activeElement?.id === 'composer-input' && document.hasFocus()"), "composer focus");
+        await contents.insertText(text);
+        await waitFor(async () => (await snapshot()).draft === text, "the input text");
+      }
+
+      async function dropAttachment(path) {
+        const point = await evaluate(`(() => {
+          const rect = document.querySelector('#composer-form').getBoundingClientRect();
+          return {x: rect.x + rect.width / 2, y: rect.y + Math.min(44, rect.height / 2)};
+        })()`);
+        const data = {
+          items: [{ mimeType: "text/uri-list", data: pathToFileURL(path).href }],
+          files: [path], dragOperationsMask: 1,
+        };
+        if (!contents.debugger.isAttached()) contents.debugger.attach("1.3");
+        for (const type of ["dragEnter", "dragOver", "drop"]) {
+          await contents.debugger.sendCommand("Input.dispatchDragEvent", { type, ...point, data });
+        }
+        await waitFor(async () => (await snapshot()).references[0] === path, "the attachment chip");
+      }
+
+      async function pressEnter() {
+        await click("#composer-input");
+        await waitFor(() => evaluate("document.activeElement?.id === 'composer-input' && document.hasFocus()"), "composer focus before Enter");
+        await evaluate(`(() => {
+          const input = document.querySelector('#composer-input');
+          delete input.dataset.qaEnter;
+          input.addEventListener('keyup', event => {
+            if (event.key === 'Enter' && event.isTrusted) input.dataset.qaEnter = 'true';
+          }, { once: true });
+        })()`);
+        contents.sendInputEvent({ type: "keyDown", keyCode: "Enter" });
+        contents.sendInputEvent({ type: "keyUp", keyCode: "Enter" });
+        await waitFor(() => evaluate("document.querySelector('#composer-input').dataset.qaEnter === 'true'"), "trusted Enter");
+      }
+
+      await waitFor(async () => {
+        const info = await snapshot();
+        return info.width === 1920 && info.height === 1080;
+      }, "the 1920×1080 viewport");
+      await click("#session-list .session-item", sideTitle);
+      await waitFor(async () => (await snapshot()).selected === sideTitle, "the non-main session");
+      await typeDraft(draft);
+      await dropAttachment(fixturePath);
+      report.before = await snapshot();
+      assert.deepEqual(report.before.references, [fixturePath]);
+      await writeFile(join(evidence, "before.png"), (await contents.capturePage()).toPNG());
+
+      async function switchLocale() {
+        const old = (await snapshot()).lang;
+        assert.ok(["zh-CN", "en"].includes(old));
+        await click("#language-toggle");
+        return waitFor(async () => {
+          const next = await snapshot();
+          return next.lang === (old === "en" ? "zh-CN" : "en") && next.ready === "true" && next.connected ? next : null;
+        }, "the replacement language and the ready workspace");
+      }
+      report.after = await switchLocale();
+      await writeFile(join(evidence, "after.png"), (await contents.capturePage()).toPNG());
+      assert.deepEqual(observed, [], "A language change automatically submitted a draft");
+      if (mode === "baseline") {
+        assert.equal(report.after.draft, "");
+        assert.deepEqual(report.after.references, []);
+        await pressEnter();
+        await delay(350);
+        assert.deepEqual(observed, [], "The empty composer dispatched a prompt");
+      } else {
+        for (const state of [report.after, await switchLocale()]) {
+          assert.equal(state.selected, sideTitle, "Reload changed the owner of the draft");
+          assert.equal(state.draft, draft);
+          assert.deepEqual(state.references, [fixturePath]);
+        }
+        assert.deepEqual(observed, []);
+        await pressEnter();
+        await waitFor(() => evaluate("document.body.textContent.includes(" + JSON.stringify(answer) + ")"), "the real model reply");
+        assert.equal(observed.length, 1);
+        assert.equal(observed[0].sessionId, side);
+        assert.equal(observed[0].text, draft + "\n\n@" + JSON.stringify(fixturePath));
+        await waitFor(async () => (await snapshot()).draft === "", "the first sent draft cleared");
+
+        await typeDraft(secondDraft);
+        await dropAttachment(secondFixturePath);
+        const restored = await switchLocale();
+        report.followUp = { restored };
+        assert.equal(restored.selected, sideTitle);
+        assert.equal(restored.draft, secondDraft);
+        assert.deepEqual(restored.references, [secondFixturePath]);
+
+        await click("#session-list .session-item", mainTitle);
+        await waitFor(async () => (await snapshot()).selected === mainTitle, "main selected");
+        report.followUp.main = await snapshot();
+        assert.equal(report.followUp.main.draft, "", "The side draft appeared in main");
+        assert.deepEqual(report.followUp.main.references, [], "The side attachment appeared in main");
+        await pressEnter();
+        await delay(350);
+        assert.equal(observed.length, 1, "The empty main composer dispatched another prompt");
+
+        await click("#session-list .session-item", sideTitle);
+        await waitFor(async () => (await snapshot()).selected === sideTitle, "original side selected again");
+        report.followUp.returned = await snapshot();
+        assert.equal(report.followUp.returned.draft, secondDraft);
+        assert.deepEqual(report.followUp.returned.references, [secondFixturePath]);
+        assert.equal(observed.length, 1, "Returning to the side automatically sent the second draft");
+        await writeFile(join(evidence, "returned-side.png"), (await contents.capturePage()).toPNG());
+      }
+      report.status = "pass";
+    } catch (error) {
+      console.error(error);
+      report.status = "fail";
+      report.error = error.stack;
+      startup.appReadyOnFailure = app.isReady();
+      startup.windowsOnFailure = BrowserWindow.getAllWindows().map((current) => ({
+        visible: current.isVisible(), url: current.webContents.getURL(),
+      }));
+      if (window && !window.isDestroyed()) {
+        try { await writeFile(join(evidence, "failure.png"), (await window.webContents.capturePage()).toPNG()); } catch {}
+      }
+    } finally {
+      if (window?.webContents.debugger.isAttached()) window.webContents.debugger.detach();
+      await record(join(evidence, "gui.json"), report);
+      app.exit(report.status === "pass" ? 0 : 1);
     }
-  } finally {
-    if (window?.webContents.debugger.isAttached()) window.webContents.debugger.detach();
-    await record(join(evidence, "gui.json"), report);
-    app.exit(report.status === "pass" ? 0 : 1);
   }
 }
 
