@@ -2,7 +2,7 @@
   "commit": "d2ab0bdd52d0cb44941a68aa58b82ac0c0096cd1",
   "version": "0.1.66",
   "fixtureOriginalSha256": "e2a38e62cd5df07cc3787f1320c882487182966d2fc035795c9f5d06cb29e4bf",
-  "fixtureExecutedSha256": "1af970e97c3f55bc959392c8875c3a35580ce94220e84672f2691b122aedc271",
+  "fixtureExecutedSha256": "dc5aad5b55049918bb6386729d8e805cc775a734e45bff78232d513a5c3b7702",
   "assertionSourceSha256": "6b129d3ffb96cd0f6ac364991d560e8893adc8cd1d165429c5db5f22c0f00057",
   "buildModules": {
     "daemon/daemon.js": "dd7985faf7a9118f2239146dbc4c7ce50754535afd73e6f962d6df7c06d707e7",
@@ -27,5 +27,7 @@
     "scheduleCompletedAtRow": 28
   },
   "sharedFixtureSourceCommit": "c8916f9239eaf53f4715f2b6e5f9c7590f207748",
-  "assetSha256": "9790f302293d2e5c0cc3773a507fe3d55ba1092e4e506f12be03848684d64e5a"
+  "assetSha256": "9790f302293d2e5c0cc3773a507fe3d55ba1092e4e506f12be03848684d64e5a",
+  "fixturePriorExecutedSha256": "1af970e97c3f55bc959392c8875c3a35580ce94220e84672f2691b122aedc271",
+  "fixtureVersionAssertion": "0.1.66 (one-byte adaptation from the shared 0.1.65 workload)"
 }

@@ -312,7 +312,7 @@ try {
   server = createServer((req, res) => handle(req, res).catch(e => { fixtureFailure = e; if (!res.headersSent) res.writeHead(500); res.end(); }));
   await new Promise((yes, no) => server.listen(0, '127.0.0.1', yes).once('error', no));
   const port = server.address().port;
-  report.appVersion = (await call(['version'])).trim(); assert.match(report.appVersion, /^pSpore 0\.1\.65(?:\s|$)/);
+  report.appVersion = (await call(['version'])).trim(); assert.match(report.appVersion, /^pSpore 0\.1\.66(?:\s|$)/);
   await call(['init']); await call(['config', 'set', 'custom-openai', model, 'http://127.0.0.1:' + port + '/v1', 'chat', 'off']);
   await call(['config', 'key'], 'qa-loopback-placeholder\n');
   await call(['config', 'permissions', 'ask_all']);
