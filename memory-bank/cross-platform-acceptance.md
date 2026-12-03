@@ -1,5 +1,15 @@
 # 实体 Win10 与 Linux 验收
 
+### 2026-12-03 正式 0.1.65
+
+远程 Ubuntu 24.04 x64 对 GitHub 的 8 个公开文件逐字节计算 SHA-256，并核对 8 个校验文件、操作系统和架构命名与标签提交。实际下载的 8 个文件合计 947,033,567 字节。证据在 `0.1.65/github/public-assets.json`。[公开发行](https://github.com/advnljs/pSpore/releases/tag/v0.1.65)
+
+Linux x64 正式全量包与从 0.1.64 覆盖升级的安装均通过真实桌面和用户服务测试。1920 × 1080 窗口在双向切换语言后仍显示测试主会话和草稿，点击输入框、按回车后收到预期回复；覆盖升级恢复 5 个已有会话。同一轮实测中窗口保持激活，切换语言后键盘焦点落在页面正文，点击输入框后可继续输入。升级测试分别验证替换与服务重启，两项自动操作（升级脚本重启服务和更新快捷方式）在该 Linux 场次跳过。证据在 `0.1.65/linux-public-install/{full,overlay}/`。[正式包验收](https://github.com/advnljs/pSpore/actions/runs/47087536668)
+
+实体 Win10 从独立 .64 安装经正式 Windows GUI 升级到 .65。公开 ZIP 经 Mac 中转，Windows 复核 ZIP 与公开校验文件；SHA-256 为 `a55708f5ebe40932c6f09edb13eec01dd3a1fc524990f3f5eef8424f78f92928`。第一次点击后旧桌面和 Agent 仍运行。单独确认后约 213 秒校验完 9,804 项，247.17 秒完成，CMD 退出码 0。随后正常重开并用新 Agent 连接。普通窗口测试中双向切换语言，鼠标显式发送一次，原非主会话收到一条完整回复；输入框清空，原会话共两条消息。图形升级报告与正式发送后的 3840 × 2066 截图分别位于 `0.1.64/physical-win10/official-gui/physical-gui-public-065-overlay/` 和 `physical-gui-locale-public-065/`。
+
+正式 .65 在同一台 Win10 的 3840 × 2066、144 DPI 环境中，暖启动卡片出现 0.502 秒，工作区 1.169 秒，原生点击和键入 1.447 秒，完整正文读回 1.853 秒，首次观察到 Agent ready 为 2.615 秒。以单独校准的点位发出输入后才查询 UI Automation。该轮为同次开机的暖启动；前一次 .64 开机首次测量另见下表。原始报告在 `0.1.64/low-overhead-startup/physical-065-warm-1/report.json`。
+
 ### 2026-12-03 切换界面语言时的草稿
 
 实体 Win10 上从正式 0.1.64 新建独立会话，用鼠标点击输入框并通过键盘输入测试草稿。切换中文到英文后，同一窗口、Agent 和会话仍处于活动状态；输入框空白，两次读回结果一致，会话消息数仍为零。切换前后截图与原始记录在 `0.1.64/physical-win10/official-gui/physical-gui-locale-stock-3/`，汇总见 `verified-locale-draft-baseline.json`。
