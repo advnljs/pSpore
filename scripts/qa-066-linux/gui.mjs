@@ -181,6 +181,9 @@ try {
     assert.equal(frame.exceptionDetails, undefined, expression);
     return frame.result.value;
   };
+  report.stage = "desktop-connection";
+  await until(() => query("document.documentElement.dataset.ready === 'true' && document.getElementById('connection-badge').classList.contains('connected') && !document.getElementById('connection-banner').classList.contains('visible')"), "authenticated workspace before selecting the outer window", 45000);
+  report.stage = "desktop-window";
   const window = await until(async () => (await run("xdotool", ["search", "--onlyvisible", "--pid", String(app.pid)],
     { timeout: 1700 })).stdout.trim().split("\n")[0], "window owner");
   await run("xdotool", ["windowactivate", "--sync", window], { timeout: 7000 });
@@ -188,6 +191,7 @@ try {
   await run("xdotool", ["windowsize", "--sync", window, "1920", "1080"], { timeout: 7000 });
   await call("Page.bringToFront");
   await until(() => query("innerWidth === 1920 && innerHeight === 1080 && document.getElementById('connection-badge').classList.contains('connected') && !document.getElementById('connection-banner').classList.contains('visible')"), "ready 1920x1080 workspace", 45000);
+  report.stage = "desktop-service";
   report.viewport = { width: 1920, height: 1080 };
   const endpoint = JSON.parse(await readFile(join(home, "run", "endpoint.json"), "utf8"));
   assert.equal(endpoint.state, "ready");
@@ -255,6 +259,14 @@ try {
   report.result = "pass";
 } catch (error) {
   await writeFile(join(scratch, "driver-private.log"), String(fixtureError?.stack ?? error.stack));
+  const errorMessage = error.message?.split("\n")[0] ?? "";
+  report.failure = {
+    type: error.name,
+    ...(typeof error.code === "number" ? { code: error.code } : {}),
+    ...(error.signal ? { signal: error.signal } : {}),
+    ...(/^(?:Command failed: (?:xdotool|wmctrl) |Timed out waiting for |CDP timeout |QA transport )/u.test(errorMessage)
+      ? { evidence: errorMessage } : {}),
+  };
   console.error("Desktop QA failed at " + report.stage + " (" + error.name + ")");
   process.exitCode = 1;
 } finally {
