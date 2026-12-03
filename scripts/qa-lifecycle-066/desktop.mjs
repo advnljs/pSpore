@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { open, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -31,6 +31,7 @@ export async function desktop(binary, home, scratch, evidence, { maximize = fals
   const exited = once(app, "exit");
   let ws, sequence = 0;
   const pending = new Map();
+  const events = new EventEmitter();
   async function close() {
     ws?.close();
     for (const { timer, reject } of pending.values()) { clearTimeout(timer); reject(Error("CDP closed")); }
@@ -55,6 +56,7 @@ export async function desktop(binary, home, scratch, evidence, { maximize = fals
     await Promise.race([once(ws, "open"), pause(5000).then(() => { throw Error("Desktop instrumentation connection timed out"); })]);
     ws.addEventListener("message", ({ data }) => {
       const frame = JSON.parse(data);
+      if (frame.method) events.emit(frame.method, frame.params);
       const item = pending.get(frame.id);
       if (!item) return;
       pending.delete(frame.id);
@@ -106,7 +108,7 @@ export async function desktop(binary, home, scratch, evidence, { maximize = fals
       }
     };
     return {
-      query, ready, close, click, call, window, pid: app.pid, debuggingPort: url.port,
+      query, ready, close, click, call, events, window, pid: app.pid, debuggingPort: url.port,
       async send(prompt) {
         await click("#composer-input");
         assert.equal(await query("document.activeElement.id"), "composer-input");

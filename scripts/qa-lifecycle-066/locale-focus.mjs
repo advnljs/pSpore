@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { join, relative, resolve } from "node:path";
@@ -87,7 +88,7 @@ const state = () => app.query(`(() => {
   return { language: document.documentElement.lang, ready: document.documentElement.dataset.ready === 'true',
     selected: session?.firstChild?.textContent, draft: composer?.value, visible: composer && getComputedStyle(composer).visibility === 'visible',
     start: composer?.selectionStart, end: composer?.selectionEnd,
-    renderInitAt: window.__qaLocaleReadyAt ?? null, navigationAt: performance.timeOrigin };
+    navigationAt: performance.timeOrigin };
 })()`);
 const contains = value => app.query(`document.body.innerText.includes(${JSON.stringify(value)})`);
 const settled = () => app.query("document.querySelector('.session-item.selected')?.classList.contains('idle')");
@@ -121,17 +122,6 @@ async function transcript(id) {
   assert.ok(within && !within.startsWith(".."));
   return readFile(row.sessionFile);
 }
-async function languagePoint() {
-  const button = await app.query(`(() => {
-    const r = document.getElementById('language-toggle').getBoundingClientRect();
-    return {x: r.x + r.width / 2, y: r.y + r.height / 2};
-  })()`);
-  const geometry = await command("xwininfo", ["-id", "0x" + Number(app.window).toString(16)]);
-  const x = Number(/Absolute upper-left X:\s*(-?\d+)/.exec(geometry)?.[1]);
-  const y = Number(/Absolute upper-left Y:\s*(-?\d+)/.exec(geometry)?.[1]);
-  assert.ok(Number.isInteger(x) && Number.isInteger(y));
-  return { x: Math.round(x + button.x), y: Math.round(y + button.y) };
-}
 
 try {
   const candidateBytes = await readFile(join(distribution, "desktop/renderer/renderer.js"));
@@ -152,15 +142,6 @@ try {
   app = await desktop(binary, home, scratch, evidence, { maximize: true, nativeInput: true });
   report.dimensions = await app.query("({ desktop: [screen.width, screen.height], browserContent: [innerWidth, innerHeight] })");
   assert.deepEqual(report.dimensions.desktop, [1920, 1080]);
-  await app.call("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
-    const observation = new MutationObserver(() => {
-      if (document.documentElement?.dataset.ready === 'true') {
-        window.__qaLocaleReadyAt = Date.now();
-        observation.disconnect();
-      }
-    });
-    observation.observe(document, {attributes: true, subtree: true, childList: true, attributeFilter: ['data-ready']});
-  })()` });
   const [side] = (await cli(["session", "new", "Synthetic native focus side"])).split(/\s+/);
   assert.match(side, /^session-[a-f0-9-]+$/);
   const sideLabel = `session…${side.slice(-5)}`;
@@ -204,27 +185,41 @@ try {
     if (last) nativeTimeline.push({ window: String(Number(last)), at: Date.now() });
   });
   await waitFor(() => nativeTimeline.some(item => item.window === app.window), "X11 window manager focus observer attached");
-  const button = await languagePoint();
-  const gestureAt = Date.now();
-  await command("xdotool", ["mousemove", String(button.x), String(button.y), "click", "1", "windowactivate", "--sync", witnessId]);
+  const bootstrapLine = candidateBytes.toString().split("\n").findIndex(line => line.includes("const bootstrap = await window.pspore.bootstrap(locale);"));
+  assert.ok(bootstrapLine >= 0);
+  await app.call("Debugger.enable");
+  const breakpoint = await app.call("Debugger.setBreakpointByUrl", { lineNumber: bootstrapLine, urlRegex: "/dist/desktop/renderer/renderer\\.js$" });
+  const pauseEvent = once(app.events, "Debugger.paused", { signal: AbortSignal.timeout(16_000) });
+  pauseEvent.catch(() => {});
+  await app.click("#language-toggle");
+  const [hit] = await pauseEvent;
+  const pausedAt = Date.now();
+  assert.ok(hit.hitBreakpoints.includes(breakpoint.breakpointId));
+  assert.equal(hit.callFrames[0]?.functionName, "initialize");
+  assert.equal(hit.callFrames[0]?.location.lineNumber, bootstrapLine);
+  await focus(witnessId);
+  const externalFirst = await waitFor(() => nativeTimeline.find(item => item.window === witnessId && item.at >= pausedAt),
+    "external X11 focus while the new renderer is paused before bootstrap");
+  assert.equal(await focused(), witnessId);
+  const releasedAt = Date.now();
+  await app.call("Debugger.removeBreakpoint", { breakpointId: breakpoint.breakpointId });
+  await app.call("Debugger.resume");
+  await app.call("Debugger.disable");
+  report.external = { original: beforeExternal, breakpoint: { line: bootstrapLine + 1, pausedAt, releasedAt },
+    workspaceWindow: app.window, witnessWindow: witnessId, externalFirst };
   const restoredExternal = await switched(beforeExternal, sideLabel);
-  const externalFirst = nativeTimeline.find(item => item.window === witnessId && item.at >= gestureAt);
-  assert.ok(externalFirst, "External focus event observed around language change");
-  assert.ok(restoredExternal.renderInitAt >= externalFirst.at, "External focus was active before renderer initialization completed");
   assert.equal(await focused(), witnessId);
   const marker = "QA witness keyboard stayed outside";
   await type(marker);
   await key("Return");
   await waitFor(async () => (await readFile(witnessText, "utf8")).trim() === marker, "external shell read exact native keys");
-  await pause(950);
   assert.equal(await focused(), witnessId);
   assert.ok(nativeTimeline.filter(event => event.at > externalFirst.at).every(event => event.window === witnessId), "Focus returned away from external window");
   const afterExternal = await state();
   assert.equal(afterExternal.draft, beforeExternal.draft);
   assert.equal(afterExternal.selected, sideLabel);
   await photo("07-external-window-captures-keys-with-unsent-draft");
-  report.external = { original: beforeExternal, restored: restoredExternal, final: afterExternal, nativeClick: button,
-    workspaceWindow: app.window, witnessWindow: witnessId, externalFirst, marker, actual: (await readFile(witnessText, "utf8")).trim() };
+  Object.assign(report.external, { restored: restoredExternal, final: afterExternal, marker, actual: (await readFile(witnessText, "utf8")).trim() });
 
   const mainAfter = await transcript("main");
   assert.ok(mainAfter.equals(mainBefore));
