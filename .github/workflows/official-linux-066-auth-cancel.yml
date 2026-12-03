@@ -1,0 +1,20 @@
+name: Verify system askpass cancellation on official Linux 0.1.66
+on:
+  push:
+    branches:
+      - codex/official-linux-066-auth-cancel
+permissions:
+  contents: read
+jobs:
+  system-cancel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash .qa-system-cancel/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: system-cancel-066
+          path: system-cancel-evidence
+          if-no-files-found: error
