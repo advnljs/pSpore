@@ -1,0 +1,50 @@
+name: Verify Linux process diagnostics on Ubuntu
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - codex/linux-process-diagnostics-066-qa
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: git diff --exit-code -- dist
+      - name: Verify policy and Linux process diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p qa-evidence
+          node --import tsx .qa-linux-diagnostics/policy-probe.mjs | tee qa-evidence/policy.txt
+          node --import tsx .qa-linux-diagnostics/adapter-probe.mjs noninteractive | tee qa-evidence/noninteractive.json
+      - name: Verify fixed sudo operation using the runner policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! /usr/bin/sudo -k -n -- /usr/bin/ps -p "$$" -o pid= >/dev/null 2>&1 ||
+             ! /usr/bin/sudo -k -n -u nobody -- /usr/bin/id -u >/dev/null 2>&1; then
+            printf '%s\n' 'Runner policy does not authorize the fixture without interaction.' | tee qa-evidence/sudo-unavailable.txt
+            exit 0
+          fi
+          unset SSH_CLIENT SSH_CONNECTION SSH_TTY
+          timeout --signal=TERM 35s /usr/bin/script --quiet --return --command \
+            'node --import tsx .qa-linux-diagnostics/adapter-probe.mjs administrator' /dev/null \
+            | tr -d '\r' | tee qa-evidence/administrator.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-process-diagnostics-qa
+          path: qa-evidence
+          if-no-files-found: error

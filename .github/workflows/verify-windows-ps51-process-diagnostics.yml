@@ -1,0 +1,46 @@
+name: Verify Windows PowerShell 5.1 process diagnostics
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - codex/linux-process-diagnostics-066-qa
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - id: runtime
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw scripts/windows/runtimes.json | ConvertFrom-Json).node.version
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.runtime.outputs.version }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Check real standard scope and guarded script shape
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path qa-evidence -Force | Out-Null
+          node --import tsx --test test/unit/windows-process-diagnostics.test.ts | Tee-Object qa-evidence/windows-unit.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify Windows PowerShell 5.1 token and local pipe calls
+        shell: powershell
+        run: |
+          $node = (Get-Command node.exe).Source
+          node .qa-windows-diagnostics/review-windows-ps51.mjs dist "$node" | Tee-Object qa-evidence/windows-native.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-process-diagnostics-qa
+          path: qa-evidence
+          if-no-files-found: error
