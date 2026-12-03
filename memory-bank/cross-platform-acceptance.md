@@ -12,6 +12,12 @@ Linux x64 公开包的图形 sudo 取消另做了一次实测。Ubuntu 的 1920 
 
 托管 Ubuntu x64 从公开包运行长程夹具。主流单调计时 1,200.100 秒，共 121 段。第 2 段后断线，第 3 至 5 段在离线期间生成；重连恢复前 5 段再收到 116 段。原始流、重组、磁盘和后台重启后的 SHA-256 均为 `aae1d98a22574ccd5af09622b0639931856c036c7d0856d5ffac989424fae41d`。会话 B 在第 6 段完成且只执行一次。UTC 定时任务在 12:11 触发，一次写入审批后生成 52 字节文件；重启后其内容、修改时间、任务定义、审计和转录均保留。RSS 峰值为 205.7 MiB，逐段递送 p95 为 1 ms。本次 Linux 独立选取时槽，实体 Windows 同版对照待测。报告在 `0.1.66/sustained-remote-ubuntu/remote-47102596473/result.json`。[正式包长程验收](https://github.com/advnljs/pSpore/actions/runs/47102596473)
 
+在 macOS 宿主另用正式提交的共享 Pi 运行时和 `process_details` 检查审批归属。对 Linux 和 Windows 两个适配器入口分别注入合成的进程样本和审批结果。同一会话的 B 在 A 等待时排队；工具收到的第一次审批属于 A，轮到 B 时才收到 B 的独立审批。恢复磁盘会话后，内部任务只返回普通样本。另在请求中止或身份已经切换后送达旧批准，两种情况的管理员适配器调用数均为零。六个场景与模块摘要在 `0.1.66/approval-command-ownership/result.json`。此项检验共享调度和工具逻辑，系统窗口结果另见上文。
+
+Windows Server 2022 x64 用空 npm prefix 和空缓存正常安装 0.1.66 最终候选归档，SHA-256 为 `f8a9fca4fca1efe85b248be17fe2989d891a05bd0205e09a1ce1d8c73a16ab30`。704 个归档文件与安装结果逐字节匹配，`p-spore.cmd` 与 `pspore.cmd` 均指向该 prefix 并报告 0.1.66。通过两个入口启动并重启独立 Agent，实例更换、会话 ID 和原对话字节保留；第二次模型请求读到了第一次的对话。系统使用 runner 既有的高完整性令牌。该结果覆盖冻结归档，公开 npm 安装待发布后验证。报告在 `0.1.66/windows-npm-frozen/47107201688/report.json`。[Windows 安装与重启](https://github.com/advnljs/pSpore/actions/runs/47107201688)
+
+Linux x64 公开完整桌面包的通知通过五项实际交互。前台当前会话普通回复保持安静；另一会话普通回复显示正文并保持原选择。显式通知在三行内省略，结算时未重复出卡。两个最小化用例分别覆盖其他会话和当前会话。当前会话用例实际点击 Openbox 标题栏的最小化按钮，回复到达时选中会话和外部焦点都保持，鼠标点击卡片后原工作区恢复到同一会话并显示完整回复。X11 屏幕为 1920 × 1080，装饰窗口的内容区为 1920 × 1061。初次测试的指针移动等待在相同坐标超时，修正测试动作后保留全部用例。原始报告及九张截图在 `0.1.66/public-linux-notifications/47108521297/`。[公开桌面交互验收](https://github.com/advnljs/pSpore/actions/runs/47108521297)
+
 ### 0.1.66 候选的实际权限检测
 
 产品提交 `8d970c5`，已跟踪的 704 个 npm 文件逐字节复核，候选 tarball SHA-256 为 `8367047e124212f040c0652f2fa3eb9192bf4f0c38202974fed308c33c3d3274`。隔离 prefix 安装后，两个命令、真实 systemd 用户服务、PTY 重新连接与一次审批通过。此记录对应候选 tarball，registry 实装另行验收。[npm 作业](https://github.com/advnljs/pSpore/actions/runs/47097307577)
@@ -94,7 +100,7 @@ Linux x64 正式全量包与从 0.1.64 覆盖升级的安装均通过真实桌�
 | 共享协议。突发大分片、同时有正常和慢读客户端 | 旧实现丢第二片，修订通过 | 修订通过 | 合并突发分片后按序交付 33,802 字符；只暂停的客户端丢弃瞬态事件并在持续积压后断开。见 `streaming-reconnect/windows-backpressure-independent/parity.json` |
 | 跨层 20 分钟。A 持续生成，中途断开并重连；另开 B 实际提问并取得回复 | 正式 0.1.61，A 运行 1200.109 秒，B 在 A 的第 7 行完成。A 所在进程峰值 152.3 MiB，逐行递送 p95 为 2 ms | 正式 0.1.61，A 运行 1200.107 秒，B 在 A 的第 6 行完成。峰值 190.3 MiB，逐行递送 p95 为 3 ms | 第 2 行断开，重连一次恢复前 5 行，再收到 116 行。两端均为 121 行且正文 SHA 相同。B 在同一 Agent 上只执行一次，重启前后各会话原始转录保持，恢复后的模型分别收到自己的历史。见 `0.1.61/sustained-parallel/verified-parity-root.json` |
 | 共享 GUI、TUI。停服后草稿保留在原会话；主动删除后切换 | 独立复验通过 | 独立复验通过 | 停服时保留选择，重连按权威快照恢复。分别见 `streaming-reconnect/shutdown-selection/independent/windows-report.json` 和 `linux-report.json` |
-| 桌面通知。最小化、其他会话、正文省略、点击跳转 | 实体桌面通过 | X11 桌面通过 | Windows 基线及候选见 `0.1.58/physical-win10/client/client-report.json`，正式包见 `0.1.59/physical-win10/official-install/verified-official-gui.json`；Linux 见 `0.1.59/notification-preview-linux/report.json` |
+| 桌面通知。最小化、其他会话、正文省略、点击跳转 | 0.1.58 实体桌面验证最小化和点击恢复；0.1.59 公开包另验证前台的跨会话普通回复和显式通知 | 0.1.58 Electron/X11 验证最小化与同会话静默；0.1.59 组件级 Electron 测试验证正文，显式通知由通知服务注入 | Windows 实测见 `0.1.58/physical-win10/client/client-report.json` 和 `0.1.59/physical-win10/official-install/notification-interactive/report.json`；Linux 见 `0.1.58/physical-win10/linux-reference/gui-v2/p3-report.json` 和 `0.1.59/notification-preview-linux/report.json` |
 | 共享桌面。连续工具调用、详情焦点、上翻阅读与底部跟随 | 0.1.61 正式包通过；28 次工具调用，阅读位置位移 0 像素 | 0.1.61 正式包通过 | 复用工具卡节点，结算时保留正在阅读的过程组。上翻和保持在底部分别验收，见 `0.1.61/physical-win10/official-wheel-reading/verified-official-wheel-reading.json` 和 `public-linux-dec2/0.1.61/published-gui.json` |
 | Windows 工具选择与平台适配 | 正式 0.1.61 的新后台对只含 command 的输入使用包内 Node，但桌面能连接旧后台；显式系统解释器加任意理由也能执行普通盘点 | 共享文件工具通过 | 旧后台单独见 `windows-version-compatibility/old61/report.json`；三个显式回退的失败基线及修订件的实体进程观察见 `physical-win10/host-shell-directory-policy/verified-host-shell-guard.json`。两项使用不同复现条件 |
 | 新窗口连接仍在工作的旧后台 | 0.1.61 对照将新问题送至旧实例；0.1.63 候选保留原回复、草稿及审批，旧端不接收新问题，点击切换与显式 CLI 重启均通过 | 兼容协议及现有命令通过全量回归；1920 × 1080 Electron 以旧端模拟检查提示和草稿 | 实机原始数据及四张截图见 `windows-version-compatibility/verified-candidate.json`，Linux 桌面的合成对端证据见 `desktop-agent-upgrade-20261202/renderer-report.json` |
