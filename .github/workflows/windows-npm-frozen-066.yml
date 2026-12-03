@@ -1,0 +1,70 @@
+name: Windows independent npm 0.1.66 acceptance
+
+on:
+  push:
+    branches: ['codex/windows-npm-frozen-066-qa']
+
+permissions:
+  contents: read
+
+jobs:
+  frozen-archive:
+    name: Reproduce the frozen archive from the public Git commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - name: Produce and hash the exact frozen candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset NODE_AUTH_TOKEN NPM_TOKEN
+          export NPM_CONFIG_REGISTRY=https://registry.npmjs.org/
+          export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/qa-npm-user"
+          export NPM_CONFIG_GLOBALCONFIG="$RUNNER_TEMP/qa-npm-global"
+          export NPM_CONFIG_CACHE="$RUNNER_TEMP/qa-npm-cache"
+          : > "$NPM_CONFIG_USERCONFIG"
+          : > "$NPM_CONFIG_GLOBALCONFIG"
+          mkdir "$RUNNER_TEMP/qa-npm-pack"
+          bash scripts/qa-066-windows/pack.sh "$RUNNER_TEMP/qa-npm-pack" | tee "$RUNNER_TEMP/qa-npm-pack/pack.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-frozen-tarball
+          path: ${{ runner.temp }}/qa-npm-pack/
+          retention-days: 1
+
+  windows:
+    name: Windows Server 2022 native npm prefix and daemon
+    needs: frozen-archive
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-frozen-tarball
+          path: ${{ runner.temp }}/qa-npm-pack
+      - name: Install the same verified bytes and exercise both npm CLI shims
+        shell: cmd
+        run: |
+          if not exist qa-evidence mkdir qa-evidence
+          copy /y "%RUNNER_TEMP%\qa-npm-pack\pack.txt" "qa-evidence\pack.txt"
+          node scripts\qa-066-windows\verify.mjs "%RUNNER_TEMP%\qa-npm-pack\p-spore-0.1.66.tgz" "qa-evidence\report.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-066-npm-report
+          path: qa-evidence/
+          if-no-files-found: error
+          retention-days: 5
