@@ -1,0 +1,17 @@
+{
+  "model": "pspore-qa-053",
+  "expected": {
+    "A": 78,
+    "B": 222,
+    "total": 300,
+    "outputRows": 320
+  },
+  "seedSha256": {
+    "qa-053/台账-甲.tsv": "9d68e2c2d98a1eb32841134d0a1a472664d078e2703dd937cdae4ada60382199",
+    "qa-053/台账-乙.tsv": "55b3243275275d2e8fb90d88c2b83f9dcdbd26d2137553e2a4ca60a76e27658c",
+    "qa-053/protect.txt": "856dddcdab24d662b2ccc215a47d9f9cccec3ee2105a885136dc2fea398ca68c",
+    "qa-053/out/.keep": "18c4f85a180cf29ddc1f8e3a3143ff54d643d1c306dbe610f4f70482632071d4"
+  },
+  "approvedSha256": "3434b02f7205a3969f5eb77daf1644a330fc1fe2cd2a43cf09f6679f1cbe93a8",
+  "longSha256": "0120a9fc8af40acdb94014c52ebf70823f22584e8ca302af8c7c116d17501fae"
+}

@@ -1,0 +1,109 @@
+name: Published Linux 0.1.66 child-agent acceptance
+on:
+  push:
+    branches: ['codex/public-linux-p4-066']
+
+permissions:
+  contents: read
+
+jobs:
+  published-x64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install display dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y xvfb xauth openbox x11-utils xdotool wmctrl xterm unzip fonts-noto-cjk imagemagick libgtk-3-0t64 libnss3 libgbm1 libasound2t64
+      - name: Verify public archive and run the historical GUI, TUI and CLI scenario
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          repo=advnljs/pSpore
+          tag=v0.1.66
+          commit=d2ab0bdd52d0cb44941a68aa58b82ac0c0096cd1
+          asset=linux-x64-pspore-desktop-0.1.66.zip
+          expected=9790f302293d2e5c0cc3773a507fe3d55ba1092e4e506f12be03848684d64e5a
+          qa=scripts/qa-public-p4-066
+          stage=$(mktemp -d)
+          out="$GITHUB_WORKSPACE/p4-evidence"
+          mkdir -p "$out"
+          current_user="$(id -un)"
+          started_linger=no
+          cleanup() {
+            if [[ "$started_linger" == yes ]]; then
+              sudo loginctl disable-linger "$current_user" || true
+            fi
+            rm -rf -- "$stage"
+          }
+          trap cleanup EXIT
+          release=$(gh api "repos/$repo/releases/tags/$tag")
+          jq -e --arg tag "$tag" --arg asset "$asset" --arg digest "sha256:$expected" \
+            '.draft == false and .prerelease == false and .tag_name == $tag and .published_at != null
+             and (.assets | length == 16)
+             and (.assets | any(.name == $asset and .digest == $digest))' <<< "$release"
+          tag_object=$(gh api "repos/$repo/git/ref/tags/$tag" --jq '.object | select(.type == "tag") | .sha')
+          test -n "$tag_object"
+          actual_commit=$(gh api "repos/$repo/git/tags/$tag_object" --jq '.object | select(.type == "commit") | .sha')
+          test "$actual_commit" = "$commit"
+          gh release download "$tag" -R "$repo" -D "$stage" -p "$asset" -p "$asset.sha256"
+          read -r checksum filename < "$stage/$asset.sha256"
+          test "$checksum" = "$expected"
+          test "${filename#\*}" = "$asset"
+          (cd "$stage" && sha256sum --check "$asset.sha256")
+          unzip -q "$stage/$asset" -d "$stage"
+          jq --arg commit "$commit" --arg asset "$asset" --arg sha "$expected" \
+            '{url:.html_url, tag:.tag_name, publishedAt:.published_at, commit:$commit, asset:$asset, sha256:$sha}' \
+            <<< "$release" > "$out/release.json"
+          printf '%s  %s\n' 'd4499a6827fd745b04da2f3440ec479818230b1e72c068df4397820b7b39e0b5' "$qa/loopback.mjs" | sha256sum --check
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          if [[ "$(loginctl show-user "$current_user" -p Linger --value)" != yes ]]; then
+            sudo loginctl enable-linger "$current_user"
+            started_linger=yes
+          fi
+          sudo systemctl start "user@$(id -u).service"
+          for _ in {1..60}; do
+            if [[ -S "$XDG_RUNTIME_DIR/bus" ]] && systemctl --user show-environment >/dev/null; then break; fi
+            sleep 0.25
+          done
+          systemctl --user show-environment >/dev/null
+          bash "$qa/launch-p4.sh" "$stage/${asset%.zip}" "$out/native" 2>&1 | tee "$out/acceptance.log"
+          grep -Fx 'Installed: no' "$out/native/cleanup-service.txt"
+          grep -Fx 'Active: no' "$out/native/cleanup-service.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: published-linux-x64-p4-evidence
+          retention-days: 7
+          path: |
+            p4-evidence/release.json
+            p4-evidence/acceptance.log
+            p4-evidence/native/*.png
+            p4-evidence/native/*-report.json
+            p4-evidence/native/*-debug.json
+            p4-evidence/native/native-actions.jsonl
+            p4-evidence/native/p4-executions.json
+            p4-evidence/native/p4-cli-agents.json
+            p4-evidence/native/runtime.txt
+            p4-evidence/native/desktop.log
+            p4-evidence/native/openbox.log
+            p4-evidence/native/xterm.log
+            p4-evidence/native/cli-init.log
+            p4-evidence/native/cli-start.log
+            p4-evidence/native/cli-ready-status.txt
+            p4-evidence/native/cli-service-diagnostic.log
+            p4-evidence/native/cleanup-service.txt
+            p4-evidence/native/p4-aggregate-cli.txt
+            p4-evidence/native/post-restart-cli.txt
+            p4-evidence/native/tui-pty.txt
+            p4-evidence/native/inputs.json
+            p4-evidence/native/fixture/model.jsonl
