@@ -29,7 +29,7 @@ const modelPhases = [];
 const report = { result: "fail", version: "0.1.66", stage: "configuration", cases: {}, modelPhases,
   assetSha256: "9790f302293d2e5c0cc3773a507fe3d55ba1092e4e506f12be03848684d64e5a",
   environment: "Ubuntu 24.04 x64, official desktop package, regular systemd user service, Xvfb and Openbox",
-  input: "Official CLI submits all turns. Openbox minimizes the workspace. xdotool performs physical X11 pointer clicks. CDP only reads state." };
+  input: "Official CLI submits all turns. Openbox minimizes the workspace. xdotool sends native X11 pointer events. After setup, CDP only reads state." };
 let app, witness, side, modelError, endpoint, stopRequested = false;
 let releaseToolReply;
 const letToolReplyFinish = new Promise(resolve => { releaseToolReply = resolve; });
@@ -155,11 +155,16 @@ async function clickCard(card, session, expected) {
   assert.equal(Number(/^X=(\d+)$/m.exec(pointer)?.[1]), point.x);
   assert.equal(Number(/^Y=(\d+)$/m.exec(pointer)?.[1]), point.y);
   await command("xdotool", ["click", "1"]);
-  return waitFor(async () => {
+  const opened = await waitFor(async () => {
     const state = await workspaceState();
     return !state.minimized && state.focused === app.window && state.selected === session && !await visiblePopup()
       && await contains(expected) ? { ...state, actualClick: point } : false;
   }, "click restores correct conversation with actual reply");
+  // The restored transcript enters with a fade after the DOM already contains the reply.
+  await pause(800);
+  assert.deepEqual(await workspaceState(), { focused: app.window, selected: session, minimized: false });
+  assert.ok(await contains(expected));
+  return opened;
 }
 
 try {
