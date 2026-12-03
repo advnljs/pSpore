@@ -48,7 +48,7 @@ test("compiles standalone Windows process queries without a user-specified inter
   const top = "Get-Process | Sort-Object WorkingSet -Descending | Select-Object -First 10 Name,Id,WorkingSet64";
   assert.deepEqual(planWindowsModelShell({ command: top }), {
     interpreter: "powershell",
-    command: String.raw`Microsoft.PowerShell.Management\Get-Process | Microsoft.PowerShell.Utility\Sort-Object -Property WorkingSet64 -Descending | Microsoft.PowerShell.Utility\Select-Object -First 10 -Property Name,Id,WorkingSet64`,
+    command: String.raw`Microsoft.PowerShell.Management\Get-Process | Microsoft.PowerShell.Utility\Sort-Object -Property WorkingSet64 -Descending | Microsoft.PowerShell.Utility\Select-Object -First 10 -Property Name,Id,WorkingSet64 | Microsoft.PowerShell.Utility\Out-String -Width 240`,
   });
   assert.equal(windowsModelShell(fallback(top)), "powershell");
   assert.equal(windowsModelShell({ ...fallback(top), interpreter: "node" }), "node");
@@ -56,11 +56,11 @@ test("compiles standalone Windows process queries without a user-specified inter
     command: "Get-Process -Name 'chrome','Visual Studio' | Where-Object { $_.WorkingSet64 -gt 64 MB } | Format-Table -AutoSize",
   }), {
     interpreter: "powershell",
-    command: String.raw`Microsoft.PowerShell.Management\Get-Process -Name 'chrome','Visual Studio' | Microsoft.PowerShell.Core\Where-Object -Property WorkingSet64 -gt 64MB | Microsoft.PowerShell.Utility\Format-Table -AutoSize`,
+    command: String.raw`Microsoft.PowerShell.Management\Get-Process -Name 'chrome','Visual Studio' | Microsoft.PowerShell.Core\Where-Object -Property WorkingSet64 -gt 64MB | Microsoft.PowerShell.Utility\Format-Table -AutoSize | Microsoft.PowerShell.Utility\Out-String -Width 240`,
   });
   assert.deepEqual(planWindowsModelShell({ command: "Get-Process -Id 100, 200 | Where-Object ProcessName -like chrome*" }), {
     interpreter: "powershell",
-    command: String.raw`Microsoft.PowerShell.Management\Get-Process -Id 100,200 | Microsoft.PowerShell.Core\Where-Object -Property ProcessName -like 'chrome*'`,
+    command: String.raw`Microsoft.PowerShell.Management\Get-Process -Id 100,200 | Microsoft.PowerShell.Core\Where-Object -Property ProcessName -like 'chrome*' | Microsoft.PowerShell.Utility\Out-String -Width 240`,
   });
   const tasklist = 'TASKLIST.Exe /V /FI "PID gt 1000" /fi "MEMUSAGE gt 65536" /FO CSV /NH';
   assert.deepEqual(planWindowsModelShell({ command: tasklist }), {

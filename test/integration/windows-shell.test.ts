@@ -187,6 +187,11 @@ describe("native Windows shell", { skip: process.platform !== "win32" }, () => {
       Number.isInteger(Id) && WorkingSet64 > 0 && (index === 0 || rows[index - 1]!.WorkingSet64 >= WorkingSet64)
     )));
 
+    const table = await call('Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 10 Id,ProcessName,@{n="MB";e={[int]($_.WorkingSet64/1MB)}}');
+    assert.equal(table.exitCode, 0, table.stderr);
+    assert.match(table.stdout, /\bId\s+ProcessName\s+MB\b/iu);
+    assert.equal(table.stdout.split(/\r?\n/u).filter((line: string) => /^\s*\d+\s+.+\s+\d+\s*$/u.test(line)).length, 10);
+
     const native = await call(`tasklist.exe /FI "PID eq ${process.pid}" /FO CSV /NH`);
     assert.match(native.shell, /cmd\.exe$/i);
     assert.equal(native.exitCode, 0, native.stderr);

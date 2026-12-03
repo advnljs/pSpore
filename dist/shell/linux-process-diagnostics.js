@@ -6,7 +6,7 @@ import { dirname, posix } from "node:path";
 import { promisify } from "node:util";
 const errors = {
     cancelled: "The Linux process diagnostics were cancelled.",
-    "authentication-unavailable": "Linux administrator diagnostics require a local foreground terminal or a system-configured graphical authentication helper.",
+    "authentication-unavailable": "Linux administrator diagnostics require a local foreground terminal or an available system authenticator for a local graphical session.",
     "authorization-incomplete": "The system did not authorize or complete the one-time Linux administrator query.",
     "executable-paths-unavailable": "The system process utility could not provide executable paths for the administrator diagnostic.",
     failed: "Linux process diagnostics could not read a valid result.",
@@ -24,6 +24,7 @@ const execute = promisify(execFile);
 const resultCount = 10;
 const sysEnv = { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL: "C.UTF-8" };
 const psFields = ["-ww", "-o", "pid=", "-o", "rss=", "-o", "comm:128=", "-o", "exe="];
+const processQuery = ["-e", "--sort=-rss,pid", ...psFields];
 const procUnavailableCodes = new Set(["ENOENT", "ESRCH", "EACCES", "EPERM", "ENOTDIR"]);
 const unsafePathText = /[\u0000-\u001f\u007f\ufffd]/u;
 function denied(error) {
@@ -173,8 +174,6 @@ async function protectedPath(path, executable) {
     }
 }
 async function foregroundTerminal() {
-    if (process.env["SSH_CONNECTION"] || process.env["SSH_CLIENT"] || process.env["SSH_TTY"])
-        return false;
     try {
         const terminal = await open("/dev/tty", constants.O_RDWR | constants.O_NOCTTY);
         try {
@@ -235,12 +234,67 @@ async function graphicalAuthentication() {
     }
     return env;
 }
-async function runPs(file, args, env, timeout, signal) {
+export function isActiveLinuxGraphicalSession(properties, uid) {
+    const observed = new Map();
+    for (const line of properties.trim().split("\n")) {
+        const pair = /^([A-Za-z]+)=([^\r\n]*)$/u.exec(line);
+        if (!pair || observed.has(pair[1]))
+            return false;
+        observed.set(pair[1], pair[2]);
+    }
+    return observed.get("User") === String(uid) && observed.get("Class") === "user" &&
+        observed.get("Active") === "yes" && observed.get("Remote") === "no" && observed.get("LockedHint") === "no" &&
+        (observed.get("Type") === "x11" || observed.get("Type") === "wayland");
+}
+async function hasActiveGraphicalSession(signal) {
+    const loginctl = await protectedPath("/usr/bin/loginctl", true);
+    if (!loginctl)
+        return false;
+    const output = await runFixed(loginctl, [
+        "--no-pager", "--all", "show-session", "auto",
+        "--property=User", "--property=Class", "--property=Active", "--property=Remote", "--property=LockedHint", "--property=Type",
+    ], sysEnv, 5_000, signal).catch(() => "");
+    return isActiveLinuxGraphicalSession(output, userInfo().uid);
+}
+export function selectLinuxProcessAuthentication(input, ps) {
+    if (input.sudo && (input.terminal || input.askpass)) {
+        const askpass = input.terminal ? undefined : input.askpass;
+        return {
+            kind: "sudo", file: input.sudo,
+            arguments: ["-k", ...(askpass ? ["-A"] : []), "-u", "root", "--", ps, ...processQuery],
+            env: { ...sysEnv, ...askpass },
+        };
+    }
+    if (input.pkexec && input.activeGraphicalSession) {
+        return { kind: "pkexec", file: input.pkexec, arguments: ["--disable-internal-agent", ps, ...processQuery], env: sysEnv };
+    }
+    return undefined;
+}
+export function linuxProcessAuthenticationFailure(kind, code, signal) {
+    return signal === "SIGINT" || (kind === "pkexec" && code === 126) ? "cancelled" : "authorization-incomplete";
+}
+async function authenticationFor(ps, signal) {
+    if (process.env["SSH_CONNECTION"] || process.env["SSH_CLIENT"] || process.env["SSH_TTY"])
+        return undefined;
+    const sudo = await protectedPath("/usr/bin/sudo", true) ?? await protectedPath("/bin/sudo", true);
+    if (sudo) {
+        if (await foregroundTerminal())
+            return selectLinuxProcessAuthentication({ sudo, terminal: true }, ps);
+        const askpass = await graphicalAuthentication();
+        if (askpass)
+            return selectLinuxProcessAuthentication({ sudo, askpass }, ps);
+    }
+    const pkexec = await protectedPath("/usr/bin/pkexec", true);
+    if (!pkexec)
+        return undefined;
+    return selectLinuxProcessAuthentication({ pkexec, activeGraphicalSession: await hasActiveGraphicalSession(signal) }, ps);
+}
+async function runFixed(file, args, env, timeout, signal) {
     const operation = execute(file, args, {
         cwd: "/", env, encoding: "utf8", maxBuffer: 16 * 1_024 * 1_024, timeout,
         ...(signal ? { signal } : {}),
     });
-    // sudo reads its controlling terminal or invokes the system helper.
+    // Authentication never reads from this subprocess input pipe.
     operation.child.stdin?.end();
     return (await operation).stdout;
 }
@@ -256,25 +310,21 @@ export async function runLinuxProcessDiagnostics(scope, signal) {
         const ps = await protectedPath("/usr/bin/ps", true) ?? await protectedPath("/bin/ps", true);
         if (!ps)
             throw new LinuxProcessDiagnosticsError("executable-paths-unavailable");
-        const supported = await runPs(ps, ["-p", String(process.pid), ...psFields], sysEnv, 5_000, signal)
+        const supported = await runFixed(ps, ["-p", String(process.pid), ...psFields], sysEnv, 5_000, signal)
             .then(output => parseLinuxProcessPs(output).some(row => row.pid === process.pid))
             .catch(() => false);
         checkCancelled(signal);
         if (!supported)
             throw new LinuxProcessDiagnosticsError("executable-paths-unavailable");
-        const sudo = await protectedPath("/usr/bin/sudo", true) ?? await protectedPath("/bin/sudo", true);
-        const terminal = await foregroundTerminal();
-        const graphical = terminal ? undefined : await graphicalAuthentication();
-        if (!sudo || (!terminal && !graphical))
-            throw new LinuxProcessDiagnosticsError("authentication-unavailable");
-        const args = ["-k", ...(graphical ? ["-A"] : []), "-u", "root", "--", ps, "-e", "--sort=-rss,pid", ...psFields];
+        const auth = await authenticationFor(ps, signal);
         checkCancelled(signal);
-        const output = await runPs(sudo, args, { ...sysEnv, ...graphical }, 120_000, signal).catch((error) => {
+        if (!auth)
+            throw new LinuxProcessDiagnosticsError("authentication-unavailable");
+        const output = await runFixed(auth.file, auth.arguments, auth.env, 120_000, signal).catch((error) => {
             checkCancelled(signal);
-            if (error instanceof Error && "signal" in error && error.signal === "SIGINT") {
-                throw new LinuxProcessDiagnosticsError("cancelled");
-            }
-            throw new LinuxProcessDiagnosticsError("authorization-incomplete");
+            const code = error instanceof Error && "code" in error ? error.code : undefined;
+            const termination = error instanceof Error && "signal" in error ? error.signal : undefined;
+            throw new LinuxProcessDiagnosticsError(linuxProcessAuthenticationFailure(auth.kind, code, termination));
         });
         const processes = parseLinuxProcessPs(output);
         if (!processes.some(row => row.imagePath !== null))
