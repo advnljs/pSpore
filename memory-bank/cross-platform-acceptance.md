@@ -1,5 +1,24 @@
 # 实体 Win10 与 Linux 验收
 
+### 0.1.67 候选桌面与安装
+
+产品提交 `0a2a7cf`。0.1.66 的正式 Linux x64 桌面双向切换中英文时，原会话、草稿和反向选区都保留，但随后五个原生按键落到页面正文。0.1.67 跳过这次重载的入场动效。独立 Ubuntu 验收在正式 0.1.66 桌面包中仅替换已核过摘要的候选 renderer，使用 X11 键盘从原选区直接编辑，按回车只向原会话发送一次；外部终端先取得焦点时仍能在那里完整输入。内容视口为 1920 × 1080。完整候选的 Electron 回归也已通过。[正式版复现](https://github.com/advnljs/pSpore/actions/runs/47109848941) · [独立输入及外部焦点验证](https://github.com/advnljs/pSpore/actions/runs/47111602173) · [完整桌面回归](https://github.com/advnljs/pSpore/actions/runs/47110942262)
+
+| 候选环境 | 已完成的验证 |
+| --- | --- |
+| Windows 托管构建机 | 完整 ZIP 为 212,246,088 字节，覆盖包为 40,894,281 字节。实际解压后用包内 Node 跑 CLI，启动 Electron，再应用覆盖包并重开。两次工作区与设置页截图均为 1920 × 1080。原始记录位于 `0.1.67/windows-packaged-smoke/`。[构建与升级验证](https://github.com/advnljs/pSpore/actions/runs/47110969174) |
+| Linux ARM64 | 独立 CLI、完整包和升级包构建及该架构的桌面 smoke 均通过。[ARM64 构建](https://github.com/advnljs/pSpore/actions/runs/47111040309) |
+| Ubuntu x64 | 完整包、升级包及 CLI 的摘要在构建和实装两个作业分别通过。对正式 0.1.66 安装覆盖升级后，5 个会话保留，4 个已有对话的历史逐字节不变。用户文件、原运行时及备份均经过核对。1920 × 1080 真实桌面切换中→英→中，反向选区保持，直接键入替换后向原会话成功发送一次。这份无凭据预览包缺少可选的 Aegis 搜索原生程序。[原生构建](https://github.com/advnljs/pSpore/actions/runs/47112410209) · [实际升级与键入](https://github.com/advnljs/pSpore/actions/runs/47112744546) |
+| Ubuntu x64 与 Windows Server 2022 x64 | 两端分别从空 prefix 安装同一份冻结 npm 包，核对 704 个文件、两个命令入口、隔离后台及其重启后的会话。Windows 使用 runner 的既有高完整性令牌。归档为 915,474 字节，SHA-256 为 `4ce6411adcfa31e8f80dac2fe076b4c4545887162545e0a39afbb38a90849a88`。Ubuntu 的 `npm run check` 共 476 项，462 通过、14 项平台跳过，编译产物与 Git 一致。[冻结包两端实装](https://github.com/advnljs/pSpore/actions/runs/47111112318) |
+
+本次产品修改涉及共享桌面和版本号。两个版本的进程诊断、权限判断及审批源码相同。Mac 宿主重跑权限错误、进程诊断和审批的 29 项测试，26 通过、3 项原生平台跳过。实体 Win10 的 0.1.66 候选在普通桌面返回 10 行、9 条可读路径，即便一条路径被操作系统拒绝，单纯排名也没有触发授权。该测试机的便携安装缺少受保护的诊断程序，有效 PowerShell 策略为 Restricted，UAC 同意与取消均未在该机验收。Linux 正式包已验证系统 sudo 窗口取消，实际 Polkit 弹窗仍待有本地图形登录和认证代理的环境。两端通用文件工具遇到原生权限错误会报告操作和目标，详见下节；已接入单次管理员复查的操作是查询受保护进程路径。
+
+Windows 完整包和升级包已取回本机，并独立运行 `scripts/windows/verify-archives.py`。两份归档中的 9,817 个应用文件及两个运行时与清单一致，renderer 与候选编译产物逐字节一致。两份 ZIP 的 SHA-256 分别为 `05f682bc34ce46dd150d6ded1a1e8437825fb34c2c074d228399bb3a1831c3db` 和 `189e154650455da1c8c1b03a0403d39cface22c12d4a8d8e15837ce5c49bf9e2`。下载证据在 `0.1.67/windows-download-proof.json`。
+
+### 实体 Win10 开机首次输入（0.1.65）
+
+12 月 3 日 19:30 CST 系统重启，21:22 正常登录。在登录后 23.172 秒通过 ShellExecute 打开 pSpore.exe，以打开应用为计时起点。4.039 秒看到启动卡，5.412 秒看到工作区，7.174 秒开始实际键入，7.379 秒从可编辑控件完整读回，10.113 秒观察到 Agent 就绪。控制台为普通权限会话，探针启动前未读取应用文件；不能读取系统预取记录。此前暖启动读回为 3.206 秒，两轮窗口几何不同。该次开机首开达到 10 秒内输入要求。报告、图片和任务清理回执在 `0.1.64/low-overhead-startup/physical-065-cold-2/`。
+
 ### 正式 0.1.66
 
 同会话排队用 Linux x64 公开包的 GUI 和 160 × 45 TUI 交叉操作。A 输出期间 B、C、D 依序进入队列；桌面选中 C 立即发送，终端取消 D。C 运行时 B 仍在等待。模型实际处理 A、C、B 各一次，D 未出现在模型上下文或磁盘转录里。Agent 重启后实例更换、队列为空、转录 SHA-256 不变，原 GUI 的新问题读到三轮历史。X11 桌面为 1920 × 1080，窗口内容为 1920 × 1061；终端截图的右侧被裁切，操作及回执可见。报告在 `0.1.66/public-linux-queue/47109532421/`。[跨客户端队列验收](https://github.com/advnljs/pSpore/actions/runs/47109532421)
