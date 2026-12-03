@@ -224,7 +224,7 @@ One service-wide policy decides which tool calls need your approval:
 |---|---|
 | `ask_risky` *(default)* | Asks only before operations that look risky |
 | `ask_all` | Asks before every tool call that changes something |
-| `allow_all` (alias `bypass`) | Never asks. Reads, writes, shell, `sudo` and MCP calls run immediately. |
+| `allow_all` (alias `bypass`) | Automatically approves ordinary tool calls, subject to configured rules. A protected process-path query still requires one-time confirmation. |
 | `deny` | Refuses every tool call that changes something |
 
 ```bash
