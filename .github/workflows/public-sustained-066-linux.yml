@@ -1,0 +1,63 @@
+name: 0.1.66 public Linux sustained run
+
+on:
+  push:
+    branches: ['codex/public-sustained-066-linux']
+
+permissions:
+  contents: read
+
+jobs:
+  sustained-linux-x64:
+    name: Public desktop package on Ubuntu x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify and unpack the official Linux x64 asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == x86_64 ]]
+          stage=$(mktemp -d /tmp/p66-sustained.XXXXXXXX)
+          echo "SUSTAINED_STAGE=$stage" >> "$GITHUB_ENV"
+          bash scripts/qa-public-sustained/download.sh "$stage"
+
+      - name: Exercise the real desktop CLI and systemd Agent for twenty minutes
+        shell: bash
+        run: |
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          linger_before=$(loginctl show-user "$(id -u)" -p Linger --value 2>/dev/null || true)
+          sudo loginctl enable-linger "$(id -un)"
+          if [[ "$linger_before" != yes ]]; then
+            trap 'sudo loginctl disable-linger "$(id -un)"' EXIT
+          fi
+          sudo systemctl start "user@$(id -u).service"
+          for tick in {1..60}; do
+            if [[ -S "$XDG_RUNTIME_DIR/bus" ]] && systemctl --user show-environment >/dev/null; then break; fi
+            sleep .25
+          done
+          systemctl --user show-environment >/dev/null
+          mkdir -p "$GITHUB_WORKSPACE/official-sustained-evidence"
+          python3 scripts/qa-public-sustained/verify-run.py \
+            --app "$SUSTAINED_STAGE/install/linux-x64-pspore-desktop-0.1.66" \
+            --stage "$SUSTAINED_STAGE" \
+            --due-file scripts/qa-public-sustained/schedule-utc.txt \
+            --asset-sha256-file "$SUSTAINED_STAGE/archive-sha256" \
+            --public-summary "$GITHUB_WORKSPACE/official-sustained-evidence/result.json"
+
+      - name: Upload the allowlisted summary
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-sustained-linux-x64
+          path: official-sustained-evidence/result.json
+          if-no-files-found: warn
+          retention-days: 5

@@ -1,0 +1,31 @@
+{
+  "commit": "d2ab0bdd52d0cb44941a68aa58b82ac0c0096cd1",
+  "version": "0.1.66",
+  "fixtureOriginalSha256": "e2a38e62cd5df07cc3787f1320c882487182966d2fc035795c9f5d06cb29e4bf",
+  "fixtureExecutedSha256": "1af970e97c3f55bc959392c8875c3a35580ce94220e84672f2691b122aedc271",
+  "assertionSourceSha256": "6b129d3ffb96cd0f6ac364991d560e8893adc8cd1d165429c5db5f22c0f00057",
+  "buildModules": {
+    "daemon/daemon.js": "dd7985faf7a9118f2239146dbc4c7ce50754535afd73e6f962d6df7c06d707e7",
+    "gateway/local-gateway.js": "e27ca48f823b1ac1b43178cb4b9fed6230c6a593c72e3fd3c9c471db82a8db18",
+    "protocol/active-transcripts.js": "395441f8ca8b0b069e9479aaf1960f2449ef0d4ee8efeb74187cc5b1ce300419",
+    "desktop/daemon-bridge.js": "d1d4a76aa2c3d530894d12733ac6058bcd2c0e2d1fc65d38f15a929544a9c8d6",
+    "ui/tui/tui-app.js": "078478b22379b742572aae7d5ef631816b5727a4f04c8bad610a6ff5fba998ba"
+  },
+  "historicalWindows": {
+    "version": "0.1.63",
+    "commit": "f70dc0f3317302bfdb9df44d59f136dd1315e919",
+    "environment": "physical Win10 22H2 x64",
+    "node": "v24.22.3",
+    "streamMs": 1200115,
+    "rows": 121,
+    "streamSha256": "aae1d98a22574ccd5af09622b0639931856c036c7d0856d5ffac989424fae41d",
+    "p95DeliveryMs": 1,
+    "peakRssBytes": 175628288,
+    "sideReplySha256": "a8588d93dcbd78da8b706ba071b57c77ed32d45aa752743800f3fc2a5f6c90b1",
+    "scheduleArtifactSha256": "70c6caddabbf4344ec5a33b007600a811241cea323dc4f5d7bd291d08ef70e5a",
+    "scheduleBytes": 52,
+    "scheduleCompletedAtRow": 28
+  },
+  "sharedFixtureSourceCommit": "c8916f9239eaf53f4715f2b6e5f9c7590f207748",
+  "assetSha256": "9790f302293d2e5c0cc3773a507fe3d55ba1092e4e506f12be03848684d64e5a"
+}
