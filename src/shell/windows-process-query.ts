@@ -119,6 +119,9 @@ function powershellProcessQuery(source: string): WindowsProcessQuery | undefined
     if (!compiled) return undefined;
     command.push(compiled);
   }
+  // Windows PowerShell 5.1 buffers its implicit table formatter. Materialize
+  // the display inside the query before the shell bootstrap exits.
+  if (!/^ConvertTo-Json(?:\s|$)/iu.test(rest.at(-1) ?? "")) command.push("Microsoft.PowerShell.Utility\\Out-String -Width 240");
   return { interpreter: "powershell", command: command.join(" | ") };
 }
 

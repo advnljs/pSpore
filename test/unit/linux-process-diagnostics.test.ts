@@ -3,10 +3,13 @@ import { readFile, readlink } from "node:fs/promises";
 import test from "node:test";
 
 import {
+  isActiveLinuxGraphicalSession,
   LinuxProcessDiagnosticsError,
+  linuxProcessAuthenticationFailure,
   parseLinuxProcessPs,
   parseLinuxProcessStatus,
   runLinuxProcessDiagnostics,
+  selectLinuxProcessAuthentication,
 } from "../../src/shell/linux-process-diagnostics.js";
 
 test("reads Linux KiB RSS as bytes without assuming the host page size", () => {
@@ -57,6 +60,47 @@ test("reports cancellation before starting any Linux diagnostic", async () => {
   if (process.platform !== "linux") {
     await assert.rejects(runLinuxProcessDiagnostics("standard"), { code: "unsupported" });
   }
+});
+
+test("requires the current user's active, unlocked local graphical session for Polkit", () => {
+  const x11 = "User=1001\nClass=user\nActive=yes\nRemote=no\nLockedHint=no\nType=x11\n";
+  assert.equal(isActiveLinuxGraphicalSession(x11, 1001), true);
+  assert.equal(isActiveLinuxGraphicalSession(x11.replace("x11", "wayland"), 1001), true);
+  assert.equal(isActiveLinuxGraphicalSession(x11, 1002), false);
+  for (const output of [
+    x11.replace("Active=yes", "Active=no"), x11.replace("Remote=no", "Remote=yes"),
+    x11.replace("LockedHint=no", "LockedHint=yes"), x11.replace("Type=x11", "Type=tty"),
+    x11.replace("Class=user", "Class=greeter"), x11.replace("Remote=no\n", ""), x11 + "Remote=yes\n",
+  ]) assert.equal(isActiveLinuxGraphicalSession(output, 1001), false);
+});
+
+test("chooses existing sudo authentication first and otherwise uses only the registered Polkit agent", () => {
+  const sudo = "/usr/bin/sudo", pkexec = "/usr/bin/pkexec", ps = "/usr/bin/ps";
+  const askpass = { SUDO_ASKPASS: "/usr/lib/openssh/ssh-askpass", DISPLAY: ":0" };
+  const available = { sudo, askpass, pkexec, activeGraphicalSession: true };
+  const terminal = selectLinuxProcessAuthentication({ ...available, terminal: true }, ps);
+  const graphicalSudo = selectLinuxProcessAuthentication(available, ps);
+  const polkit = selectLinuxProcessAuthentication({ sudo, pkexec, activeGraphicalSession: true }, ps);
+  const query = [ps, "-e", "--sort=-rss,pid", "-ww", "-o", "pid=", "-o", "rss=", "-o", "comm:128=", "-o", "exe="];
+  assert.equal(terminal?.file, sudo);
+  assert.deepEqual(terminal?.arguments, ["-k", "-u", "root", "--", ...query]);
+  assert.equal(terminal?.env["SUDO_ASKPASS"], undefined);
+  assert.equal(graphicalSudo?.file, sudo);
+  assert.deepEqual(graphicalSudo?.arguments, ["-k", "-A", "-u", "root", "--", ...query]);
+  assert.equal(graphicalSudo?.env["SUDO_ASKPASS"], askpass.SUDO_ASKPASS);
+  assert.equal(polkit?.file, pkexec);
+  assert.deepEqual(polkit?.arguments, ["--disable-internal-agent", ...query]);
+  assert.equal(polkit?.env["SUDO_ASKPASS"], undefined);
+  assert.equal(selectLinuxProcessAuthentication({ sudo, pkexec, activeGraphicalSession: false }, ps), undefined);
+  assert.equal(selectLinuxProcessAuthentication({ sudo, activeGraphicalSession: true }, ps), undefined);
+});
+
+test("reports true Polkit dismissal separately from sudo's ambiguous status", () => {
+  assert.equal(linuxProcessAuthenticationFailure("pkexec", 126, null), "cancelled");
+  assert.equal(linuxProcessAuthenticationFailure("pkexec", 127, null), "authorization-incomplete");
+  assert.equal(linuxProcessAuthenticationFailure("sudo", 126, null), "authorization-incomplete");
+  assert.equal(linuxProcessAuthenticationFailure("sudo", 1, null), "authorization-incomplete");
+  assert.equal(linuxProcessAuthenticationFailure("sudo", undefined, "SIGINT"), "cancelled");
 });
 
 test("reads actual Linux process identities and paths without invoking an interpreter", {
