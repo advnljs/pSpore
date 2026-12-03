@@ -21,6 +21,12 @@ jobs:
           cache: npm
       - id: install
         run: npm ci --ignore-scripts
+      - name: Distinguish a real file read denial from ENOENT and program output
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p qa-evidence
+          node --import tsx .qa-file-access/file-access-probe.mjs | tee qa-evidence/file-access.json
       - name: Verify policy and Linux process diagnostics
         shell: bash
         run: |

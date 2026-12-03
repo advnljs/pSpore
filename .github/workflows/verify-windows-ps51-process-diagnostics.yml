@@ -27,6 +27,15 @@ jobs:
       - run: npm ci --ignore-scripts
       - id: build
         run: npm run build
+      - name: Distinguish a real file read denial from ENOENT and program output
+        shell: cmd
+        run: |
+          if not exist qa-evidence mkdir qa-evidence
+          node --import tsx .qa-file-access\file-access-probe.mjs > qa-evidence\file-access.json 2> qa-evidence\file-access-stderr.txt
+          set "status=%ERRORLEVEL%"
+          type qa-evidence\file-access.json
+          type qa-evidence\file-access-stderr.txt
+          exit /b %status%
       - name: Check standard diagnostics and the ten-row MB table
         shell: cmd
         run: |
