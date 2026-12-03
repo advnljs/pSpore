@@ -1,0 +1,27 @@
+name: Verify published Linux desktop and overlay
+on:
+  push:
+    branches: ['codex/official-linux-065*']
+
+permissions:
+  contents: read
+
+jobs:
+  public-install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install display dependencies
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y xvfb xauth openbox x11-utils xdotool wmctrl unzip fonts-noto-cjk
+      - name: Verify public archives, upgrade, sessions and desktop
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/qa-official-public/public-smoke.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-linux-install
+          path: official-linux-evidence/
+          if-no-files-found: warn
+          retention-days: 5
