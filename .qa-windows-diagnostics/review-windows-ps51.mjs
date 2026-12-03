@@ -123,7 +123,7 @@ function invoke(launcher, ...input) {
   assert.equal(status, 0, stderr);
   return stdout;
 }
-const fixtureNode = process.argv[3] ? resolve(process.argv[3]) : "";
+const fixtureNode = process.argv[3] === "--current-node" ? process.execPath : process.argv[3] ? resolve(process.argv[3]) : "";
 const report = JSON.parse(invoke(tests, ordinary, broker, worker, native, WINDOWS_PROCESS_IMAGE_QUERY,
   protectedProcessCollector(), fixtureNode));
 const normalResult = invoke(

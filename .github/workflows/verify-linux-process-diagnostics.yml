@@ -42,14 +42,21 @@ jobs:
           timeout --signal=TERM 35s /usr/bin/script --quiet --return --command \
             'node --import tsx .qa-linux-diagnostics/adapter-probe.mjs administrator' /dev/null \
             | tr -d '\r' | tee qa-evidence/administrator.json
-      - id: check
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: npm run check
-      - if: ${{ !cancelled() && steps.check.outcome == 'success' }}
-        run: git diff --exit-code -- dist
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: linux-process-diagnostics-qa
           path: qa-evidence
           if-no-files-found: error
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: git diff --exit-code -- dist

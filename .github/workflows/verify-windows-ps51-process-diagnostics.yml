@@ -25,19 +25,26 @@ jobs:
           node-version: ${{ steps.runtime.outputs.version }}
           cache: npm
       - run: npm ci --ignore-scripts
-      - run: npm run build
-      - name: Check real standard scope and guarded script shape
-        shell: pwsh
+      - id: build
+        run: npm run build
+      - name: Check standard diagnostics and the ten-row MB table
+        shell: cmd
         run: |
-          New-Item -ItemType Directory -Path qa-evidence -Force | Out-Null
-          node --import tsx --test test/unit/windows-process-diagnostics.test.ts | Tee-Object qa-evidence/windows-unit.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if not exist qa-evidence mkdir qa-evidence
+          node --import tsx --test --test-reporter=tap test/unit/windows-process-diagnostics.test.ts test/unit/windows-model-shell.test.ts test/integration/windows-shell.test.ts > qa-evidence\windows-unit.txt 2>&1
+          set "status=%ERRORLEVEL%"
+          type qa-evidence\windows-unit.txt
+          exit /b %status%
       - name: Verify Windows PowerShell 5.1 token and local pipe calls
-        shell: powershell
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: cmd
         run: |
-          $node = (Get-Command node.exe).Source
-          node .qa-windows-diagnostics/review-windows-ps51.mjs dist "$node" | Tee-Object qa-evidence/windows-native.json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if not exist qa-evidence mkdir qa-evidence
+          node .qa-windows-diagnostics\review-windows-ps51.mjs dist --current-node > qa-evidence\windows-native.json 2> qa-evidence\windows-native-stderr.txt
+          set "status=%ERRORLEVEL%"
+          type qa-evidence\windows-native.json
+          type qa-evidence\windows-native-stderr.txt
+          exit /b %status%
       - uses: actions/upload-artifact@v4
         if: always()
         with:
