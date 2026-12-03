@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createProcessDetails } from "../../src/tools/process-details.js";
 import { LinuxProcessDiagnosticsError, type LinuxProcessDiagnosticsResult } from "../../src/shell/linux-process-diagnostics.js";
+import { WindowsProcessDiagnosticsError } from "../../src/shell/windows-process-diagnostics.js";
 
 test("requests one local decision after a real denial for a required field and preserves partial results", async () => {
   let command = "first";
@@ -40,4 +41,20 @@ test("requests one local decision after a real denial for a required field and p
   assert.deepEqual(calls, ["standard", "approval", "administrator"]);
   assert.deepEqual(cancelled.processes, normal.processes);
   assert.equal(cancelled.administratorRequest?.code, "cancelled");
+});
+
+test("an expired standard Windows query never asks for administrator access", async () => {
+  const scopes: string[] = [];
+  const tool = createProcessDetails("win32", {
+    currentUserCommand: () => "active",
+    approve: async () => assert.fail("A timeout does not establish an access denial"),
+  }, async () => ({
+    query: async (scope) => {
+      scopes.push(scope);
+      throw new WindowsProcessDiagnosticsError("timeout");
+    },
+    isFailure: (error): error is WindowsProcessDiagnosticsError => error instanceof WindowsProcessDiagnosticsError,
+  }));
+  await assert.rejects(tool.execute("call", { requireImagePaths: true }, undefined, undefined, {} as never), { code: "timeout" });
+  assert.deepEqual(scopes, ["standard"]);
 });

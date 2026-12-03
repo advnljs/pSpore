@@ -13,6 +13,7 @@ const errorMessages = {
     "script-policy-restricted": "Windows PowerShell's Restricted execution policy blocks the administrator helper. Standard diagnostics remain available.",
     "script-signature-required": "The current Windows PowerShell policy requires the installed administrator helper to be signed by a trusted publisher. Standard diagnostics remain available.",
     failed: "The Windows process diagnostics did not return a valid result.",
+    timeout: "The standard Windows process query timed out after 60 seconds.",
     unsupported: "These system process diagnostics require Windows.",
 };
 export class WindowsProcessDiagnosticsError extends Error {
@@ -24,6 +25,7 @@ export class WindowsProcessDiagnosticsError extends Error {
     }
 }
 const resultLimit = 128 * 1024;
+const standardTimeoutMs = 60_000;
 const execute = promisify(execFile);
 // The elevated worker repeats the system path check and clears inherited module searches.
 const configure = String.raw `
@@ -330,7 +332,7 @@ export function decodeWindowsProcessDiagnostics(source, expectedScope, requestId
         throw invalid();
     if (result["ok"] === false) {
         const code = result["code"];
-        if (Object.keys(result).length === 3 && typeof code === "string" && Object.hasOwn(errorMessages, code)) {
+        if (Object.keys(result).length === 3 && typeof code === "string" && code !== "timeout" && Object.hasOwn(errorMessages, code)) {
             throw new WindowsProcessDiagnosticsError(code);
         }
         throw invalid();
@@ -370,6 +372,19 @@ export function decodeWindowsProcessDiagnostics(source, expectedScope, requestId
     }
     return { scope: expectedScope, runtime, processes, permissionDeniedPids };
 }
+export async function runWithWindowsStandardProcessDeadline(run, signal) {
+    signal?.throwIfAborted();
+    const deadline = new AbortController();
+    const executionSignal = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
+    const timer = setTimeout(() => deadline.abort(new WindowsProcessDiagnosticsError("timeout")), standardTimeoutMs);
+    timer.unref();
+    try {
+        return await run(executionSignal).finally(() => executionSignal.throwIfAborted());
+    }
+    finally {
+        clearTimeout(timer);
+    }
+}
 /** Run one fixed local query. The administrator path requires the desktop's explicit UAC action. */
 export async function runWindowsProcessDiagnostics(scope, signal) {
     signal?.throwIfAborted();
@@ -387,19 +402,24 @@ export async function runWindowsProcessDiagnostics(scope, signal) {
         if ((await realpath(file)).toLowerCase() !== file.toLowerCase())
             throw new WindowsProcessDiagnosticsError("failed");
         signal?.throwIfAborted();
-        const invocation = execute(file, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", bootstrap], {
-            encoding: "utf8", windowsHide: true, cwd: system, maxBuffer: resultLimit,
-            timeout: scope === "administrator" ? 120_000 : 15_000,
-            env: { SystemRoot: root, windir: root, Path: system, PSModulePath: win32.join(win32.dirname(file), "Modules") },
-            ...(signal ? { signal } : {}),
-        });
-        // execFile reports startup failures. A broken stdin also terminates the
-        // ordinary child instead of leaving it waiting for script input.
-        invocation.child.stdin?.on("error", () => { invocation.child.kill(); });
-        invocation.child.stdin?.end(Buffer.from(script, "utf16le").toString("base64"));
-        output = (await invocation).stdout;
+        const invoke = async (executionSignal) => {
+            const invocation = execute(file, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", bootstrap], {
+                encoding: "utf8", windowsHide: true, cwd: system, maxBuffer: resultLimit,
+                ...(scope === "administrator" ? { timeout: 120_000 } : {}),
+                env: { SystemRoot: root, windir: root, Path: system, PSModulePath: win32.join(win32.dirname(file), "Modules") },
+                ...(executionSignal ? { signal: executionSignal } : {}),
+            });
+            // execFile reports startup failures. A broken stdin also terminates the
+            // ordinary child instead of leaving it waiting for script input.
+            invocation.child.stdin?.on("error", () => { invocation.child.kill(); });
+            invocation.child.stdin?.end(Buffer.from(script, "utf16le").toString("base64"));
+            return (await invocation).stdout;
+        };
+        output = scope === "standard" ? await runWithWindowsStandardProcessDeadline(invoke, signal) : await invoke(signal);
     }
     catch (error) {
+        if (error instanceof WindowsProcessDiagnosticsError && error.code === "timeout")
+            throw error;
         signal?.throwIfAborted();
         if (error instanceof WindowsProcessDiagnosticsError)
             throw error;

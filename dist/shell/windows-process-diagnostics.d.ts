@@ -1,5 +1,5 @@
 export type WindowsProcessDiagnosticsScope = "standard" | "administrator";
-export type WindowsProcessDiagnosticsErrorCode = "cancelled" | "not-interactive" | "elevation-unverified" | "consent-unavailable" | "protected-install-required" | "script-policy-restricted" | "script-signature-required" | "failed" | "unsupported";
+export type WindowsProcessDiagnosticsErrorCode = "cancelled" | "not-interactive" | "elevation-unverified" | "consent-unavailable" | "protected-install-required" | "script-policy-restricted" | "script-signature-required" | "failed" | "timeout" | "unsupported";
 export interface WindowsProcessDiagnosticsResult {
     scope: WindowsProcessDiagnosticsScope;
     runtime: "node" | "powershell";
@@ -20,6 +20,7 @@ export declare function windowsProcessDiagnosticsWorkerScript(): string;
 /** The broker accepts only a generated request identity and a fixed query. */
 export declare function windowsProcessDiagnosticsScript(scope: WindowsProcessDiagnosticsScope, requestId: string): string;
 export declare function decodeWindowsProcessDiagnostics(source: string, expectedScope: WindowsProcessDiagnosticsScope, requestId: string): WindowsProcessDiagnosticsResult;
+export declare function runWithWindowsStandardProcessDeadline<T>(run: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T>;
 /** Run one fixed local query. The administrator path requires the desktop's explicit UAC action. */
 export declare function runWindowsProcessDiagnostics(scope: WindowsProcessDiagnosticsScope, signal?: AbortSignal): Promise<WindowsProcessDiagnosticsResult>;
 //# sourceMappingURL=windows-process-diagnostics.d.ts.map

@@ -5,6 +5,7 @@ import test from "node:test";
 
 import {
   decodeWindowsProcessDiagnostics,
+  runWithWindowsStandardProcessDeadline,
   runWindowsProcessDiagnostics,
   WindowsProcessDiagnosticsError,
   windowsProcessDiagnosticsScript,
@@ -127,6 +128,46 @@ test("aborts before spawning and declines unsupported hosts", async () => {
   if (process.platform !== "win32") {
     await assert.rejects(runWindowsProcessDiagnostics("standard"), { code: "unsupported" });
   }
+});
+
+test("a standard PowerShell response can finish after the former 15-second cap", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const result = runWithWindowsStandardProcessDeadline((signal) => new Promise<string>((resolve) => {
+    setTimeout(() => {
+      assert.equal(signal.aborted, false);
+      resolve("normal result");
+    }, 16_000);
+  }));
+  context.mock.timers.tick(16_000);
+  assert.equal(await result, "normal result");
+});
+
+test("only the standard query's own deadline produces a timeout", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const childFailure = Object.assign(new Error("child terminated"), { code: "ETIMEDOUT" });
+  const child = (signal: AbortSignal) => new Promise<never>((_, reject) => {
+    signal.addEventListener("abort", () => reject(childFailure), { once: true });
+  });
+  let childSignal: AbortSignal | undefined;
+  const ranOut = assert.rejects(runWithWindowsStandardProcessDeadline((signal) => {
+    childSignal = signal;
+    return child(signal);
+  }), { code: "timeout" });
+  context.mock.timers.tick(59_999);
+  assert.equal(childSignal?.aborted, false);
+  context.mock.timers.tick(1);
+  await ranOut;
+
+  const caller = new AbortController();
+  const cancelReason = new Error("user stopped the tool");
+  const cancelled = assert.rejects(runWithWindowsStandardProcessDeadline(child, caller.signal),
+    (error) => error === cancelReason);
+  caller.abort(cancelReason);
+  await cancelled;
+  await assert.rejects(runWithWindowsStandardProcessDeadline(async () => { throw childFailure; }),
+    (error) => error === childFailure);
+  assert.throws(() => decodeWindowsProcessDiagnostics(JSON.stringify({ requestId, ok: false, code: "timeout" }),
+    "standard", requestId), { code: "failed" });
 });
 
 test("Windows PowerShell 5.1 parses the standard, administrator broker and protected helper scripts", {
