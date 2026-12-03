@@ -288,6 +288,18 @@ async function desktop() {
         width: innerWidth,
         height: innerHeight
       }))()`);
+      const afterTwoFrames = "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))";
+      async function capture(name, expected) {
+        await evaluate("document.fonts.ready.then(() => " + afterTwoFrames + ")");
+        // The normal entrance can animate the panel after the document is ready.
+        await delay(800);
+        await evaluate(afterTwoFrames);
+        const settled = await snapshot();
+        assert.deepEqual(settled, expected, "The workspace changed before capturing " + name);
+        const image = await contents.capturePage();
+        assert.deepEqual(image.getSize(), { width: 1920, height: 1080 });
+        await writeFile(join(evidence, name + ".png"), image.toPNG());
+      }
       await waitFor(async () => {
         const info = await snapshot();
         return info.ready === "true" && info.connected;
@@ -361,7 +373,7 @@ async function desktop() {
       await dropAttachment(fixturePath);
       report.before = await snapshot();
       assert.deepEqual(report.before.references, [fixturePath]);
-      await writeFile(join(evidence, "before.png"), (await contents.capturePage()).toPNG());
+      await capture("before", report.before);
 
       async function switchLocale() {
         const old = (await snapshot()).lang;
@@ -373,7 +385,7 @@ async function desktop() {
         }, "the replacement language and the ready workspace");
       }
       report.after = await switchLocale();
-      await writeFile(join(evidence, "after.png"), (await contents.capturePage()).toPNG());
+      await capture("after", report.after);
       assert.deepEqual(observed, [], "A language change automatically submitted a draft");
       if (mode === "baseline") {
         assert.equal(report.after.draft, "");
@@ -418,7 +430,7 @@ async function desktop() {
         assert.equal(report.followUp.returned.draft, secondDraft);
         assert.deepEqual(report.followUp.returned.references, [secondFixturePath]);
         assert.equal(observed.length, 1, "Returning to the side automatically sent the second draft");
-        await writeFile(join(evidence, "returned-side.png"), (await contents.capturePage()).toPNG());
+        await capture("returned-side", report.followUp.returned);
       }
       report.status = "pass";
     } catch (error) {
