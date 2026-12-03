@@ -18,7 +18,7 @@ export async function waitFor(fn, label, timeout = 28_000) {
   throw new Error("Timed out waiting for " + label, { cause });
 }
 
-export async function desktop(binary, home, scratch, evidence) {
+export async function desktop(binary, home, scratch, evidence, { maximize = false } = {}) {
   const profile = join(scratch, "profile");
   const env = { ...process.env, PI_OFFLINE: "1", GIO_USE_VFS: "local" };
   delete env.ELECTRON_RUN_AS_NODE;
@@ -78,10 +78,13 @@ export async function desktop(binary, home, scratch, evidence) {
     const window = await waitFor(async () => (await run("xdotool", ["search", "--onlyvisible", "--pid", String(app.pid)],
       { timeout: 1800 })).stdout.trim().split("\n")[0], "X11 desktop window");
     await run("xdotool", ["windowactivate", "--sync", window], { timeout: 7500 });
-    await run("wmctrl", ["-ir", "0x" + Number(window).toString(16), "-b", "remove,maximized_vert,maximized_horz"]);
-    await run("xdotool", ["windowsize", "--sync", window, "1920", "1080"], { timeout: 7000 });
+    const maximizeAction = maximize ? "add" : "remove";
+    await run("wmctrl", ["-ir", "0x" + Number(window).toString(16), "-b", maximizeAction + ",maximized_vert,maximized_horz"]);
+    if (!maximize) await run("xdotool", ["windowsize", "--sync", window, "1920", "1080"], { timeout: 7000 });
     await call("Page.bringToFront");
-    await waitFor(() => query("innerWidth === 1920 && innerHeight === 1080"), "desktop baseline size");
+    await waitFor(() => query(maximize
+      ? "screen.width === 1920 && screen.height === 1080 && innerWidth >= 1900 && innerHeight >= 1030"
+      : "innerWidth === 1920 && innerHeight === 1080"), "desktop baseline size");
     const click = async selector => {
       const point = await waitFor(() => query(`(() => {
         const e = document.querySelector(${JSON.stringify(selector)});
@@ -95,7 +98,7 @@ export async function desktop(binary, home, scratch, evidence) {
       }
     };
     return {
-      query, ready, close,
+      query, ready, close, window, pid: app.pid, debuggingPort: url.port,
       async send(prompt) {
         await click("#composer-input");
         assert.equal(await query("document.activeElement.id"), "composer-input");
