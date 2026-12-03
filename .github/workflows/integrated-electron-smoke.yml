@@ -1,0 +1,66 @@
+name: Repository Electron smoke on the integrated desktop candidate
+on:
+  push:
+    branches: ['codex/qa-locale-focus-066']
+
+permissions:
+  contents: read
+
+jobs:
+  electron-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CANDIDATE: 0a2a7cfb83af45db71a3cfd00d2aafb6f14971d1
+      SMOKE_SHA256: 4146c1773801b1898c491f7f58e617270d3d28c716e64aab84c3a0aaeaf9645b
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install display dependencies
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y dbus-x11 xvfb xauth x11-utils xdotool fonts-noto-cjk libgtk-3-0t64 libnss3 libgbm1 libasound2t64
+      - name: Install the exact candidate and verify its smoke script
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/electron-smoke-evidence"
+          git worktree add --detach "$RUNNER_TEMP/electron-candidate" "$CANDIDATE"
+          cd "$RUNNER_TEMP/electron-candidate"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          printf '%s  %s\n' "$SMOKE_SHA256" scripts/electron-smoke.mjs | sha256sum --check
+          {
+            git rev-parse HEAD
+            sha256sum scripts/electron-smoke.mjs
+            uname -sm
+            lsb_release -ds
+            node --version
+            npm --version
+          } | tee "$RUNNER_TEMP/electron-smoke-evidence/context.txt"
+          npm ci
+          test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
+      - name: Run the repository Electron smoke
+        shell: bash
+        env:
+          PSPORE_ELECTRON_NO_SANDBOX: 1
+          PSPORE_ELECTRON_SMOKE_TIMEOUT_MS: 180000
+        run: |
+          cd "$RUNNER_TEMP/electron-candidate"
+          export TMPDIR=$(mktemp -d "$RUNNER_TEMP/pspore-smoke.XXXXXXXX")
+          export XDG_RUNTIME_DIR=$(mktemp -d "$RUNNER_TEMP/pspore-runtime.XXXXXXXX")
+          out="$RUNNER_TEMP/electron-smoke-evidence"
+          result=0
+          dbus-run-session -- npm run test:electron 2>&1 | tee "$out/test-electron.log" || result=$?
+          printf '%s\n' "$result" > "$out/exit-status.txt"
+          if [[ "$result" != 0 ]]; then
+            find "$TMPDIR" -maxdepth 4 -type f \( -name '*.log' -o -name '*-startup.json' -o -name 'desktop-security.json' \) -exec cp --parents '{}' "$out/" \;
+          fi
+          exit "$result"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: integrated-test-electron-evidence
+          path: ${{ runner.temp }}/electron-smoke-evidence/
+          if-no-files-found: warn
+          retention-days: 5
