@@ -16,10 +16,14 @@
 | npm 候选 | Linux 与实体 Windows 标准账号，对最后的 679 个归档文件逐个比对，两个 CLI 名称、配置与 Agent 重启后的会话恢复均通过。SHA-256 为 `3d69895d578d6686a52c19e6ed661cc812964e95d60de278deda3dbea554078a` |
 
 
-从 0.1.58 正式版建立基线，后续正式包验证至 0.1.63。Windows 使用 Win10 Pro 22H2 x64 实体机，Linux 使用 ARM64。两端均使用合成文件和回环模型，桌面主基准为 1920 × 1080。表中路径相对于本机 `.cache/win10-gui/evidence/`。报告保留了场景使用的版本、平台、协议事件和落盘结果。
+从 0.1.58 正式版建立基线，后续正式包验证至 0.1.64。Windows 使用 Win10 Pro 22H2 x64 实体机，Linux 使用 ARM64。两端均使用合成文件和回环模型，桌面主基准为 1920 × 1080。表中路径相对于本机 `.cache/win10-gui/evidence/`。报告保留了场景使用的版本、平台、协议事件和落盘结果。
 
 | 场景与责任模块 | Windows | Linux | 修复与复验证据 |
 | --- | --- | --- | --- |
+| 0.1.64 发布物 | Windows x64 正式全量、升级包及校验文件通过 | 两种架构的完整、升级、独立 CLI 及校验文件通过；ARM64 独立 CLI 在来宾执行，x64 独立 CLI 的版本和帮助在原生发布作业中执行 | 所有 16 个资产的名称、实际下载摘要和 tag 提交均已核验。三个正式桌面包、Git 提交和待发布 npm 包中的 167 个程序脚本逐字节一致。见 `0.1.64/github/public-assets.json`、`0.1.64/shared-runtime-parity/verified-files.json` |
+| Windows 校验在同一文件停滞 | 在真实 1920 × 1080 升级窗口，以受控文件进度和运行时字节进度分别等待约 30 秒，并观察提示 | Windows 平台适配项 | 心跳不重置计时。仅改变文件路径或文件计数均清除提示，运行时字节前进也清除提示，最后正常完成。见 `0.1.64/physical-win10/overlay-stall/verified-overlay-stall-win10.json` |
+| 0.1.63 → 0.1.64 正式桌面与会话 | 从无参数 CMD 打开升级器，原桌面和 Agent 保持到用户确认。确认后 22.42 秒首次显示文件计数，174.24 秒进入关闭阶段，207.34 秒进入替换，209.52 秒后完成。升级后再次打开至连接为 2.04 秒 | ARM64 完整包及从 .63 升级的覆盖包均在 1920 × 1080 收到预期回复；恢复 5 个会话。4 个有消息的转录逐字节一致，空白转录保留原前缀并追加两条模型设置元数据 | `0.1.64/physical-win10/official-gui/verified-official-gui.json`、`0.1.64/linux-public-readiness/official-install/{full-installed,overlay-installed}/report.json` |
+| 同一场长程流、侧会话与定时写盘，正式 0.1.63（递送延迟按夹具单调时钟） | 1,200.115 秒、121 行，峰值 167.5 MiB，逐行递送 p95 为 1 ms。计划在第 28 行完成 | 1,200.104 秒、121 行，峰值 195.9 MiB，逐行递送 p95 为 4 ms。计划在第 30 行完成 | 两端运行相同夹具，第 2 行断开、恢复前 5 行再收到 116 行；B 在 A 运行时独立完成。同一 UTC 时点真实审批一次并写出 52 字节文件，SHA-256 均为 `70c6caddabbf4344ec5a33b007600a811241cea323dc4f5d7bd291d08ef70e5a`。重启后两端各自的原始文件、任务定义、三次状态迁移、审批流水和工具调用转录均逐字节保持。见 `0.1.63/sustained-with-schedule/{verified-parity-root,verified-original-disk-root}.json` |
 | 正式包共享实现 | 0.1.63 Windows x64 完整包 | 0.1.63 Linux ARM64 完整包 | 从两份公开 ZIP、冻结的 npm 候选和发布提交各自读取 `dist/` 下的 167 个程序脚本（不含附带 skills）。四处逐文件 SHA-256 完全一致，包括 Agent、协议、GUI、TUI、CLI 与平台适配器。见 `0.1.63/shared-runtime-parity/verified-files.json` |
 | 共享会话与文件工具。多文件搜索、编辑冲突、Unicode、BOM、CRLF、320 行输出及手动压缩 | 0.1.58 通过 | 0.1.58 通过 | 两端输入、最终文件、分行正文、完整工具产物和二次重启逐项核对，见 `0.1.58/physical-win10/files/compare-linux.json` |
 | 共享运行时。按阈值压缩、排队回复归属、中止及下一轮发问、重启后检索记忆 | 0.1.58 通过 | 0.1.58 通过 | 同一夹具，见 `0.1.58/physical-win10/shared-core/extended-report.json` 和旁边的 `linux-reference/extended/report.json` |
