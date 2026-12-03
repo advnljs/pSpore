@@ -1,53 +1,30 @@
-name: Verify published Linux desktop and overlay
+name: Native locale composer focus on public Linux desktop
 on:
   push:
-    branches: ['codex/official-linux-066-validation']
+    branches: ['codex/qa-locale-focus-066']
 
 permissions:
   contents: read
 
 jobs:
-  asset-check:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - name: Verify all public download names, checksums and immutable tag
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/qa-official-public/audit.py "$(cat scripts/qa-official-public/expected-release-commit.txt)"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: public-asset-hashes
-          path: scripts/qa-official-public/public-assets.json
-          retention-days: 5
-
   public-install:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - architecture: x64
-            runner: ubuntu-24.04
-          - architecture: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Install display dependencies
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y xvfb xauth openbox x11-utils xdotool wmctrl unzip fonts-noto-cjk libgtk-3-0t64 libnss3 libgbm1 libasound2t64
-      - name: Verify public archives, upgrade, sessions and desktop
+      - name: Verify native keyboard delivery after language switch at 1920×1080
         env:
           GH_TOKEN: ${{ github.token }}
-          PSPORE_QA_ARCH: ${{ matrix.architecture }}
+          PSPORE_QA_ARCH: x64
         run: |
           python3 scripts/qa-official-public/audit.py "$(cat scripts/qa-official-public/expected-release-commit.txt)" --metadata-only
-          bash scripts/qa-official-public/public-smoke.sh
+          bash scripts/qa-official-public/locale-focus-smoke.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: public-linux-install-${{ matrix.architecture }}
+          name: public-linux-install-x64
           path: official-linux-evidence/
           if-no-files-found: warn
           retention-days: 5

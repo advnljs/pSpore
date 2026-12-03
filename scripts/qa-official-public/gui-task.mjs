@@ -134,21 +134,60 @@ export async function submitDesktopTask({ home, root, evidence, previousAnswer, 
     const localeDraft = [];
     const selected = await evaluate("document.querySelector('#session-list .selected small')?.textContent");
     assert.ok(selected);
+    const [width,height] = (await exec("xdotool", ["getdisplaygeometry"])).stdout.trim().split(/\s+/).map(Number);
+    const stateExpression = `(() => {
+      const input = document.getElementById('composer-input');
+      return { lang:document.documentElement.lang, ready:document.documentElement.dataset.ready,
+        selected:document.querySelector('#session-list .selected small')?.textContent,
+        text:input.value,start:input.selectionStart,end:input.selectionEnd,direction:input.selectionDirection,
+        visibility:getComputedStyle(input).visibility,activeElement:document.activeElement?.id || document.activeElement?.tagName };
+    })()`;
     for (let turn = 0; turn < 2; turn++) {
-      const previous = await evaluate("document.documentElement.lang");
-      const expected = previous === "en" ? "zh-CN" : "en";
+      // This click and selection are before this round's switch.
+      await clickComposer();
+      await exec("xdotool", ["key", "--clearmodifiers", "End", "shift+Left", "shift+Left", "shift+Left"]);
+      const before = await evaluate(stateExpression);
+      assert.equal(before.end - before.start, 3);
+      const expectedLang = before.lang === "en" ? "zh-CN" : "en";
       const point = await evaluate("(() => { const r = document.getElementById('language-toggle').getBoundingClientRect(); return {x:r.x+r.width/2, y:r.y+r.height/2}; })()");
       for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
         await call("Input.dispatchMouseEvent", { type, ...point, button:type === "mouseMoved" ? "none" : "left", clickCount:1 });
       }
-      const state = await waitFor(async () => {
-        const value = await evaluate("({lang:document.documentElement.lang,ready:document.documentElement.dataset.ready,selected:document.querySelector('#session-list .selected small')?.textContent,text:document.getElementById('composer-input')?.value})");
-        return value.lang === expected && value.ready === "true" && value;
-      }, "the selected language in the packaged application");
-      assert.equal(state.selected, selected);
-      assert.equal(state.text, prompt);
-      localeDraft.push({lang:state.lang,selected:state.selected,text:state.text});
+      const restored = await waitFor(async () => {
+        const value = await evaluate(stateExpression);
+        return value.lang === expectedLang && value.ready === "true" && value;
+      }, "language reload with draft");
+      assert.equal(restored.selected, selected);
+      assert.equal(restored.text, before.text);
+      assert.deepEqual([restored.start, restored.end, restored.direction], [before.start, before.end, before.direction]);
+      await evaluate(`(() => {
+        window.qaLanguageKeys = [];
+        for (const type of ['keydown', 'input']) document.addEventListener(type, event => {
+          window.qaLanguageKeys.push({type,key:event.key??null,data:event.data??null,
+            target:event.target?.id||event.target?.tagName||null,trusted:event.isTrusted});
+        }, true);
+      })()`);
+      await delay(700);
+      const focusBeforeNativeKeys = await focusObservation();
+      assert.equal(focusBeforeNativeKeys.wmActiveWindow, window);
+      const marker = turn === 0 ? "qaf6z" : "qbx8v";
+      const expected = before.text.slice(0, before.start) + marker + before.text.slice(before.end);
+      // No interaction or focus change after the language switch before these native keys.
+      await exec("xdotool", ["type", "--clearmodifiers", "--delay", "18", marker], {timeout:5000});
+      const keyboard = await waitFor(() => evaluate(`window.qaLanguageKeys.filter(e=>e.trusted&&e.type==='keydown'&&e.key?.length===1).length>=${marker.length}&&window.qaLanguageKeys`), "trusted native keys after reload");
+      const actual = await evaluate(stateExpression);
+      localeDraft.push({before,restored,focusBeforeNativeKeys,marker,expected,actual,keyboard,
+        focusAfterNativeKeys:await focusObservation(),insertedIntoDraft:actual.text===expected});
+      await writeFile(join(evidence,"language-native-input.json"),
+        JSON.stringify({contentViewport:initial.viewport,x11Screen:{width,height},localeDraft},null,2)+"\n");
     }
+    const evidenceMode=process.env.PSPORE_QA_EXPECT_FOCUS ?? "lost";
+    if(evidenceMode === "lost") assert.ok(localeDraft.every(stage => !stage.insertedIntoDraft && stage.actual.text === stage.before.text));
+    else assert.ok(localeDraft.every(stage => stage.insertedIntoDraft));
+    // Restore the existing worker's unrelated final send check only after saving both untouched trials.
+    await clickComposer();
+    await exec("xdotool", ["key", "--clearmodifiers", "ctrl+a"]);
+    await call("Input.insertText", {text:prompt});
     const focus = { beforeComposerClick: await focusObservation() };
     const focusPath = join(evidence, "focus.json");
     await writeFile(focusPath, JSON.stringify(focus, null, 2));
