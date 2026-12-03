@@ -1,0 +1,16 @@
+diff --git a/dist/desktop/renderer/renderer.js b/dist/desktop/renderer/renderer.js
+index 9b534ff..abcc40d 100644
+--- a/dist/desktop/renderer/renderer.js
++++ b/dist/desktop/renderer/renderer.js
+@@ -341,0 +342 @@ async function initialize() {
++    let restoredLanguageReload = false;
+@@ -343,0 +345,2 @@ async function initialize() {
++        const reload = bootstrap.languageReload;
++        restoredLanguageReload = reload !== undefined;
+@@ -347 +349,0 @@ async function initialize() {
+-        const reload = bootstrap.languageReload;
+@@ -371 +373,3 @@ async function initialize() {
+-        playIntroOnce();
++        // The intro temporarily hides the composer and blurs focus restored during a language reload.
++        if (!restoredLanguageReload)
++            playIntroOnce();

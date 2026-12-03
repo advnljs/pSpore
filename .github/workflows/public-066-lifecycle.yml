@@ -1,4 +1,4 @@
-name: Public 0.1.66 Linux GUI and TUI queue
+name: Independent public Linux desktop composer focus candidate
 
 on:
   push:
@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  queue:
+  locale-focus:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -23,8 +23,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          stage=$(mktemp -d "$RUNNER_TEMP/pspore066-queue.XXXXXXXX")
-          echo "QUEUE_STAGE=$stage" >> "$GITHUB_ENV"
+          stage=$(mktemp -d "$RUNNER_TEMP/pspore066-locale-focus.XXXXXXXX")
+          echo "FOCUS_STAGE=$stage" >> "$GITHUB_ENV"
           name=linux-x64-pspore-desktop-0.1.66
           sha=9790f302293d2e5c0cc3773a507fe3d55ba1092e4e506f12be03848684d64e5a
           expected=d2ab0bdd52d0cb44941a68aa58b82ac0c0096cd1
@@ -34,16 +34,20 @@ jobs:
           sha256sum --check "$name.zip.sha256"
           [[ "$(sha256sum "$name.zip" | awk '{print $1}')" == "$sha" ]]
           unzip -q "$name.zip"
-      - name: Exercise live queue through the released GUI and TUI
+      - name: Exercise native keyboard composition in the candidate
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$GITHUB_WORKSPACE/queue-evidence"
-          bundle="$QUEUE_STAGE/linux-x64-pspore-desktop-0.1.66"
-          bash scripts/qa-lifecycle-066/systemd-run.sh             xvfb-run -a -s '-screen 0 1920x1080x24' bash scripts/qa-lifecycle-066/x11-run.sh             env ELECTRON_RUN_AS_NODE=1 "$bundle/pspore-desktop" scripts/qa-lifecycle-066/queue.mjs "$bundle" "$GITHUB_WORKSPACE/queue-evidence"
+          mkdir -p "$GITHUB_WORKSPACE/locale-focus-evidence"
+          bundle="$FOCUS_STAGE/linux-x64-pspore-desktop-0.1.66"
+          git fetch --no-tags --depth=1 origin refs/heads/codex/0.1.67-acceptance
+          [[ "$(git rev-parse FETCH_HEAD)" == 0a2a7cfb83af45db71a3cfd00d2aafb6f14971d1 ]]
+          [[ "$(git show FETCH_HEAD:dist/desktop/renderer/renderer.js | sha256sum | awk '{print $1}')" == 3f2a7a71ac80384289b037345c343e10a1b79242f0d1656929d97d83c8c05925 ]]
+          python3 scripts/qa-lifecycle-066/locale-renderer-overlay.py "$bundle/resources/app.asar" scripts/qa-lifecycle-066/locale-renderer.patch "$GITHUB_WORKSPACE/locale-focus-evidence/overlay.json"
+          bash scripts/qa-lifecycle-066/systemd-run.sh             xvfb-run -a -s '-screen 0 1920x1080x24' bash scripts/qa-lifecycle-066/x11-run.sh             env ELECTRON_RUN_AS_NODE=1 "$bundle/pspore-desktop" scripts/qa-lifecycle-066/locale-focus.mjs "$bundle" "$GITHUB_WORKSPACE/locale-focus-evidence"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: public-066-linux-queue
-          path: queue-evidence/
+          name: public-066-linux-locale-focus
+          path: locale-focus-evidence/
           retention-days: 5

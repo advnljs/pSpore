@@ -106,7 +106,7 @@ export async function desktop(binary, home, scratch, evidence, { maximize = fals
       }
     };
     return {
-      query, ready, close, click, window, pid: app.pid, debuggingPort: url.port,
+      query, ready, close, click, call, window, pid: app.pid, debuggingPort: url.port,
       async send(prompt) {
         await click("#composer-input");
         assert.equal(await query("document.activeElement.id"), "composer-input");
