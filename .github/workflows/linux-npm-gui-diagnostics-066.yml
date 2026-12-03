@@ -1,0 +1,75 @@
+name: Linux 0.1.66 independent npm and GUI acceptance
+
+on:
+  push:
+    branches: ['codex/linux-npm-gui-diagnostics-066-qa']
+
+permissions:
+  contents: read
+
+jobs:
+  npm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - name: Verify exact Git-only npm archive and fresh installed CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/qa066-pack" qa-evidence
+          bash scripts/qa-066-linux/pack.sh "$RUNNER_TEMP/qa066-pack" | tee qa-evidence/pack.log
+          bash scripts/qa-066-linux/systemd-run.sh bash scripts/qa-066-linux/verify.sh tarball "$RUNNER_TEMP/qa066-pack/p-spore-0.1.66.tgz" \
+            > "$RUNNER_TEMP/qa066-npm-private.log"
+          version=$(sed -n '/^pSpore 0\.1\.66 (/p' "$RUNNER_TEMP/qa066-npm-private.log")
+          sed -n '/^{"status": "passed",/p' "$RUNNER_TEMP/qa066-npm-private.log" |
+            jq -e --arg version "$version" 'del(.session,.uid) + {version:$version,commands:["p-spore","pspore"],cleanup:true}' |
+            tee qa-evidence/npm-summary.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-066-npm
+          path: qa-evidence/
+          retention-days: 5
+
+  gui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - name: Install Electron and hosted desktop tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n apt-get update
+          sudo -n apt-get install -y --no-install-recommends xvfb xauth openbox x11-utils xdotool wmctrl fonts-noto-cjk
+          npm ci --ignore-scripts
+          node node_modules/electron/install.js
+      - name: Run the candidate desktop with a real user service and loopback model
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/qa066-pack" "$RUNNER_TEMP/qa066-prefix" qa-evidence
+          bash scripts/qa-066-linux/pack.sh "$RUNNER_TEMP/qa066-pack" | tee qa-evidence/pack.log
+          npm install --global --prefix "$RUNNER_TEMP/qa066-prefix" --no-audit --no-fund "$RUNNER_TEMP/qa066-pack/p-spore-0.1.66.tgz"
+          electron=$(node -p 'require("electron")')
+          bash scripts/qa-066-linux/systemd-run.sh xvfb-run -a -s '-screen 0 2048x1200x24' \
+            bash scripts/qa-066-linux/x11-run.sh node scripts/qa-066-linux/gui.mjs "$RUNNER_TEMP/qa066-prefix" "$electron" qa-evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-066-gui
+          path: qa-evidence/
+          retention-days: 5
