@@ -1,0 +1,75 @@
+name: Linux desktop language draft QA
+
+on:
+  push:
+    branches:
+      - 'codex/linux-language-draft-qa*'
+
+permissions:
+  contents: read
+
+jobs:
+  candidate-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - name: Verify committed dist exactly matches the candidate build
+        run: git diff --exit-code -- dist
+
+  linux-electron:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PSPORE_ELECTRON_NO_SANDBOX: '1'
+      PSPORE_LANGUAGE_QA_EVIDENCE: language-draft-evidence
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Install the Linux display tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xauth openbox x11-utils
+      - name: Validate 0.1.64 baseline and candidate in real Electron
+        run: |
+          set -euo pipefail
+          baseline="$RUNNER_TEMP/language-draft-v064"
+          mkdir -p "$baseline"
+          git archive 92eded2045e5ee102d864c5db234061d3bd42199 dist | tar -x -C "$baseline"
+          run_gui() {
+            xvfb-run -a -s '-screen 0 2048x1200x24' bash -eu -o pipefail -c '
+              openbox >/dev/null 2>&1 &
+              wm=$!
+              trap "kill $wm 2>/dev/null || true" EXIT
+              for tick in {1..100}; do
+                if xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id"; then
+                  node scripts/linux-draft-locale-qa.mjs "$@"
+                  exit
+                fi
+                sleep 0.05
+              done
+              echo "Openbox not ready" >&2
+              exit 1
+            ' bash "$@"
+          }
+          run_gui baseline "$baseline/dist"
+          if [[ "$(node -p "require('./package.json').version")" == "0.1.64" ]]; then exit 0; fi
+          npm run build
+          run_gui candidate
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-electron-language-draft
+          path: language-draft-evidence/
+          if-no-files-found: warn
+          retention-days: 5
