@@ -18,7 +18,7 @@ export async function waitFor(fn, label, timeout = 28_000) {
   throw new Error("Timed out waiting for " + label, { cause });
 }
 
-export async function desktop(binary, home, scratch, evidence, { maximize = false } = {}) {
+export async function desktop(binary, home, scratch, evidence, { maximize = false, nativeInput = false } = {}) {
   const profile = join(scratch, "profile");
   const env = { ...process.env, PI_OFFLINE: "1", GIO_USE_VFS: "local" };
   delete env.ELECTRON_RUN_AS_NODE;
@@ -93,16 +93,25 @@ export async function desktop(binary, home, scratch, evidence, { maximize = fals
         const x = b.x+b.width/2, y = b.y+b.height/2;
         return e.contains(document.elementFromPoint(x,y)) ? {x,y} : null;
       })()`), "click target " + selector);
+      if (nativeInput) {
+        const geometry = (await run("xwininfo", ["-id", "0x" + Number(window).toString(16)])).stdout;
+        const left = Number(/Absolute upper-left X:\s*(-?\d+)/.exec(geometry)?.[1]);
+        const top = Number(/Absolute upper-left Y:\s*(-?\d+)/.exec(geometry)?.[1]);
+        assert.ok(Number.isInteger(left) && Number.isInteger(top));
+        await run("xdotool", ["mousemove", String(Math.round(left + point.x)), String(Math.round(top + point.y)), "click", "1"]);
+        return;
+      }
       for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
         await call("Input.dispatchMouseEvent", { type, ...point, button: type === "mouseMoved" ? "none" : "left", clickCount: 1 });
       }
     };
     return {
-      query, ready, close, window, pid: app.pid, debuggingPort: url.port,
+      query, ready, close, click, window, pid: app.pid, debuggingPort: url.port,
       async send(prompt) {
         await click("#composer-input");
         assert.equal(await query("document.activeElement.id"), "composer-input");
-        await call("Input.insertText", { text: prompt });
+        if (nativeInput) await run("xdotool", ["type", "--clearmodifiers", "--delay", "12", "--", prompt]);
+        else await call("Input.insertText", { text: prompt });
         assert.equal(await query("document.getElementById('composer-input').value"), prompt);
         await click("#send-button");
       },
