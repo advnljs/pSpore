@@ -1,0 +1,110 @@
+name: 0.1.67 frozen npm archive acceptance
+
+on:
+  push:
+    branches: ['codex/npm-frozen-067-qa']
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu:
+    name: Ubuntu check, Git-only npm archive and native installation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - name: Verify exact candidate, run npm check and confirm dist matches Git
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p qa-evidence/ubuntu
+          candidate=0a2a7cfb83af45db71a3cfd00d2aafb6f14971d1
+          git diff --exit-code "$candidate" HEAD -- . ':!.github/workflows/npm-frozen-067-qa.yml' ':!scripts/qa-npm-067'
+          unset NODE_AUTH_TOKEN NPM_TOKEN
+          export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/qa-npm-user"
+          export NPM_CONFIG_GLOBALCONFIG="$RUNNER_TEMP/qa-npm-global"
+          export NPM_CONFIG_REGISTRY=https://registry.npmjs.org/
+          export NPM_CONFIG_CACHE="$RUNNER_TEMP/qa-npm-check-cache"
+          : > "$NPM_CONFIG_USERCONFIG"
+          : > "$NPM_CONFIG_GLOBALCONFIG"
+          npm ci --no-audit --no-fund
+          npm run check 2>&1 | tee qa-evidence/ubuntu/npm-check.txt
+          git diff --exit-code -- dist
+          test -z "$(git status --porcelain --untracked-files=all -- dist)"
+          printf '%s\n' "Candidate $candidate" 'npm run check passed' \
+            'git diff --exit-code -- dist passed' 'No untracked dist files' > qa-evidence/ubuntu/check-summary.txt
+      - name: Freeze and compare all 704 npm archive files with the candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset NODE_AUTH_TOKEN NPM_TOKEN
+          export NPM_CONFIG_REGISTRY=https://registry.npmjs.org/
+          export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/qa-npm-pack-user"
+          export NPM_CONFIG_GLOBALCONFIG="$RUNNER_TEMP/qa-npm-pack-global"
+          export NPM_CONFIG_CACHE="$RUNNER_TEMP/qa-npm-pack-cache"
+          : > "$NPM_CONFIG_USERCONFIG"
+          : > "$NPM_CONFIG_GLOBALCONFIG"
+          mkdir "$RUNNER_TEMP/qa-npm-pack"
+          bash scripts/qa-npm-067/pack.sh "$RUNNER_TEMP/qa-npm-pack" | tee qa-evidence/ubuntu/pack.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p-spore-0.1.67-frozen-tarball
+          path: ${{ runner.temp }}/qa-npm-pack/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Install in a fresh Ubuntu prefix and exercise the real PTY and user service
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/qa-npm-pack/p-spore-0.1.67.tgz"
+          (cd "$(dirname "$archive")" && sha256sum --check "$(basename "$archive").sha256")
+          bash scripts/qa-npm-067/systemd-run.sh bash scripts/qa-npm-067/verify.sh "$archive" \
+            2>&1 | tee qa-evidence/ubuntu/npm-install.txt
+          version=$(sed -n '/^pSpore 0\.1\.67 (/p' qa-evidence/ubuntu/npm-install.txt)
+          test -n "$version"
+          sed -n '/^{"status": "passed",/p' qa-evidence/ubuntu/npm-install.txt |
+            jq -e --arg version "$version" 'del(.session,.uid) + {version:$version,commands:["p-spore","pspore"],installedFiles:704,cleanup:true}' |
+            tee qa-evidence/ubuntu/npm-report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ubuntu-067-npm-evidence
+          path: qa-evidence/ubuntu/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Windows Server 2022 native npm installation and Agent restart
+    needs: ubuntu
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - uses: actions/download-artifact@v4
+        with:
+          name: p-spore-0.1.67-frozen-tarball
+          path: ${{ runner.temp }}/qa-npm-pack
+      - name: Verify and install the same archive into the isolated Windows prefix and cache
+        shell: cmd
+        run: |
+          if not exist qa-evidence mkdir qa-evidence
+          node scripts\qa-npm-067\windows.mjs "%RUNNER_TEMP%\qa-npm-pack\p-spore-0.1.67.tgz" "qa-evidence\npm-report.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-067-npm-evidence
+          path: qa-evidence/
+          if-no-files-found: error
+          retention-days: 7
