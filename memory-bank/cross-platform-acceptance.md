@@ -1,5 +1,15 @@
 # 实体 Win10 与 Linux 验收
 
+### 2026-12-03 正式 0.1.64 的 Windows 图形输入
+
+| 环境与入口 | 操作与可复核的结果 |
+| --- | --- |
+| 实体 Win10，已登录的普通权限桌面 | 用 ShellExecute 打开正式完整包，0.450 秒显示启动卡，1.164 秒显示工作区。用 Windows SendInput 键入样本文字，1.630 秒从输入框完整读回，2.631 秒完成后台握手。显示器为 1920 × 1080，应用窗口截图为 1920 × 1001。见 `0.1.64/physical-win10/official-gui/physical-startup-warm/`。 |
+| 同一实体机，操作系统重启后的首次启动 | 17:05:58 CST 重启，17:34:45 正常登录，17:34:55 通过 ShellExecute 打开正式应用。启动卡 3.960 秒，工作区 6.834 秒，UI Automation 发现可编辑 9.437 秒，SendInput 发起 10.329 秒，完整文字读回 10.780 秒；10 秒输入目标本次未达到。隔离后台发布就绪 22.689 秒，实际握手 23.635 秒。截图为 3840 × 2066。启动前未发现运行中的 pSpore，普通权限无法读取 Prefetch。本条记录重启后的首次受控启动。见 `0.1.64/physical-win10/official-gui/physical-startup-cold/`。 |
+| 实体 Win10，正常桌面收发 | 在公开版隔离窗口点击编辑框并键入唯一标记，3.513 秒完整读回。鼠标点击发送后，实体机回环模型记录 1 次匹配请求。相同前台窗口显示同文 USER 行、对应的完整回复及请求完成状态。截图为 3840 × 2066。该轮后续的最小化检查失败，单独记录；收发证据在 `0.1.64/physical-win10/official-gui/physical-gui-direct-6/`。 |
+| 实体 Win10，最小化和恢复未发送的草稿 | 原生鼠标点入输入框，Win32 键入唯一标记。仅对该隔离窗口执行 `SW_MINIMIZE`，Win32 确认 `IsIconic=true` 和 `showCmd=2`。从同一个配置目录再次正常打开程序，原 HWND 和 PID 恢复，`IsIconic=false`、`showCmd=3`。UI Automation 完整读回原草稿。此轮恢复入口为再次打开程序，实体任务栏按钮点击未确认。见 `0.1.64/physical-win10/official-gui/physical-gui-direct-10/`。 |
+| 单独的 Win10 x64 虚拟机，1920 × 1080 控制台 | 正式 ZIP 内 9,825 个文件（520,244,802 字节）与挂载到来宾的测试光盘逐一相同。在后台连接期间点击编辑框并键入 `pSpore GUI draft 6417`，通过窗口按钮最小化，再点击任务栏恢复。连接就绪后 `main` 仍显示完整草稿。截图、版本和校验见 `0.1.64/vm-console/`。 |
+
 ### 2026-12-02 Windows 升级校验复现与复验
 
 | 场景 | 实体 Win10 结果 |
@@ -43,4 +53,4 @@
 | npm 全新安装、两个命令入口、独立后台停启与会话保留 | 普通用户从公开 registry 安装 0.1.54，647 个文件逐一匹配；0.1.61 冻结候选 659 个文件逐一匹配 | 公开 0.1.54 和冻结 0.1.61 的独立 prefix、真实 TUI 均通过 | Windows 证据 `0.1.61/physical-win10/npm-clean-install/{public54,candidate61}-report.json`。Linux 证据在相邻的 `../build/qa-contracts/5057cfe/linux-registry-installed-evidence.json`、`../build/qa-contracts/8ffac3f/installed-evidence.json`。当前新版的公开 registry 实装仍待发布 |
 | 平台更新器。覆盖升级、回滚与再次升级，保留用户数据 | 正式 0.1.60 → 0.1.61 → 0.1.60 → 0.1.61 通过，分别耗时 83.021、60.850、75.204 秒，各阶段逐项对照 9,815 个程序文件。普通用户只读目录拒绝升级，旧安装完整。旧、新两种事务记录均能恢复 | 正式包通过；切换后注入文件权限设置失败，自动还原旧版，旧 Agent 读回原会话。正常升级、从备份恢复和使用兼容的旧版覆盖包均通过 | Windows 原装更新器提供 `--rollback`；Linux 通过三个备份目录做显式恢复。Linux 替换托管目录时其中自加的文件可从备份取回。见 `0.1.61/physical-win10/official-overlay-rollback/verified-overlay-rollback.json` 和 `public-linux-dec2/upgrade-rollback-independent/report.json` |
 
-首次开机后桌面可输入的 10 秒目标仍待实体机冷启动计时。0.1.58 在实体机已开机四小时的条件下，普通启动到工作区可见为 1.232 秒；另有空工作区守护进程唤醒的同机对照，计时口径见 `overall-progress.md`。
+正式 0.1.64 实体机开机后首次受控启动的完整输入读回为 10.780 秒，见本页首表。0.1.58 在实体机已开机四小时的条件下，普通启动到工作区可见为 1.232 秒；另有空工作区守护进程唤醒的同机对照，计时口径见 `overall-progress.md`。
