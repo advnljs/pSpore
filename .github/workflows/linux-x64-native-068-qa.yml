@@ -1,0 +1,128 @@
+name: Linux x64 native 0.1.68 candidate package
+on:
+  push:
+    branches: ['codex/linux-x64-native-068-qa']
+    paths: ['.github/workflows/linux-x64-native-068-qa.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  package-x64:
+    name: Build Linux x64 candidate assets on Ubuntu 22.04
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      VERSION: "0.1.68"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: 43d083b84ab9c3a70dc6a07900a23970d4727d31
+          persist-credentials: false
+      - name: Verify exact product commit
+        run: test "$(git rev-parse HEAD)" = 43d083b84ab9c3a70dc6a07900a23970d4727d31
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Cache Electron binaries
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+          key: ${{ runner.os }}-electron-${{ hashFiles('package-lock.json') }}
+
+      - name: Install native startup build and test dependencies
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends --yes libgtk-3-dev pkg-config xvfb x11-utils xdotool
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck, test, and build
+        run: |
+          npm run check
+          git diff --exit-code -- dist
+
+      - name: Build and test native startup on glibc 2.31
+        run: bash scripts/build-native-startup-container.sh "$RUNNER_TEMP/pspore-startup"
+
+      - name: Package x64 desktop and standalone CLI
+        env:
+          PSPORE_NATIVE_STARTUP_BINARY: ${{ runner.temp }}/pspore-startup
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/qa-pack"
+          bash scripts/package-desktop.sh "$VERSION" x64 2>&1 | tee "$RUNNER_TEMP/qa-pack/package.log"
+
+      - name: Verify native startup before Electron
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" node scripts/native-startup-smoke.mjs "release-dist/linux-x64-pspore-desktop-${VERSION}/resources/native/pspore-startup"
+
+      - name: Verify x64 artifacts and checksums
+        run: |
+          set -euo pipefail
+          CLI="release-dist/linux-x64-pspore-${VERSION}"
+          APP="release-dist/linux-x64-pspore-desktop-${VERSION}/pspore-desktop"
+          FULL_ZIP="release-dist/linux-x64-pspore-desktop-${VERSION}.zip"
+          OVERLAY_ZIP="release-dist/linux-x64-pspore-desktop-${VERSION}-overlay.zip"
+          test -x "$CLI"
+          test -x "$APP"
+          test -f "$FULL_ZIP"
+          test -f "$OVERLAY_ZIP"
+          file "$CLI" | grep -F "x86-64"
+          file "$APP" | grep -F "x86-64"
+          test -x "${APP%/pspore-desktop}/resources/native/pspore-startup"
+          file "${APP%/pspore-desktop}/resources/native/pspore-startup" | grep -F "x86-64"
+          readelf --program-headers "$CLI" | grep -F "/lib64/ld-linux-x86-64.so.2"
+          env ELECTRON_RUN_AS_NODE=1 "$APP" -p '`${process.versions.electron}/${process.platform}/${process.arch}`' \
+            | grep -F "43.3.0/linux/x64"
+          "$CLI" version
+          "$CLI" --help >/dev/null
+          (
+            cd release-dist
+            sha256sum --check "linux-x64-pspore-${VERSION}.sha256"
+            sha256sum --check "linux-x64-pspore-desktop-${VERSION}.zip.sha256"
+            sha256sum --check "linux-x64-pspore-desktop-${VERSION}-overlay.zip.sha256"
+          )
+
+      - name: Record optional bundled binary status
+        shell: bash
+        run: |
+          set -euo pipefail
+          if grep -Fq 'bundled skill binaries unavailable' "$RUNNER_TEMP/qa-pack/package.log"; then
+            optional=unavailable
+          else
+            grep -Fq 'bundled skill binaries ready' "$RUNNER_TEMP/qa-pack/package.log"
+            optional=present
+          fi
+          jq -n --arg commit "$(git rev-parse HEAD)" --arg version "$VERSION" --arg optional "$optional" \
+            '{commit:$commit, version:$version, platform:"linux-x64", optionalBundledSkills:$optional, channel:"candidate-preview"}' \
+            | tee "$RUNNER_TEMP/qa-pack/manifest.json"
+          cat release-dist/*.sha256
+      - name: Archive verified candidate packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64-0.1.68-candidate-packages
+          compression-level: 0
+          retention-days: 4
+          if-no-files-found: error
+          path: |
+            release-dist/linux-x64-pspore-0.1.68
+            release-dist/linux-x64-pspore-0.1.68.sha256
+            release-dist/linux-x64-pspore-desktop-0.1.68.zip
+            release-dist/linux-x64-pspore-desktop-0.1.68.zip.sha256
+            release-dist/linux-x64-pspore-desktop-0.1.68-overlay.zip
+            release-dist/linux-x64-pspore-desktop-0.1.68-overlay.zip.sha256
+      - name: Archive candidate packaging evidence
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-x64-0.1.68-candidate-build-report
+          retention-days: 7
+          path: ${{ runner.temp }}/qa-pack/
