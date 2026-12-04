@@ -480,7 +480,6 @@ function bindStaticActions() {
         void saveSessionName();
     });
     elements.sessionRenameCancel.addEventListener("click", () => elements.sessionRenameDialog.close());
-    elements.sessionRenameDialog.addEventListener("close", () => { renamingSessionId = undefined; });
     elements.sessionRenameDialog.addEventListener("cancel", (event) => {
         if (elements.sessionRenameSave.disabled)
             event.preventDefault();
@@ -1676,7 +1675,7 @@ function openSessionRename(sessionId) {
 async function saveSessionName() {
     const { sessionRenameInput: input, sessionRenameSave: save, sessionRenameCancel: cancel, sessionRenameError: error, sessionRenameDialog: dialog } = elements;
     const sessionId = renamingSessionId;
-    if (!sessionId || save.disabled)
+    if (!dialog.open || !sessionId || save.disabled)
         return;
     const title = input.value.trim();
     if (!title) {

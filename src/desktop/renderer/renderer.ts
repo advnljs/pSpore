@@ -586,7 +586,6 @@ function bindStaticActions(): void {
     void saveSessionName();
   });
   elements.sessionRenameCancel.addEventListener("click", () => elements.sessionRenameDialog.close());
-  elements.sessionRenameDialog.addEventListener("close", () => { renamingSessionId = undefined; });
   elements.sessionRenameDialog.addEventListener("cancel", (event) => {
     if (elements.sessionRenameSave.disabled) event.preventDefault();
   });
@@ -1763,7 +1762,7 @@ async function saveSessionName(): Promise<void> {
   const { sessionRenameInput: input, sessionRenameSave: save, sessionRenameCancel: cancel,
     sessionRenameError: error, sessionRenameDialog: dialog } = elements;
   const sessionId = renamingSessionId;
-  if (!sessionId || save.disabled) return;
+  if (!dialog.open || !sessionId || save.disabled) return;
   const title = input.value.trim();
   if (!title) {
     error.textContent = t("输入会话名称");
