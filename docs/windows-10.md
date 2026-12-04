@@ -32,6 +32,10 @@ When the same version is already installed and all managed files and directories
 
 The kernel, event reducer, model sessions, job scheduler, approvals, documents, memory and desktop renderer share their existing contracts. The npm package and portable ZIP ship the same reproducibly built x64 private-storage verifier. Node checks its SHA-256 and starts it by absolute path. The native verifier uses Win32 APIs to validate the current user SID, owners, DACLs, fixed NTFS volumes and reparse points. It applies the protected DACL during directory creation. A missing, blocked, invalid or timed-out verifier fails the operation. Explicit shell requests keep their interpreter's syntax, and each request runs at most once.
 
+## Open the desktop at sign-in
+
+Press `Win + R` and run `shell:startup` to open the current user’s Startup folder. Add a shortcut whose target is the installed `pSpore.exe`. Windows opens the GUI at sign-in and the GUI starts its normal on-demand Agent. A separate Task Scheduler registration is available when the background Agent is needed independently.
+
 ## Lifecycle
 
 1. Resolve the selected home and validate its private storage boundary before writing configuration, endpoint metadata or credentials.

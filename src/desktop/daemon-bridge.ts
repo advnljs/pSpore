@@ -150,6 +150,9 @@ export class DaemonBridge {
       this.#agentStartup = undefined;
       this.#wakeRetry?.();
     });
+    if (this.#connection.phase !== "connected") {
+      this.#setConnection({ phase: "connecting", attempt: this.#connection.attempt, message: mt("正在唤醒本地助手") });
+    }
     return this.#agentStartup;
   }
 
@@ -204,6 +207,12 @@ export class DaemonBridge {
   async #connectLoop(): Promise<void> {
     let attempt = 0;
     while (this.#running) {
+      if (this.#agentStartup) {
+        // The service start probes its own readiness. Avoid repeated private
+        // transport checks until the new Agent has had a chance to start.
+        await this.#sleep(this.#reconnectDelay(Math.max(1, attempt)));
+        continue;
+      }
       attempt += 1;
       this.#setConnection({ phase: "connecting", attempt, message: attempt === 1 ? "Connecting to daemon…" : `Reconnect attempt ${attempt}` });
       const client = this.#clientFactory({ ...this.#cursors });
@@ -255,6 +264,7 @@ export class DaemonBridge {
         await client.close().catch(() => undefined);
       }
       if (!this.#running) break;
+      if (this.#agentStartup) continue;
       // A frame this bridge rejected closes the socket from the client side, so
       // the socket error says nothing useful. Reporting the real reason is what
       // makes an otherwise silent reconnect loop diagnosable.

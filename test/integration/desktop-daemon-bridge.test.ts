@@ -68,6 +68,7 @@ test("reopening an offline desktop starts the Agent once and reconnects the exis
   let online = true;
   let instance = 1;
   let starts = 0;
+  let connections = 0;
   let releaseStartup: (() => void) | undefined;
   let connected: FakeProtocolClient | undefined;
   const bridge = new DaemonBridge({
@@ -75,6 +76,7 @@ test("reopening an offline desktop starts the Agent once and reconnects the exis
     versions: { pspore: "test", pi: "0.84.1", electron: "43.3.0", node: "24" },
     reconnectDelay: () => 10,
     clientFactory() {
+      connections += 1;
       const client = new FakeProtocolClient(`daemon-${instance}`);
       if (!online) {
         client.connect = async () => { throw Object.assign(new Error("File does not exist"), { code: "ENOENT" }); };
@@ -106,6 +108,9 @@ test("reopening an offline desktop starts the Agent once and reconnects the exis
     const reopening = bridge.startAgent();
     assert.equal(bridge.startAgent(), reopening, "repeated open and retry actions share startup");
     await waitFor(() => releaseStartup !== undefined);
+    const probing = connections;
+    await new Promise((resolve) => setTimeout(resolve, 45));
+    assert.equal(connections, probing, "startup waits without repeatedly probing the same absent endpoint");
     releaseStartup?.();
     await reopening;
     await waitFor(() => bridge.bootstrap().connection.instanceId === "daemon-2");

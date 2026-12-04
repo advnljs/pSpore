@@ -8,6 +8,10 @@
 
 `process_details` 用固定查询读取内存排名、PID、可见的镜像路径，工作集以字节返回。受限路径的交互式复查单次申请 `privilege.escalate`，服从执行拒绝和父级上限。Windows 适配器负责系统同意和只读执行。受保护安装中的固定诊断程序和 Node 路径分别校验，普通解压目录仅参与常规查询。Linux 先用 Node 读取 /proc 下的 RSS 和进程路径。仅在需要时由本地前台 sudo、系统 askpass 或已解锁本地桌面的 polkit 发起固定的 ps 复查。系统拒绝或用户取消都会结束本次请求，保留已读到的排名。
 
+## Windows 原生操作
+
+Windows 专有操作先选原生入口。`host-shell` 接受当前用户的 Startup/桌面目录查询，以及由独立 WScript.Shell 调用、路径字面量和保存操作组成的 pSpore 快捷方式命令。普通文件操作继续用结构化工具或 Node，审批流程保持一致。登录时打开桌面由指向 `pSpore.exe` 的 Startup 快捷方式完成。
+
 ## 2026-12-02 目录清单和 Windows 默认 Node
 
 - `src/tools/core-tools.ts` 的 `list` 通过 readdir/lstat 返回有序的一层目录、类型、文件大小和更新时间；使用 offset/limit 分页，不递归跟随符号链接。它适用于索引外路径，使用与 read 相同的策略分类。Windows 模型收到的系统提示和工具描述都说明优先使用这些结构化入口。

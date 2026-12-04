@@ -41,6 +41,22 @@ test("keeps recognizable registry, system, and necessary COM operations in the r
   }
 });
 
+test("uses native PowerShell to locate Startup and save a pSpore shortcut", () => {
+  const command = String.raw`$link = (New-Object -ComObject WScript.Shell).CreateShortcut('C:\Users\QA\Start Menu\Programs\Startup\pSpore.lnk')
+$link.TargetPath = 'D:\应用 与数据\pSpore.exe'
+$link.WorkingDirectory = 'D:\应用 与数据'
+$link.Save()`;
+  assert.equal(windowsModelShell(fallback("[Environment]::GetFolderPath('Startup')")), "powershell");
+  assert.equal(windowsModelShell(fallback(command)), "powershell");
+  assert.equal(windowsModelShell(fallback(command.replaceAll("\n", "; "))), "powershell");
+  for (const mixed of [
+    command + "\nStart-Process cmd",
+    command + "\n(New-Object -ComObject WScript.Shell).Run('cmd')",
+    command.replace("pSpore.exe", "cmd.exe"),
+    command.replace("$link.Save()", "$differentLink.Save()"),
+  ]) assert.throws(() => windowsModelShell(fallback(mixed)), /pass JavaScript directly to Node/, mixed);
+});
+
 test("compiles standalone Windows process queries without a user-specified interpreter", () => {
   const inMiB = 'Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 10 Id,ProcessName,@{n="MB";e={[int]($_.WorkingSet64/1MB)}}';
   assert.equal(planWindowsModelShell({ command: inMiB }).interpreter, "powershell");

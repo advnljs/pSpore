@@ -24,6 +24,14 @@ const registryCommand = /^(?:\(\s*)?(?:Get-ChildItem|(?:Get|New|Set|Remove|Clear
 const comActivation = /^(?:\$[a-z_]\w*\s*=\s*)?New-Object\s+-ComObject\s+['"]?([a-z][\w.-]*)(?=$|['"\s;])/iu;
 const automationObjects = new Set(["excel.application", "word.application", "powerpoint.application", "outlook.application", "schedule.service"]);
 const shortcutRead = /^(?:\(New-Object\s+-ComObject\s+['"]?WScript\.Shell['"]?\)|\$([a-z_]\w*)\s*=\s*New-Object\s+-ComObject\s+['"]?WScript\.Shell['"]?\s*;\s*\$\1)\.CreateShortcut\(\s*['"][^'"\r\n]+\.lnk['"]\s*\)\.TargetPath$/iu;
+const windowsFolderQuery = /^\[Environment\]::GetFolderPath\(\s*['"](?:Startup|DesktopDirectory)['"]\s*\)$/iu;
+const commandBoundary = String.raw `[ \t]*(?:;|\r?\n)\s*`;
+const psporeShortcutWrite = new RegExp([
+    String.raw `^\$([a-z_]\w*)\s*=\s*\(New-Object\s+-ComObject\s+['"]?WScript\.Shell['"]?\)\.CreateShortcut\(\s*'[a-z]:\\(?:[^'\r\n]|'')+\.lnk'\s*\)`,
+    String.raw `\$\1\.TargetPath\s*=\s*'[a-z]:\\(?:(?:[^'\r\n]|'')*\\)?pSpore\.exe'`,
+    String.raw `\$\1\.WorkingDirectory\s*=\s*'[a-z]:\\(?:[^'\r\n]|'')*'`,
+    String.raw `\$\1\.Save\(\)\s*;?$`,
+].join(commandBoundary), "iu");
 /** A small set of recognizable OS operations so ordinary model work stays in Node. */
 function windowsOperation(command) {
     const source = command.trim();
@@ -32,6 +40,8 @@ function windowsOperation(command) {
         const remainder = source.replace(/^[^;|\r\n]+/u, "");
         return ordinaryFileCommand.test(remainder) ? undefined : "powershell";
     }
+    if (windowsFolderQuery.test(source) || psporeShortcutWrite.test(source))
+        return "powershell";
     if (ordinaryFileCommand.test(source))
         return undefined;
     if (nativeCommand.test(source))
@@ -70,7 +80,7 @@ export function planWindowsModelShell(input, currentUserInput) {
     throw new Error("Use list/read/document/search/edit or pass JavaScript directly to Node for listing, sorting, reading bytes and file metadata. "
         + "For example: import { readdir } from 'node:fs/promises'; console.log(await readdir(process.cwd())); "
         + "For process memory use Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 10 Name,Id,WorkingSet64 as a standalone query. "
-        + "Use a separate host-shell call for a Windows Registry, service, system information, Authenticode signature, or required COM operation, or when the current user directly requests an interpreter.");
+        + "Use a separate host-shell call for a Windows Registry, service, system information, Authenticode signature, a pSpore shortcut, or another supported COM operation, or when the current user directly requests an interpreter.");
 }
 export function windowsModelShell(input, currentUserInput) {
     return planWindowsModelShell(input, currentUserInput).interpreter;

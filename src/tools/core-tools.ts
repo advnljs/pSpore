@@ -140,7 +140,7 @@ const shellFields = {
 const windowsShellParameters = Type.Object({
   ...shellFields,
   interpreter: Type.Optional(Type.Union([Type.Literal("node"), Type.Literal("host-shell")], {
-    description: "Defaults to node for JavaScript. A standalone supported Get-Process or tasklist.exe query also works without specifying an interpreter. Select host-shell for other supported Windows operations or when the current user explicitly requests an interpreter.",
+    description: "Use host-shell directly for supported Windows-native operations or an interpreter requested by the current user. General-purpose JavaScript defaults to node. Supported standalone Get-Process and tasklist.exe queries select the Windows interpreter automatically.",
   })),
   fallbackReason: Type.Optional(Type.String({
     minLength: 1, maxLength: 512,
@@ -432,9 +432,9 @@ export function createCoreShellTool(
     name: "shell",
     label: "Shell",
     description: platform === "win32"
-      ? "Run JavaScript directly in pSpore's Node runtime by default. Use list/read/document/search/edit first. Host-shell supports Windows-only operations or the current user's requested interpreter. Captured output is a private artifact."
+      ? "Use host-shell directly for supported Windows-specific operations. Use list/read/document/search/edit for routine files and bundled Node for general-purpose JavaScript. Captured output is a private artifact."
       : "Run a command in the resolved host shell. Captured output is stored as a private artifact.",
-    promptSnippet: platform === "win32" ? "Run JavaScript directly in bundled Node" : "Run commands in the host shell",
+    promptSnippet: platform === "win32" ? "Run Windows-native operations or general-purpose JavaScript" : "Run commands in the host shell",
     promptGuidelines: [
       "Use shell only when the dedicated tools cannot perform the task.",
       ...pipeShellSyntaxGuidelines(platform),

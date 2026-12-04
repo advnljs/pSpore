@@ -52,7 +52,9 @@ In the release assets, choose the [Windows 10 x64 portable ZIP (`windows-x64-psp
 
 When a newer desktop app finds an older Agent, you can still read conversations and resolve approvals. Once its tasks finish, use the button in the connection banner to switch to the updated Agent and send new prompts. In the terminal, run `.\pspore.cmd service restart` from the updated portable folder.
 
-The Windows daemon starts on demand and stays available after closing a client, until you stop it or sign out. To start it automatically when you sign in, run `.\pspore.cmd service enable` from the extracted folder. When the Agent is already running on demand, enabling it keeps the current connection and applies at the next sign-in. Run `service restart` to switch immediately. If the desktop is still running after the Agent stops, reopen pSpore or choose **Retry startup** to start it again. Remove the registration with `.\pspore.cmd service uninstall`. To build both ZIPs, run `npm ci` and `npm run package:windows`. For screenshots and a test report, run `windows-smoke.cmd` in a signed-in Windows desktop. [Windows design and acceptance](docs/windows-10.md)
+**Open the pSpore window at sign-in.** Press `Win + R`, enter `shell:startup`, and place a shortcut to the installed `pSpore.exe` in that folder. The desktop starts the Agent on demand.
+
+**Start the background Agent independently.** The Agent stays available after closing a client, until you stop it or sign out. To register an independent sign-in task, run `.\pspore.cmd service enable` from the extracted folder. When the Agent is already running on demand, enabling it keeps the current connection and applies at the next sign-in. Run `service restart` to switch immediately. If the desktop is still running after the Agent stops, reopen pSpore or choose **Retry startup** to start it again. Remove the registration with `.\pspore.cmd service uninstall`. To build both ZIPs, run `npm ci` and `npm run package:windows`. For screenshots and a test report, run `windows-smoke.cmd` in a signed-in Windows desktop. [Windows design and acceptance](docs/windows-10.md)
 
 ## Quick start
 
