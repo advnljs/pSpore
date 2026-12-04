@@ -1,5 +1,12 @@
 # Overall Progress
 
+## 2026-12-04 16:31 CST — 0.1.71 GitHub 发布与恢复复验
+
+- 本机 Win10 22H2 的 1920 × 1080 桌面已验证显式停服后重新打开、重复打开、启用的登录任务重新接管，以及卸载过程中重新打开。各次均使用原窗口恢复连接，草稿、持久会话及计划任务保留。复验使用隔离 home。第一轮并行安装 npm 候选时，虚拟机有一轮启动停在加载模型运行时，尚未生成连接文件。通过后台日志确认启动已经发起，随后拆开验证。
+- 0.1.71 的真实连接文件由后台生成。定向检查使用实际传输解析器验证空 JSON 会被拒绝，已有 TLS 回环验证也通过。GitHub Linux 稳定运行 `npm run check`，482 项中 468 项通过，14 项按环境跳过。
+- GitHub Release 于 16:19:36 CST 公开，注解标签指向 `5206822`。八个下载资产和八个校验文件通过公开核对。匿名下载 Windows 覆盖包完成完整性验证，七个修改文件与 Git 标签一致。 [GitHub Release](https://github.com/advnljs/pSpore/releases/tag/v0.1.71) · [发布流程](https://github.com/advnljs/pSpore/actions/runs/47295607081)
+- npm 候选全部 704 个文件与 Git 暂存版本逐字核验。Linux ARM64 在仓库外的全新 prefix 安装，两个 CLI、隔离后台握手、会话和任务读取及正常退出通过。候选 SHA-256 为 `54ff26a28a58871bb49f5aeabeb39252246836eb1372ed819d6255571b349042`。
+
 ## 2026-12-04 16:02 CST — 0.1.71 Windows 桌面恢复候选
 
 - 在本机 Win10 22H2 使用 0.1.70 完整包复现。显式停服后 `daemon.transport.json` 正常移除，重新打开 `pSpore.exe` 时原窗口保持离线，显示与现场相同的发现文件缺失错误。原窗口无重试入口。证据为 `.cache/win10-gui/evidence/0.1.71/baseline.jsonl` 和配套窗口截图。
