@@ -9,6 +9,7 @@
 - `npm run package:windows` 生成 Windows x64 完整包与覆盖包。完整包 SHA-256 为 `455b9013bc5428d938beca0b0d0e49d010b509f2b0b5d1dfc78ff6ab8407d9bd`，覆盖包为 `a6457326826a8d0e414291ccf78546e3c7e39b55370d414cc07a0f7d03ddacbc`。
 - 同一 Win10 虚拟机从完整包制作的只读测试介质执行 25 项原生 smoke，1920×1080 桌面、双 CLI、共享后台启停、会话恢复及两个快捷方式入口均通过。测试介质用于绕开虚拟机系统盘空间不足，隔离后台在验收结束后停止。终端通过截图保存在 `.cache/win10-gui/evidence/0.1.69/windows-full-package-pass.png`。
 - 从 Git 提取的 npm 候选包共 704 个文件，SHA-256 `ae2a7d3f124839b62644e236b93bbd62ae6fa534ac3b67e4e32d6b7be778ec26`。发布预演、Linux 全新 prefix 实装、两个 CLI、隔离 Daemon 就绪和退出均通过。公开 npm `latest` 为 0.1.54，0.1.69 正式发布与 registry 实装待授权。
+- 12:02 CST 复核 npm 网页登录已完成。发布确认页已在 Chrome 打开，确认流程超时。公开 `latest` 仍为 0.1.54，查询 0.1.69 返回 HTTP 404。候选包已保留，等待下一次网页发布确认。
 
 ## 2026-12-03 21:40 CST — 实体 Windows 桌面键入与普通进程查询
 
