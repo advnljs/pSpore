@@ -1,6 +1,6 @@
 # Todo
 
-- P1 / 0.1.70 GitHub Release 与 Win10 虚拟机验收已完成。npm 网页发布授权超时，公开版本与发布后的独立实装待确认。
+- P1 / 0.1.72 已公开 GitHub Release，Win10 虚拟机验证通过，npm 候选已从全新 prefix 实装。npm 网页发布授权超时，公开 `latest` 仍为 0.1.69。0.1.72 包含 0.1.70 和 0.1.71 的修复，当前待完成 0.1.72 的授权发布和 registry 全新实装。
 
 - 已完成 / 0.1.69 的 npm 公开发布、`latest` 与归档校验、全新 prefix 实装、双 CLI 和隔离 Daemon 复验。
 

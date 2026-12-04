@@ -1,5 +1,23 @@
 # Overall Progress
 
+## 2026-12-04 17:12 CST — 0.1.72 npm 发布授权超时
+
+- GitHub Release 已公开并完成验包，随后才启动同一版本的 npm 发布。Chrome 已打开 npm 发布确认页，约五分钟内未完成授权。17:12:34 CST 查询公开 registry，0.1.72 返回 HTTP 404，`latest` 为 0.1.69。已验的 704 文件候选包仍可用于重新发起授权。公开发布及 registry 全新实装待完成。
+
+## 2026-12-04 17:07 CST — 0.1.72 GitHub 正式发布
+
+- `main` 的 `3ede139` 通过 GitHub 全量检查，469 项通过、14 项按环境跳过。Windows x64、Linux x64 和 Linux ARM64 正式包构建及检查均通过。Release 于 17:06:22 CST 公开。注解标签指向该提交。 [GitHub Release](https://github.com/advnljs/pSpore/releases/tag/v0.1.72) · [正式发布流程](https://github.com/advnljs/pSpore/actions/runs/47302129485)
+- 已核对八个公开下载、八个校验文件及 GitHub 记录的摘要。Windows 覆盖包已匿名下载并通过 ZIP 完整性测试，八个关键已发布文件与 Git 标签逐字核对。验包证据为 `.cache/github-release/0.1.72/public-validation.json`。
+
+## 2026-12-04 17:08 CST — 0.1.72 Win10 真实登录、计划任务与连接恢复
+
+- 本机 Win10 22H2 使用完整包和隔离 home。编译后的 Agent `shell` 工具通过原生 PowerShell 查出 Windows Startup 目录，使用 Windows Shell API 保存 `.lnk`。原始快捷方式的目标为 `pSpore.exe`，工作目录为该程序目录，参数为空。实测仅加入隔离 profile 和取证参数，再实际重启系统。
+- 已在 1920 × 1080 桌面确认自动登录后打开 pSpore。探针随后与同一个已就绪的后台完成身份验证。Windows 进程记录确认后台的父进程是 `pSpore.exe`，未附着控制台，且 Task Scheduler 里没有该 home 的独立登录任务。虚拟机在 16:51:54 CST 记录通过，随后移除本次测试快捷方式。证据在 `.cache/win10-gui/evidence/0.1.72/`。
+- 同一个登录启动实例在已打开的「自动化」列表里显示刚创建的测试任务。无需刷新。测试任务在 16:55 和 16:56 CST 准点触发，运行状态均为成功。Windows 的两次原生通知回调和 pSpore 的两张完成卡片均已核对，并保存 `minute-acceptance.json`、任务入列截图和两张通知截图。
+- 使用留有会话及任务的独立 home，第一轮探针在模型运行时加载期间触及 180 秒等待上限。第二轮延长探针等待并通过。显式停服后原窗口保持离线，连接文件移除，九秒被动重连期间后台未重启。点「重试启动」后约 51 秒，原窗口与新后台握手成功。草稿、会话和任务仍在，旧的登录任务仍为禁用。证据为 `registration.jsonl` 及 `isolated-disabled-login-retry.png`。
+- 随后将隔离登录任务改成旧的启动命令。再次打开 `pSpore.exe` 时，原窗口按需连接到新后台并保留草稿、会话和任务。旧登录任务定义保持不变。恢复后再次打开复用同一个后台实例。证据为 `registration-acceptance.json` 和 `isolated-stale-login-reopen.png`。
+- 定向文件系统与解释器回归在 Linux 为 9/9。`npm run check` 在 Linux ARM64 为 470 通过、13 项按环境跳过，构建输出与提交的 `dist` 一致。0.1.72 npm 候选的 704 个文件已核对，Linux 全新 prefix 实装后两个 CLI、隔离后台、会话及任务查询和停止通过。候选 SHA-256 为 `a140ce90444a1563764cada8d0218945aad71856c9e2a48eb90124cdfa8fdd2b`。
+
 ## 2026-12-04 16:44 CST — Windows 原生启动目录和工具选择
 
 - 用户明确要求登录时直接打开 pSpore 窗口，并允许 Windows 原生操作优先使用适用的 Windows 工具。双语 README 和 Windows 使用说明给出当前用户 `shell:startup` 到 `pSpore.exe` 的快捷方式入口。独立启动后台仍由显式 Windows 登录服务负责。
