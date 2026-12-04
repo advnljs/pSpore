@@ -4,6 +4,8 @@
 
 `decodeJobSource` 供 CLI 和 Daemon 作业目录共用，识别 Windows PowerShell 5.1 写出的带 BOM UTF-8 和 UTF-16。源 SHA-256 仍按磁盘的原始字节计算。后台启动时逐份报告无法加载的作业并标记 `degraded`，有效作业继续调度，损坏文件留在原路径。
 
+CLI 和 Agent 的计划任务写入共用 Scheduler。写入持久化并完成 cron 热重载后，Daemon 通知客户端重新读取任务列表。
+
 ## 模块职责
 
 把 user/BOOT/cron/recovery/plugin 输入规范化为 bounded trigger/run；管理 cron ledger、misfire/concurrency；管理 subagent tree、mailbox、预算、权限继承与双工消息。

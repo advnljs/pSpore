@@ -59,6 +59,7 @@ export type KernelEvent =
     })
   | (EventMetadata & { type: "approval.requested"; request: ApprovalRequest })
   | (EventMetadata & { type: "automation.run"; run: RunRecord })
+  | (EventMetadata & { type: "automation.jobs.changed" })
   | (EventMetadata & { type: "notification.created"; notification: NotificationRecord })
   | (EventMetadata & { type: "agent.updated"; agent: AgentRecord })
   | (EventMetadata & { type: "agent.message"; message: AgentMessage })

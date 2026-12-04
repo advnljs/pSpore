@@ -188,17 +188,31 @@ describe("daemon vertical slice", () => {
       await rm(home, { recursive: true, force: true });
     });
     await client.connect();
+    const jobChanges: number[] = [];
+    client.subscribe((event) => {
+      const payload = event.payload as { jobsChanged?: boolean };
+      if (event.type === "daemon.state" && payload.jobsChanged) jobChanges.push(event.seq);
+    });
     const created = await client.command<JobDefinition>("job.put", {
       job: jobFile("command-job"),
       expectedSha256: null,
     });
     assert.match(created.sourceSha256 ?? "", /^[a-f0-9]{64}$/);
+    await waitFor(() => jobChanges.length === 1);
     await assert.rejects(
       client.command("job.put", { job: jobFile("command-job"), expectedSha256: null }),
       /update conflict/,
     );
     const jobs = await client.command<JobDefinition[]>("jobs.list", {});
     assert.deepEqual(jobs.map((job) => job.id), ["command-job"]);
+    assert.equal(jobChanges.length, 1, "a rejected write does not invalidate the jobs list");
+    await client.command("job.put", {
+      job: { ...jobFile("command-job"), schedule: { cron: "0 1 1 1 *", timezone: "UTC" } },
+      expectedSha256: created.sourceSha256,
+    });
+    await waitFor(() => jobChanges.length === 2);
+    const updated = await client.command<JobDefinition[]>("jobs.list", {});
+    assert.equal(updated[0]?.schedule.cron, "0 1 1 1 *");
     const run = await client.command<RunRecord>("job.run", { jobId: "command-job" });
     assert.equal(run.status, "succeeded");
     const runs = await client.command<RunRecord[]>("runs.list", {});

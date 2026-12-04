@@ -369,6 +369,9 @@ function validateEventPayload(type, payload) {
         case "daemon.state":
             validateDaemon(payload["daemon"]);
             requiredRevision(payload["revision"], "event.payload.revision");
+            if (payload["jobsChanged"] !== undefined && payload["jobsChanged"] !== true) {
+                throw new Error("event.payload.jobsChanged must be true when provided");
+            }
             return;
         case "session.snapshot":
             validateSessionView(payload["session"], "event.payload.session");

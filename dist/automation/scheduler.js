@@ -132,6 +132,12 @@ export class Scheduler {
         this.#crons.delete(job.id);
         if (this.#started)
             this.#scheduleJob(job);
+        try {
+            this.#options.onJobsChanged?.();
+        }
+        catch (error) {
+            this.#error(error);
+        }
         return structuredClone(job);
     }
     async stop() {

@@ -1,5 +1,11 @@
 # Overall Progress
 
+## 2026-12-04 15:08 CST — 0.1.70 计划任务列表与 Windows 登录启动
+
+- 计划任务写入和更新后，从调度器发出状态事件，桌面重新加载任务列表并显示全部任务。Win10 22H2 候选桌面已确认六个任务无需刷新即可显示，修改 cron 后列表自动更新。
+- Windows 从当前 Agent 执行 `service enable` 时保留已有后台并注册下次登录启动。显式 `service restart` 可立即切换。Astra 6.2 xhigh 完成独立代码排查，确认旧流程可在任务注册前中断执行启用命令的 Agent 自己与桌面连接。
+- `npm run check` 在 Linux ARM64 完成，468 项通过，13 项按环境跳过。`npm run package:windows` 生成 0.1.70 完整包和覆盖包，相关八个 JS 产物与 Linux 编译结果一致。704 文件的 npm 候选与 Git 暂存内容一致，空 prefix 实装后两个 CLI 和隔离 Daemon 通过。
+
 ## 2026-12-04 14:30 CST — GitHub 公开发布 0.1.69
 
 - GitHub Release 于 14:30:47 CST 公开，`latest` 指向 `v0.1.69`。注解标签对象 `66046ee` 指向 `88293cb`。该提交中已公开 npm 包的 704 个文件逐一核对一致。

@@ -28,6 +28,9 @@ let restoredComposerTarget;
 const parkedComposerDrafts = new Map();
 let versions;
 let jobs = [];
+let jobsRequest = 0;
+let renderedJobs;
+let renderedJobsConnected;
 let resources = [];
 let sideDataRequest = 0;
 let switchingAgent = false;
@@ -312,6 +315,10 @@ const unsubscribe = window.pspore.subscribe((frame) => {
         if (frame.kind === "connection" && frame.connection.phase === "connected"
             && (previousConnection?.phase !== "connected" || previousConnection.instanceId !== frame.connection.instanceId)) {
             refreshSideDataInBackground();
+        }
+        else if (frame.kind === "event" && frame.event.type === "daemon.state" && isRecord(frame.event.payload)
+            && frame.event.payload["jobsChanged"] === true) {
+            void refreshJobs().catch((error) => console.error("Desktop job list refresh failed", error));
         }
     }
 });
@@ -1318,6 +1325,20 @@ function waitForConnection() {
 function refreshSideDataInBackground() {
     void refreshSideData(false).catch((error) => console.error("Desktop list refresh failed", error));
 }
+async function refreshJobs() {
+    const connection = store.snapshot().connection;
+    if (connection.phase !== "connected")
+        return;
+    const request = ++jobsRequest;
+    const result = await window.pspore.dispatch({ action: "jobs.list" });
+    const current = store.snapshot().connection;
+    if (request !== jobsRequest || current.phase !== "connected" || current.instanceId !== connection.instanceId)
+        return;
+    if (Array.isArray(result)) {
+        jobs = result.filter(isJobDefinition);
+        scheduleRender();
+    }
+}
 async function refreshSideData(announce = true) {
     const request = ++sideDataRequest;
     const snapshot = store.snapshot();
@@ -1334,14 +1355,13 @@ async function refreshSideData(announce = true) {
         render();
     }
     const commands = [
-        { action: "jobs.list" },
         { action: "resources.list" },
         { action: "agents.list" },
         { action: "mcp.servers" },
         { action: "tools.list" },
         { action: "skills.catalog" },
     ];
-    const results = await Promise.allSettled(commands.map(async (command) => window.pspore.dispatch(command)));
+    const results = await Promise.allSettled([refreshJobs(), ...commands.map(async (command) => window.pspore.dispatch(command))]);
     const current = store.snapshot();
     if (request !== sideDataRequest || current.connection.phase !== "connected"
         || current.connection.instanceId !== snapshot.stableConnection.instanceId)
@@ -1354,11 +1374,7 @@ async function refreshSideData(announce = true) {
     if (skillResult?.status === "fulfilled" && Array.isArray(skillResult.value)) {
         skillCatalog = skillResult.value.filter(isSkillCatalogEntry);
     }
-    const jobResult = results[0];
     const resourceResult = results[1];
-    if (jobResult?.status === "fulfilled" && Array.isArray(jobResult.value)) {
-        jobs = jobResult.value.filter(isJobDefinition);
-    }
     if (resourceResult?.status === "fulfilled" && Array.isArray(resourceResult.value)) {
         resources = resourceResult.value.filter(isResourceEntry);
     }
@@ -2681,16 +2697,20 @@ function stopIndexingTicker() {
 }
 function renderJobs(snapshot) {
     const connected = snapshot.stableConnection.phase === "connected";
-    const jobNodes = jobs.slice(0, 4).map((job) => {
-        const item = denseItem(job.id, job.enabled ? `${job.schedule.cron} · ${job.schedule.timezone}` : "disabled", job.enabled ? "ready" : "disabled");
-        const actions = element("div", "item-actions");
-        const run = actionButton(t("立即运行"), "ghost-button", () => void perform(t("运行 {id}", { id: job.id }), { action: "job.run", jobId: job.id }));
-        run.disabled = !connected || !job.enabled;
-        actions.append(run);
-        item.append(actions);
-        return item;
-    });
-    elements.jobList.replaceChildren(...(jobNodes.length ? jobNodes : [emptyList(t("没有已加载的 cron job"))]));
+    if (jobs !== renderedJobs || connected !== renderedJobsConnected) {
+        const jobNodes = jobs.map((job) => {
+            const item = denseItem(job.id, job.enabled ? `${job.schedule.cron} · ${job.schedule.timezone}` : "disabled", job.enabled ? "ready" : "disabled");
+            const actions = element("div", "item-actions");
+            const run = actionButton(t("立即运行"), "ghost-button", () => void perform(t("运行 {id}", { id: job.id }), { action: "job.run", jobId: job.id }));
+            run.disabled = !connected || !job.enabled;
+            actions.append(run);
+            item.append(actions);
+            return item;
+        });
+        elements.jobList.replaceChildren(...(jobNodes.length ? jobNodes : [emptyList(t("没有已加载的 cron job"))]));
+        renderedJobs = jobs;
+        renderedJobsConnected = connected;
+    }
     const runs = Object.values(snapshot.kernel.runs)
         .sort((left, right) => right.receivedAt.localeCompare(left.receivedAt))
         .slice(0, 5);

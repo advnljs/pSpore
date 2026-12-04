@@ -16,6 +16,7 @@ export interface SchedulerOptions {
     replaceGraceMs?: number;
     clock?: () => Date;
     onRun?: (run: RunRecord) => void;
+    onJobsChanged?: () => void;
     deliverRun?: (run: RunRecord) => Promise<void>;
     onError?: (error: Error) => void;
 }

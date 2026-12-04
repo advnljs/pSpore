@@ -65,6 +65,8 @@ export type KernelEvent = (EventMetadata & {
     type: "automation.run";
     run: RunRecord;
 }) | (EventMetadata & {
+    type: "automation.jobs.changed";
+}) | (EventMetadata & {
     type: "notification.created";
     notification: NotificationRecord;
 }) | (EventMetadata & {

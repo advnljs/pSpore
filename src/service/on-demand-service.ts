@@ -128,13 +128,7 @@ export class OnDemandService {
     const instance = await this.#instance(await this.#record(), deadline, true);
     if (!instance) {
       if (process.platform === "win32" && !schedulerOwnsProcess) {
-        try {
-          const release = await acquireWindowsRuntimeGuard(this.#paths.lock);
-          await release();
-        } catch (error) {
-          if (!hasCode(error, "EADDRINUSE")) throw error;
-          throw new Error("Cannot stop the pSpore Agent while its authenticated endpoint is unavailable", { cause: error });
-        }
+        await this.#assertWindowsAgentInactive("Cannot stop the pSpore Agent while its authenticated endpoint is unavailable");
       }
       return;
     }
@@ -143,6 +137,16 @@ export class OnDemandService {
       await delay(100);
     }
     throw new Error("Timed out waiting for the pSpore daemon to stop");
+  }
+
+  async #assertWindowsAgentInactive(message: string): Promise<void> {
+    try {
+      const release = await acquireWindowsRuntimeGuard(this.#paths.lock);
+      await release();
+    } catch (error) {
+      if (!hasCode(error, "EADDRINUSE")) throw error;
+      throw new Error(message, { cause: error });
+    }
   }
 
   async restart(start: "automatic" | "start" = "automatic"): Promise<void> {
@@ -231,13 +235,23 @@ export class OnDemandService {
     }
     const existing = await this.#record();
     const deadline = performance.now() + PROBE_TIMEOUT_MS;
+    const enablingOnDemand = start === "enable" && existing !== undefined && !existing.scheduled;
+    if (enablingOnDemand) {
+      if (await this.#instance(existing, deadline)) {
+        // The enable command can be running inside this Agent's own shell.
+        // Register the next login without stopping the shell or its Agent.
+        const current = task?.enabled && task.matchesLaunch ? task : await scheduler.enable(spec, { runNow: false });
+        return { ...this.#status(true, true, current, false), unitChanged: current !== task };
+      }
+      await this.#assertWindowsAgentInactive("Cannot enable the pSpore login task while the running Agent is unreachable");
+    }
     if (existing && (start === "automatic" || (existing.scheduled && task?.matchesLaunch))) {
       if (await this.#instance(existing, deadline)) {
         const current = task?.enabled ? task : await scheduler.enable(spec);
         return { ...this.#status(true, true, current, existing.scheduled), unitChanged: !task?.enabled };
       }
     }
-    const replacing = start !== "automatic" && ((task && !task.matchesLaunch) || (existing && !existing.scheduled));
+    const replacing = !enablingOnDemand && start !== "automatic" && ((task && !task.matchesLaunch) || (existing && !existing.scheduled));
     if (replacing) {
       await this.#disableAndStop(false);
     }

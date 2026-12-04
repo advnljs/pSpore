@@ -119,7 +119,7 @@ try {
         throw
       }
       $task.Enabled = $true
-      if (!(Has-Instance $task)) { [void]$task.Run($null) }
+      if ($request.runNow -and !(Has-Instance $task)) { [void]$task.Run($null) }
     }
     'start' {
       if ($null -ne $task -and !$matchesLaunch) {
@@ -216,8 +216,8 @@ export class WindowsLogonTask {
     }
   }
 
-  async enable(launch: SystemServiceLaunchSpec): Promise<WindowsLogonTaskState> {
-    const state = await this.#operate("enable", launch);
+  async enable(launch: SystemServiceLaunchSpec, options: { runNow?: boolean } = {}): Promise<WindowsLogonTaskState> {
+    const state = await this.#operate("enable", launch, options);
     if (!state?.enabled) throw new Error("Task Scheduler did not enable the pSpore login task");
     return state;
   }
@@ -232,7 +232,7 @@ export class WindowsLogonTask {
   }
 
   async stop(restoreEnabled: boolean): Promise<void> {
-    await this.#operate("stop", this.#launch, restoreEnabled);
+    await this.#operate("stop", this.#launch, { restoreEnabled });
   }
 
   async restoreEnabled(): Promise<void> {
@@ -249,7 +249,7 @@ export class WindowsLogonTask {
   async #operate(
     operation: TaskOperation,
     launch = this.#launch,
-    restoreEnabled = false,
+    { restoreEnabled = false, runNow = true }: { restoreEnabled?: boolean; runNow?: boolean } = {},
   ): Promise<WindowsLogonTaskState | undefined> {
     const home = (await realpath(this.#home)).toLowerCase();
     const homeHash = createHash("sha256").update(home).digest("hex").slice(0, 16);
@@ -262,6 +262,7 @@ export class WindowsLogonTask {
     const request = {
       operation,
       restoreEnabled,
+      runNow,
       homeHash,
       marker: resolve(this.#marker),
       executable: launch.executable,

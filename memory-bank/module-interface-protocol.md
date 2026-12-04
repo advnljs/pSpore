@@ -1,5 +1,7 @@
 # Module: Interface and Protocol
 
+成功新建或更新计划任务后，Daemon 发出带可选 `jobsChanged: true` 的 `daemon.state`。桌面据此重新请求 `jobs.list`，旧客户端可继续处理原有后台状态字段。
+
 ## 2026-12-04 会话元数据命令
 
 `session.rename {title}` 和 `session.pin {pinned}` 指定持久化根会话，提交目录后通过 `session.snapshot` 广播。可选的 `rootSession.pinned` 兼容旧快照。命令不等待该会话的模型压缩请求结束。

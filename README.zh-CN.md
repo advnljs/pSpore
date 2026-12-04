@@ -83,7 +83,7 @@
 
 打开新版本后，如果窗口提示旧后台仍在运行，可以继续查看已有会话、处理审批。任务结束后点击「切换到新版后台」即可继续发新消息。终端用户也可以在新解压目录运行 `.\pspore.cmd service restart`。
 
-Windows 后台进程按需启动，关闭窗口后继续运行，手动停止或注销用户后结束。如果希望登录 Windows 时自动启动，在解压目录运行 `.\pspore.cmd service enable`。运行 `.\pspore.cmd service uninstall` 可移除注册。从源码运行 `npm ci` 和 `npm run package:windows` 可生成完整包和升级包。在已登录的 Windows 桌面运行包内的 `windows-smoke.cmd`，终端会打印截图与报告目录。[详细设计与验收](docs/windows-10.md)
+Windows 后台进程按需启动，关闭窗口后继续运行，手动停止或注销用户后结束。如果希望登录 Windows 时自动启动，在解压目录运行 `.\pspore.cmd service enable`。后台已按需运行时，启用服务会保留当前连接，由下次登录接管。需要立即切换时可运行 `service restart`。运行 `.\pspore.cmd service uninstall` 可移除注册。从源码运行 `npm ci` 和 `npm run package:windows` 可生成完整包和升级包。在已登录的 Windows 桌面运行包内的 `windows-smoke.cmd`，终端会打印截图与报告目录。[详细设计与验收](docs/windows-10.md)
 
 ## 终端版快速开始
 

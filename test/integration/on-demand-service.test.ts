@@ -183,7 +183,7 @@ test("on-demand clients share a daemon and restart through its protocol", {
   }
 });
 
-test("opt-in Windows login task takes over, retains its enablement when stopped, and uninstalls", {
+test("opt-in Windows login task preserves the current Agent, takes over on restart, and uninstalls", {
   skip: process.platform !== "win32" || process.env["PSPORE_TEST_LOGON_TASK"] !== "1",
   timeout: 1_200_000,
 }, async () => {
@@ -205,11 +205,16 @@ test("opt-in Windows login task takes over, retains its enablement when stopped,
     assert.match(registered.unitPath, /^\\pSpore Agent [0-9a-f]+-[0-9a-f]+$/);
     assert.equal(registered.enabled, true);
     assert.equal(registered.linger, false);
+    const task = new WindowsLogonTask(paths, spec);
+    assert.equal((await task.status())?.running, false);
+    assert.equal((JSON.parse(await readFile(paths.endpoint, "utf8")) as { instanceId: string }).instanceId, first.instanceId);
+    assert.equal((await manager.ensureRunning(spec, "enable")).unitChanged, false);
+
+    await manager.restart();
     const scheduled = JSON.parse(await readFile(paths.endpoint, "utf8")) as { instanceId: string; scheduled?: boolean };
     assert.notEqual(scheduled.instanceId, first.instanceId);
     assert.equal(scheduled.scheduled, true);
 
-    const task = new WindowsLogonTask(paths, spec);
     const endpointBeforeStop = await readFile(paths.endpoint);
     try {
       await atomicWriteFile(paths.endpoint, "{}", 0o600);

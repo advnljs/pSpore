@@ -399,6 +399,7 @@ export class PsporeDaemon {
         maxConcurrentRuns: config.scheduler.maxConcurrentRuns,
         clock,
         onRun: (run) => emit({ type: "automation.run", run }),
+        onJobsChanged: () => emit({ type: "automation.jobs.changed" }),
         deliverRun: (run) => notifications.deliverRun(run),
         onError: (error) => void markDegraded(kernel, event, error),
       });

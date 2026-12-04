@@ -73,6 +73,11 @@ export function reduceKernel(state: KernelState, event: KernelEvent): Reduction 
       const next = changed(state, { ...state, runs: { ...state.runs, [run.id]: run } });
       return broadcast(next, event, "automation.run", { run, revision: next.revision }, true);
     }
+    case "automation.jobs.changed": {
+      const next = changed(state, { ...state });
+      // Old desktops accept daemon.state and ignore its optional fields.
+      return broadcast(next, event, "daemon.state", { daemon: next.daemon, revision: next.revision, jobsChanged: true }, true);
+    }
     case "notification.created": {
       const notification = structuredClone(event.notification);
       const next = changed(state, {

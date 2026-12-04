@@ -16,7 +16,9 @@ export declare class WindowsLogonTask {
     #private;
     constructor(paths: PsporePaths, launch: SystemServiceLaunchSpec);
     status(): Promise<WindowsLogonTaskState | undefined>;
-    enable(launch: SystemServiceLaunchSpec): Promise<WindowsLogonTaskState>;
+    enable(launch: SystemServiceLaunchSpec, options?: {
+        runNow?: boolean;
+    }): Promise<WindowsLogonTaskState>;
     start(): Promise<WindowsLogonTaskState | undefined>;
     disable(discover?: boolean): Promise<WindowsLogonTaskState | undefined>;
     stop(restoreEnabled: boolean): Promise<void>;

@@ -21,6 +21,7 @@ export interface SchedulerOptions {
   replaceGraceMs?: number;
   clock?: () => Date;
   onRun?: (run: RunRecord) => void;
+  onJobsChanged?: () => void;
   deliverRun?: (run: RunRecord) => Promise<void>;
   onError?: (error: Error) => void;
 }
@@ -157,6 +158,11 @@ export class Scheduler {
     this.#crons.get(job.id)?.stop();
     this.#crons.delete(job.id);
     if (this.#started) this.#scheduleJob(job);
+    try {
+      this.#options.onJobsChanged?.();
+    } catch (error) {
+      this.#error(error);
+    }
     return structuredClone(job);
   }
 
