@@ -1,5 +1,12 @@
 # Overall Progress
 
+## 2026-12-04 15:26 CST — 0.1.70 Win10 虚拟机验收与 GitHub 发布
+
+- Win10 22H2 x64 实际运行便携候选，桌面截图为 1920 × 1080。计划列表、新建及修改、持久任务重载均通过。实际执行写文件、读回、列目录、查询时间、终端输出，以及从 Agent 自己的作业中执行 `service enable`，六项均成功。启用前后的按需 Agent 实例、进程和桌面连接一致。
+- 整机重启并自动登录后，Task Scheduler 启动新的 Agent 实例。测试登录启动项随后打开 pSpore，桌面连通并恢复六项计划任务。测试只使用隔离 home 和自建登录启动项。
+- 测试 Cron 连续在 15:24、15:25 CST 触发。每次均收到真实 Windows 系统通知及 pSpore 的成功提示。自动验收、运行记录和截图在 `.cache/win10-gui/evidence/0.1.70/`。初次尝试中嵌套 PowerShell 在模拟器上运行超过一分钟，触发并发跳过。将测试命令改为同一 PowerShell 进程后，两次调度和通知均验收通过。
+- GitHub `v0.1.70` 已于 15:24:21 CST 正式公开。核对注解标签与 main 提交 `1ed2396`，8 个下载资产和 8 个校验文件。匿名下载 Windows 覆盖包通过 ZIP 检查，包内七个文件与标签一致。证据在 `.cache/github-release/0.1.70/public-validation.json`。 [GitHub Release](https://github.com/advnljs/pSpore/releases/tag/v0.1.70) · [发布流程](https://github.com/advnljs/pSpore/actions/runs/47287964147)
+
 ## 2026-12-04 15:08 CST — 0.1.70 计划任务列表与 Windows 登录启动
 
 - 计划任务写入和更新后，从调度器发出状态事件，桌面重新加载任务列表并显示全部任务。Win10 22H2 候选桌面已确认六个任务无需刷新即可显示，修改 cron 后列表自动更新。

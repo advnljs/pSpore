@@ -47,7 +47,7 @@
 
 - P2 / Pending（2026-11-26，录制演示视频时在 0.1.47 ARM64 官方桌面包 + DeepSeek 上发现，未改代码）：`schedule` 工具描述没有任务 JSON 字段说明，模型逐字段试探（曾连续十余次 put），每次都弹 `schedule.write` 审批。建议在工具描述或参数 schema 里给出完整字段与示例。
 - P2 / Pending（2026-11-26）：agent 类定时任务的运行没有可打开的会话（run `sessionId` 为空，`notify` 来源为 `run:<id>`），通知卡片「进入会话」只回到当前会话；`local-notification` 投递的正文是英文 `Job … succeeded` / `Run finished with status …`，不含结果摘要。
-- P3 / Pending（2026-11-26）：智能体用 `schedule` 新建任务后，检查器「自动化」列表不自动刷新，需点顶栏刷新。
+- P3 / Done：0.1.70 修复 `schedule` 创建、更新任务后检查器列表不自动刷新，Win10 候选桌面已通过六项任务及重启恢复验收。
 - P2 / Pending（2026-11-26）：完整桌面 ZIP 在 Ubuntu 24.04（AppArmor 限制非特权 userns）上，`chrome-sandbox` 不是 root:4755 时 Electron 直接退出，原生启动窗显示「启动失败」；`安装说明.txt` 与快捷方式脚本未提示。可在说明里补一行，或检测后给出明确提示。
 - P3 / Pending（2026-11-26）：读取自带 skill（如 `article-canvas`）时路径指向安装目录 `resources/app.asar.unpacked/...`，被判为工作区外读取而弹审批；切换中 / 英界面时当前会话会跳到另一个会话。
 
