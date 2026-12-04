@@ -24,7 +24,9 @@ test("uses the native spelling, glob dialect and read flags for both supported p
   assert.equal(readOnlyOpenFlags("nonblocking", "linux"), constants.O_RDONLY | constants.O_NONBLOCK);
   assert.equal(readOnlyOpenFlags("no-follow", "linux"), constants.O_RDONLY | constants.O_NOFOLLOW);
   assert.deepEqual(pipeShellSyntaxGuidelines("linux"), []);
-  assert.match(pipeShellSyntaxGuidelines("win32").join(" "), /defaults to the bundled Node runtime/);
+  const windowsShellGuidelines = pipeShellSyntaxGuidelines("win32").join(" ");
+  assert.match(windowsShellGuidelines, /For custom general-purpose processing, pass JavaScript ES module source directly to the bundled Node runtime/);
+  assert.match(windowsShellGuidelines, /Start Windows-specific work with the matching Windows-native tool/);
 });
 
 test("the Windows standalone adapter retains the Node search text, limits and aborts", async (context) => {
