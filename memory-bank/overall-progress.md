@@ -3,8 +3,11 @@
 ## 2026-12-04 11:36 CST — 0.1.69 会话管理与 Win10 定时任务
 
 - 根会话重命名、置顶及取消置顶已接入桌面、TUI 和 CLI。手动或自动压缩成功后从摘要命名，保留用户设置的标题。实现见 `src/sessions/session-catalog.ts`、`src/application/agent-application.ts`、`src/pi/pi-runtime-adapter.ts` 和各客户端入口。
-- 本机 Win10 22H2 虚拟机使用 PowerShell 5.1 复现 0.1.68 拒绝两种带 BOM 的任务 JSON。损坏任务导致后台启动失败，`daemon.transport.json` 未创建。0.1.69 的两种文件均已用相同 CLI 成功创建。后台重启和命令作业执行证据另行记录。现场机器缺少连接发现文件，其原始任务文件和后台日志待核实。
+- 本机 Win10 22H2 虚拟机使用 PowerShell 5.1 复现 0.1.68 拒绝两种带 BOM 的任务 JSON。损坏任务导致后台启动失败，`daemon.transport.json` 未创建。0.1.69 成功创建和更新两种任务。保留损坏任务后重启时，Daemon 报告问题并重新生成连接文件，有效任务恢复。命令作业经一次性审批执行成功。现场机器缺少连接发现文件，原始任务文件和后台日志未取得。
 - Linux ARM64 `npm run check` 完成，468 通过、13 跳过、0 失败。Electron 43 的既有回归在主基准 1920×1080 视口通过。Mac 构建与 Linux 验证构建的关键产物 SHA-256 一致。同步版本号、构建产物、README 和项目记忆。
+- 已在该视口验证重命名、取消后立即重开、置顶及取消置顶的桌面操作。证据见本机 `.cache/win10-gui/evidence/0.1.69/`。
+- `npm run package:windows` 生成 Windows x64 完整包与覆盖包。完整包 SHA-256 为 `455b9013bc5428d938beca0b0d0e49d010b509f2b0b5d1dfc78ff6ab8407d9bd`，覆盖包为 `a6457326826a8d0e414291ccf78546e3c7e39b55370d414cc07a0f7d03ddacbc`。
+- 从 Git 提取的 npm 候选包共 704 个文件，SHA-256 `ae2a7d3f124839b62644e236b93bbd62ae6fa534ac3b67e4e32d6b7be778ec26`。发布预演、Linux 全新 prefix 实装、两个 CLI、隔离 Daemon 就绪和退出均通过。公开 npm `latest` 为 0.1.54，0.1.69 正式发布与 registry 实装待授权。
 
 ## 2026-12-03 21:40 CST — 实体 Windows 桌面键入与普通进程查询
 
