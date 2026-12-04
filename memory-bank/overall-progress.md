@@ -1,5 +1,11 @@
 # Overall Progress
 
+## 2026-12-04 14:30 CST — GitHub 公开发布 0.1.69
+
+- GitHub Release 于 14:30:47 CST 公开，`latest` 指向 `v0.1.69`。注解标签对象 `66046ee` 指向 `88293cb`。该提交中已公开 npm 包的 704 个文件逐一核对一致。
+- main CI、Windows x64 和 Linux ARM64 预构建通过。正式流程构建并验证 Windows x64、Linux x64 和 Linux ARM64 的 8 个下载资产和 8 个校验文件。公开链接与发行 API 的摘要逐项核对完成。公开下载 Windows 覆盖包后通过 ZIP 完整性测试，包内版本及四个功能文件与 Git 标签逐字一致。证据位于 `.cache/github-release/0.1.69/public-validation.json`。 [GitHub Release](https://github.com/advnljs/pSpore/releases/tag/v0.1.69) · [正式发布流程](https://github.com/advnljs/pSpore/actions/runs/47280921698)
+- 按用户要求删除旧的 `v0.1.38` Release 草稿。草稿查询返回 HTTP 404，标签查询的结果相同。
+
 ## 2026-12-04 12:29 CST — npm 公开发布 0.1.69
 
 - `p-spore@0.1.69` 已在 12:23:44 CST 发布。公开版本接口及 `latest` 均为 0.1.69，registry 的 SHA-1 与 SHA-512 一致。从公开地址取得的 921,703 字节 tarball 与候选逐字节一致，SHA-256 为 `ae2a7d3f124839b62644e236b93bbd62ae6fa534ac3b67e4e32d6b7be778ec26`。
