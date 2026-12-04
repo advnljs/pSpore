@@ -1,5 +1,11 @@
 # Overall Progress
 
+## 2026-12-04 12:29 CST — npm 公开发布 0.1.69
+
+- `p-spore@0.1.69` 已在 12:23:44 CST 发布。公开版本接口及 `latest` 均为 0.1.69，registry 的 SHA-1 与 SHA-512 一致。从公开地址取得的 921,703 字节 tarball 与候选逐字节一致，SHA-256 为 `ae2a7d3f124839b62644e236b93bbd62ae6fa534ac3b67e4e32d6b7be778ec26`。
+- Linux ARM64 用空缓存执行 `npm pack p-spore@latest`，另用全新缓存和 prefix 通过 `npm install p-spore@0.1.69` 实装。两个 CLI 返回 0.1.69，隔离 Daemon 就绪，`sessions` 和 `jobs` 可用，后台正常停止。证据位于 `.cache/npm-release/0.1.69/`。
+- 用户要求后续先发布并核验 GitHub Release，再发布同版本的 npm 包。已同步 `AGENTS.md`、`memory-bank/specs.md` 和 `memory-bank/nav.md`。
+
 ## 2026-12-04 11:36 CST — 0.1.69 会话管理与 Win10 定时任务
 
 - 根会话重命名、置顶及取消置顶已接入桌面、TUI 和 CLI。手动或自动压缩成功后从摘要命名，保留用户设置的标题。实现见 `src/sessions/session-catalog.ts`、`src/application/agent-application.ts`、`src/pi/pi-runtime-adapter.ts` 和各客户端入口。
