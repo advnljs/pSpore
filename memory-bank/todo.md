@@ -1,5 +1,7 @@
 # Todo
 
+- P1 / 0.1.70 GitHub Release 与 Win10 虚拟机验收已完成。npm 网页发布授权超时，公开版本与发布后的独立实装待确认。
+
 - 已完成 / 0.1.69 的 npm 公开发布、`latest` 与归档校验、全新 prefix 实装、双 CLI 和隔离 Daemon 复验。
 
 - 0.1.66 候选在实体 Win10 的普通账户桌面已返回十行真实内存排名。托管 Windows PowerShell 5.1 的原样表格十行输出和 Linux 公开包均已通过。实体 Win10 直接调用 shell 的同一投影仍待复验。系统 UAC 已启用，但实体便携安装缺少受保护的辅助程序，有效 PowerShell 策略为 Restricted；该机上的 UAC 同意与取消尚未实测。Linux 已实测真实 sudo 图形窗口取消，输入真实密码及 Polkit 系统窗口仍待验证。
