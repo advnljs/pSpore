@@ -53,6 +53,7 @@ export const MAIN_EN_MESSAGES = Object.freeze({
     "正在唤醒本地助手": "Waking up your local assistant",
     "正在整理工作空间": "Getting your workspace ready",
     "本地助手启动失败。{message}": "The local assistant could not start. {message}",
+    "本地助手尚未发布连接信息。": "The local assistant has not published its connection information yet.",
     "工作空间正在初始化。": "The workspace is being initialized.",
     "回复已完成": "Reply ready",
     "打开会话查看回复。": "Open the conversation to read the reply.",

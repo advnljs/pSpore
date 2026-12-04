@@ -67,12 +67,16 @@ export class OnDemandService {
 
   async #ensureRunning(spec: SystemServiceLaunchSpec, start: UserServiceStart): Promise<SystemServiceEnsureResult> {
     const task = await this.#task?.status();
-    if (this.#task && (task || start === "enable")) {
-      return this.#ensureTask(this.#task, task, spec, start);
+    // Opening the desktop can use an on-demand Agent while a login task is
+    // disabled or still points at another portable installation.
+    const desktop = start === "desktop";
+    if (this.#task && (start === "enable" || (task && (!desktop || (task.enabled && task.matchesLaunch))))) {
+      return this.#ensureTask(this.#task, task, spec, desktop ? "automatic" : start);
     }
     const deadline = performance.now() + START_TIMEOUT_MS;
     const existing = await this.#record();
-    if (!(await this.#instance(existing, deadline))) {
+    const active = await this.#instance(existing, deadline);
+    if (!active) {
       await this.#launchAndWait(spec, deadline);
     }
     let unitChanged = false;
@@ -83,7 +87,7 @@ export class OnDemandService {
     } catch (error) {
       if (!hasCode(error, "EEXIST")) throw error;
     }
-    return { ...this.#status(true, true), unitChanged };
+    return { ...this.#status(true, true, task, Boolean(active && existing?.scheduled)), unitChanged };
   }
 
   async status(): Promise<SystemServiceStatus> {
@@ -228,7 +232,7 @@ export class OnDemandService {
     scheduler: WindowsLogonTask,
     task: WindowsLogonTaskState | undefined,
     spec: SystemServiceLaunchSpec,
-    start: UserServiceStart,
+    start: Exclude<UserServiceStart, "desktop">,
   ): Promise<SystemServiceEnsureResult> {
     if (start === "automatic" && !task?.enabled) {
       throw new Error(LOGIN_TASK_DISABLED);

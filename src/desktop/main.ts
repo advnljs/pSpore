@@ -43,6 +43,7 @@ let splash: BrowserWindow | undefined;
 let nativeStartup: DesktopStartup | undefined;
 let shuttingDown = false;
 let stopApplication: ((code: number) => void) | undefined;
+let reopenApplication: (() => void) | undefined;
 
 app.on("window-all-closed", () => shutdown(0));
 app.on("before-quit", (event) => {
@@ -65,6 +66,7 @@ if (upgradeQuit) {
       return;
     }
     focusDesktop();
+    reopenApplication?.();
   });
   runDesktopSmokeStep(windowsSmoke, "Wait for Electron to start", () => app.whenReady()).then(async () => {
     installSessionSecurity();
@@ -77,6 +79,7 @@ if (upgradeQuit) {
     const application = await runDesktopSmokeStep(windowsSmoke, "Load desktop application", () => import("./application.js"));
     if (shuttingDown) return;
     stopApplication = application.requestShutdown;
+    reopenApplication = application.reopenDesktopBackend;
     await application.startDesktop(arguments_, nativeStartup ?? {
       setMessage: setStartupMessage,
       close: closeStartupWindow,

@@ -41,6 +41,7 @@ export interface DesktopConnectionState {
     message?: string;
     instanceId?: string;
     startupFailed?: true;
+    canStartAgent?: true;
     agentUpgradeRequired?: true;
 }
 export interface DesktopVersions {

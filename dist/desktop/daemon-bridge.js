@@ -17,6 +17,7 @@ export class DaemonBridge {
     #clientFactory;
     #stagingRoot;
     #platform;
+    #startAgent;
     #listeners = new Set();
     #activeTranscripts = new ActiveTranscripts();
     #connection = { phase: "disconnected", attempt: 0, message: "Daemon connection has not started" };
@@ -25,6 +26,7 @@ export class DaemonBridge {
     #client;
     #running = false;
     #upgradingAgent = false;
+    #agentStartup;
     #loop;
     #wakeDisconnect;
     #wakeRetry;
@@ -36,6 +38,7 @@ export class DaemonBridge {
         this.#versions = structuredClone(options.versions);
         this.#stagingRoot = options.stagingRoot;
         this.#platform = options.platform ?? process.platform;
+        this.#startAgent = options.startAgent;
         this.#reconnectDelay = options.reconnectDelay ?? ((attempt) => Math.min(5_000, 250 * 2 ** Math.min(attempt - 1, 5)));
         const clientId = options.clientId ?? `electron-${process.pid}-${randomUUID()}`;
         this.#clientFactory =
@@ -83,6 +86,19 @@ export class DaemonBridge {
         const previous = this.#connection.instanceId ?? this.#snapshot?.daemon.instanceId;
         await restart();
         await waitFor(() => this.#connection.phase === "connected" && this.#connection.instanceId !== previous, 10_000);
+    }
+    startAgent() {
+        const start = this.#startAgent;
+        if (this.#agentStartup)
+            return this.#agentStartup;
+        const online = this.#connection.phase === "connected" && this.#snapshot?.daemon.phase !== "draining";
+        if (!start || !this.#running || online || this.#upgradingAgent)
+            return Promise.resolve();
+        this.#agentStartup = Promise.resolve().then(start).finally(() => {
+            this.#agentStartup = undefined;
+            this.#wakeRetry?.();
+        });
+        return this.#agentStartup;
     }
     get canRestartToApplySettings() {
         return !requiresAgentToolUpgrade(undefined, this.#platform)
@@ -199,7 +215,8 @@ export class DaemonBridge {
             // makes an otherwise silent reconnect loop diagnosable.
             const failure = this.#protocolFailure;
             this.#protocolFailure = undefined;
-            const message = failure ?? disconnectError?.message ?? "Daemon connection closed";
+            const transportMissing = this.#startAgent && disconnectError && Reflect.get(disconnectError, "code") === "ENOENT";
+            const message = failure ?? (transportMissing ? mt("本地助手尚未发布连接信息。") : disconnectError?.message ?? "Daemon connection closed");
             this.#setConnection({ phase: "disconnected", attempt: Math.max(1, attempt), message });
             // Shutdown must not have to outwait a backoff timer: a quitting window
             // would otherwise hang for as long as the next retry is scheduled.
@@ -297,7 +314,8 @@ export class DaemonBridge {
         this.#emit({ version: 1, kind: "delta", ...frame, ...(skipped > 0 ? { skipped } : {}) });
     }
     #setConnection(connection) {
-        this.#connection = structuredClone(connection);
+        this.#connection = this.#startAgent && this.#running && connection.phase !== "connected"
+            ? { ...connection, canStartAgent: true } : connection;
         this.#emit({ version: 1, kind: "connection", connection: this.#connection });
     }
     #emit(frame) {

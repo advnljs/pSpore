@@ -441,7 +441,7 @@ async function startDesktopAgent(target: BrowserWindow, windowsSmoke: boolean): 
     if (shuttingDown) return;
     const service = createUserService(home, launch);
     systemService = service;
-    const ensured = await runDesktopSmokeStep(windowsSmoke, "Start or reuse the Agent", () => service.ensureRunning(launch));
+    const ensured = await runDesktopSmokeStep(windowsSmoke, "Start or reuse the Agent", () => service.ensureRunning(launch, "desktop"));
     if (ensured.lingerWarning) process.stderr.write(`pSpore service warning: ${ensured.lingerWarning}\n`);
     if (ensured.recoveredFromFailure) {
       process.stderr.write("pSpore service: cleared a failed unit state before starting the daemon\n");
@@ -459,10 +459,14 @@ async function startDesktopAgent(target: BrowserWindow, windowsSmoke: boolean): 
   }
   const { DaemonBridge } = await import("./daemon-bridge.js");
   if (shuttingDown) return;
+  const service = systemService;
   const daemonBridge = new DaemonBridge({
     socketPath: paths.socket,
     stagingRoot: join(paths.workspace, "staging"),
     versions: desktopVersions,
+    ...(process.platform === "win32" && service && launch ? {
+      startAgent: async () => { await service.ensureRunning(launch, "desktop"); },
+    } : {}),
   });
   notifications = new DesktopNotifications({ target, bootstrap: desktopBootstrap,
     open: openDesktopNotification, quit: () => requestShutdown(0), tray: !arguments_.smokeDirectory });
@@ -470,6 +474,21 @@ async function startDesktopAgent(target: BrowserWindow, windowsSmoke: boolean): 
   bridge = daemonBridge;
   unsubscribeBridge = daemonBridge.subscribe((frame) => { sendFrame(window, frame); notifications?.receive(frame); });
   daemonBridge.start();
+}
+
+function retryDesktopBackend(target: BrowserWindow): Promise<void> {
+  if (shuttingDown) return Promise.resolve();
+  if (savingSettings) return Promise.reject(new Error(mt("请等待设置保存完成再重试。")));
+  if (bridge) return bridge.startAgent();
+  return startupFailure ? connectDesktopBackend(target, false) : Promise.resolve();
+}
+
+export function reopenDesktopBackend(): void {
+  const target = window;
+  if (process.platform !== "win32" || !target || target.isDestroyed()) return;
+  void retryDesktopBackend(target).catch((error: unknown) => {
+    process.stderr.write(`pSpore desktop: ${toError(error).message}\n`);
+  });
 }
 
 function desktopBootstrap(): DesktopBootstrap {
@@ -521,6 +540,7 @@ async function openDesktopNotification(sessionId?: string): Promise<void> {
   const target = window;
   if (!target || target.isDestroyed() || shuttingDown) return;
   await openNotificationTarget(target, desktopBootstrap, sessionId);
+  reopenDesktopBackend();
 }
 
 /** At most this many paths from one chooser, matching the composer's own ceiling. */
@@ -606,9 +626,7 @@ function installIpc(target: BrowserWindow): void {
   });
   ipcMain.handle(DESKTOP_RETRY_STARTUP_CHANNEL, async (event) => {
     assertTrustedSender(event, target.webContents);
-    if (shuttingDown || !startupFailure) return;
-    if (savingSettings) throw new Error(mt("请等待设置保存完成再重试。"));
-    await connectDesktopBackend(target, false);
+    await retryDesktopBackend(target);
   });
   ipcMain.handle(DESKTOP_AGENT_UPGRADE_CHANNEL, async (event, candidate: unknown) => {
     assertTrustedSender(event, target.webContents);

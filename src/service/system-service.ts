@@ -97,11 +97,12 @@ export class SystemServiceManager {
   }
 
   async ensureRunning(spec: SystemServiceLaunchSpec, start: UserServiceStart = "automatic"): Promise<SystemServiceEnsureResult> {
+    const automatic = start === "automatic" || start === "desktop";
     const build = await daemonBuildId(this.#home, spec);
     const content = renderSystemdUserUnit(this.#home, spec, build);
     const current = await readInstalledUnit(this.unitPath);
     const wasActive = await this.#isSystemctlState("is-active");
-    const reuse = start === "automatic" && wasActive && build !== undefined && current !== undefined &&
+    const reuse = automatic && wasActive && build !== undefined && current !== undefined &&
       current !== content && sameDaemonUnit(this.#home, current, content) && await this.#healthyActiveDaemon();
     const unitChanged = !reuse && await this.#writeUnit(content, current);
     if (unitChanged) await this.#systemctl("daemon-reload");
@@ -109,7 +110,7 @@ export class SystemServiceManager {
     const recoveredFromFailure = wasActive ? false : await this.#resetFailedUnit();
     if (!wasActive) await this.#beforeStart?.();
     const replacing = unitChanged && wasActive;
-    const previousInstance = replacing && start !== "automatic" ? (await this.#endpoint())?.instanceId : undefined;
+    const previousInstance = replacing && !automatic ? (await this.#endpoint())?.instanceId : undefined;
     if (replacing) {
       await this.#systemctl("restart", this.unitName);
     } else {
@@ -128,7 +129,7 @@ export class SystemServiceManager {
     if (!status.active) {
       throw new Error(status.detail ?? `System service ${this.unitName} did not become active`);
     }
-    if (start !== "automatic") await this.#waitUntilReady(previousInstance);
+    if (!automatic) await this.#waitUntilReady(previousInstance);
     return {
       ...status,
       unitChanged,

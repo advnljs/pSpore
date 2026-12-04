@@ -238,6 +238,11 @@ test("opt-in Windows login task preserves the current Agent, takes over on resta
     assert.equal(disabled.enabled, false);
     await assert.rejects(manager.ensureRunning(spec), /login task is disabled/);
     await assert.rejects(manager.restart(), /login task is disabled/);
+    const opened = await manager.ensureRunning(spec, "desktop");
+    assert.equal(opened.active, true);
+    assert.equal(opened.enabled, false);
+    assert.equal((await task.status())?.enabled, false);
+    assert.equal((JSON.parse(await readFile(paths.endpoint, "utf8")) as { scheduled?: boolean }).scheduled, undefined);
     assert.equal((await manager.ensureRunning(spec, "start")).enabled, true);
     await manager.uninstall();
     uninstalled = true;

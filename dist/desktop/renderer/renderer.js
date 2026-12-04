@@ -1519,7 +1519,7 @@ function renderHeader(snapshot) {
     elements.connectionMessage.textContent = connection.startupFailed && connection.message
         ? connection.message : friendlyConnectionMessage(connection.message, connection.phase);
     elements.connectionProgress.hidden = connection.phase === "connected" || connection.startupFailed === true;
-    elements.connectionRetry.hidden = !connection.startupFailed;
+    elements.connectionRetry.hidden = !connection.startupFailed && !connection.canStartAgent;
     renderAgentUpgrade(snapshot);
     const session = snapshot.kernel.sessions[snapshot.selectedSessionId];
     tweenMetric(elements.revision, snapshot.kernel.revision, String);

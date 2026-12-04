@@ -1,6 +1,6 @@
 import type { ReportAgentStartup } from "../daemon/daemon.js";
 import { SystemServiceManager, type SystemServiceLaunchSpec } from "./system-service.js";
-export type UserServiceStart = "automatic" | "start" | "enable";
+export type UserServiceStart = "automatic" | "desktop" | "start" | "enable";
 export type UserService = Pick<SystemServiceManager, "unitName" | "stop" | "uninstall" | "status" | "logs"> & {
     ensureRunning(spec: SystemServiceLaunchSpec, start?: UserServiceStart): ReturnType<SystemServiceManager["ensureRunning"]>;
     restart(start?: "automatic" | "start"): Promise<void>;

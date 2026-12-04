@@ -64,6 +64,59 @@ test("desktop daemon bridge validates commands and coalesces text and thinking i
   await bridge.stop();
 });
 
+test("reopening an offline desktop starts the Agent once and reconnects the existing bridge", async () => {
+  let online = true;
+  let instance = 1;
+  let starts = 0;
+  let releaseStartup: (() => void) | undefined;
+  let connected: FakeProtocolClient | undefined;
+  const bridge = new DaemonBridge({
+    socketPath: "C:/test/run/daemon.transport.json", stagingRoot: "C:/test/staging", platform: "win32",
+    versions: { pspore: "test", pi: "0.84.1", electron: "43.3.0", node: "24" },
+    reconnectDelay: () => 10,
+    clientFactory() {
+      const client = new FakeProtocolClient(`daemon-${instance}`);
+      if (!online) {
+        client.connect = async () => { throw Object.assign(new Error("File does not exist"), { code: "ENOENT" }); };
+      } else {
+        connected = client;
+      }
+      return client;
+    },
+    async startAgent() {
+      starts += 1;
+      if (starts === 1) throw new Error("Startup failed temporarily");
+      await new Promise<void>((resolve) => { releaseStartup = resolve; });
+      instance += 1;
+      online = true;
+    },
+  });
+  bridge.start();
+  try {
+    await waitFor(() => bridge.bootstrap().connection.instanceId === "daemon-1");
+    await bridge.startAgent();
+    assert.equal(starts, 0, "a healthy connection does not start another Agent");
+    online = false;
+    await connected?.close();
+    await waitFor(() => bridge.bootstrap().connection.phase === "disconnected" && bridge.bootstrap().connection.attempt >= 2);
+    assert.equal(starts, 0, "passive reconnect must honor an explicit service stop");
+    assert.equal(bridge.bootstrap().connection.canStartAgent, true);
+    assert.ok(bridge.bootstrap().snapshot, "disconnection preserves the existing workspace snapshot");
+    await assert.rejects(bridge.startAgent(), /failed temporarily/);
+    const reopening = bridge.startAgent();
+    assert.equal(bridge.startAgent(), reopening, "repeated open and retry actions share startup");
+    await waitFor(() => releaseStartup !== undefined);
+    releaseStartup?.();
+    await reopening;
+    await waitFor(() => bridge.bootstrap().connection.instanceId === "daemon-2");
+    assert.equal(bridge.bootstrap().connection.canStartAgent, undefined);
+    assert.equal(starts, 2);
+  } finally {
+    releaseStartup?.();
+    await bridge.stop();
+  }
+});
+
 test("bootstrap follows durable progress and keeps a bounded transcript after renderer reload", async () => {
   const client = new FakeProtocolClient();
   const bridge = new DaemonBridge({ socketPath: "/unused/daemon.sock", stagingRoot: "/tmp/staging",

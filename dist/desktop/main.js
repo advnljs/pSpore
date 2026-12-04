@@ -28,6 +28,7 @@ let splash;
 let nativeStartup;
 let shuttingDown = false;
 let stopApplication;
+let reopenApplication;
 app.on("window-all-closed", () => shutdown(0));
 app.on("before-quit", (event) => {
     event.preventDefault();
@@ -50,6 +51,7 @@ else if (arguments_.smokeDirectory || app.requestSingleInstanceLock()) {
             return;
         }
         focusDesktop();
+        reopenApplication?.();
     });
     runDesktopSmokeStep(windowsSmoke, "Wait for Electron to start", () => app.whenReady()).then(async () => {
         installSessionSecurity();
@@ -65,6 +67,7 @@ else if (arguments_.smokeDirectory || app.requestSingleInstanceLock()) {
         if (shuttingDown)
             return;
         stopApplication = application.requestShutdown;
+        reopenApplication = application.reopenDesktopBackend;
         await application.startDesktop(arguments_, nativeStartup ?? {
             setMessage: setStartupMessage,
             close: closeStartupWindow,

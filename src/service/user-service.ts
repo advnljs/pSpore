@@ -4,7 +4,7 @@ import { SystemServiceManager, type SystemServiceLaunchSpec } from "./system-ser
 import { OnDemandService } from "./on-demand-service.js";
 import { managedWorkspaceEnv, runManagedOnDemandDaemon } from "./on-demand-ownership.js";
 
-export type UserServiceStart = "automatic" | "start" | "enable";
+export type UserServiceStart = "automatic" | "desktop" | "start" | "enable";
 
 export type UserService = Pick<SystemServiceManager, "unitName" | "stop" | "uninstall" | "status" | "logs"> & {
   ensureRunning(spec: SystemServiceLaunchSpec, start?: UserServiceStart): ReturnType<SystemServiceManager["ensureRunning"]>;
