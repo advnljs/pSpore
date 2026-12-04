@@ -27,6 +27,10 @@ export interface PiRuntimeAdapterOptions {
     clock?: Clock;
     idFactory?: IdFactory;
     autoCompaction?: AutoCompactionConfig;
+    sessionNaming?: {
+        isAutomatic(sessionId: SessionId): boolean;
+        saveFromSummary(sessionId: SessionId, summary: string): Promise<void>;
+    };
 }
 export declare class PiRuntimeAdapter implements AgentRuntimePort {
     #private;

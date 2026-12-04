@@ -72,6 +72,7 @@
 - **拖入文件作为引用**：把文件或文件夹拖进输入框即可引用。拖入时只记录绝对路径，不会读取、上传或自动发送，直到你点发送。
 - **点击打开本地路径**：回复里的绝对路径和 `file://` 链接可以直接点开；路径后面的文件夹图标会在文件管理器中定位该文件。打开前会检查目标存在，并且是普通的非可执行文件或目录。
 - **搜索当前会话**：按 <kbd>Ctrl</kbd>+<kbd>F</kbd>，也能搜到已折叠的工具过程里的内容。
+- **重命名和置顶会话**。将鼠标移到根会话行即可操作。置顶的会话优先显示，上下文压缩会根据摘要更新自动名称，手动名称会保留。
 - **文稿分屏**：文稿面板与对话左右分屏，分隔线可以拖动。
 
 ## Windows 10 x64 试用版
@@ -125,6 +126,7 @@ p-spore prompt "整理 ~/notes/本周记录.md 里的待办"
 |---|---|
 | `/help` | 列出全部命令 |
 | `/new [标题]` · `/select ID` · `/delete [ID]` | 新建、切换或删除会话 |
+| `/rename 标题` · `/pin [ID]` · `/unpin [ID]` | 重命名当前会话，置顶或取消置顶 |
 | `/abort` · `/compact` | 中止当前任务 · 立即压缩上下文 |
 | `/cancel-queued N [direct]` | 取消第 N 条排队消息；加 `direct` 则取消正在等待直接发送的消息 |
 | `/work [步骤ID]` | 工作历史，或某一步脱敏后的详情 |
@@ -200,6 +202,9 @@ p-spore status                       # 服务与会话状态
 p-spore doctor                       # 检查 Node、配置、模型、Shell、ripgrep、MCP 与服务
 p-spore sessions                     # 会话列表
 p-spore session new "工作计划"        # 新建会话
+p-spore session rename ID "研究笔记"    # 重命名会话
+p-spore session pin ID               # 置顶会话
+p-spore session unpin ID             # 取消置顶
 p-spore prompt --session ID "..."    # 发给指定会话
 p-spore session delete ID            # 删除会话及其记录
 p-spore service logs                 # 服务日志

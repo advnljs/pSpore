@@ -1,12 +1,13 @@
 export function presentSessions(kernel, selectedSessionId) {
     const agents = Object.values(kernel.agents).sort((left, right) => left.createdAt.localeCompare(right.createdAt));
     const agentSessionIds = new Set(agents.map((agent) => agent.sessionId));
-    // Newest first: the rail is where you go back to what you were just doing, and
-    // a list that grows downward buries it. `main` is not pinned to the top for the
-    // same reason — it is the oldest session in any home that has others.
+    // Pinned roots come first. Within each group, recent sessions are easiest to find.
     const roots = Object.entries(kernel.sessions)
         .filter(([id, session]) => session.rootSession || (!agentSessionIds.has(id) && !id.startsWith("agent:") && !id.startsWith("run:")))
         .sort(([leftId, left], [rightId, right]) => {
+        const pinOrder = Number(right?.rootSession?.pinned === true) - Number(left?.rootSession?.pinned === true);
+        if (pinOrder !== 0)
+            return pinOrder;
         // A session with no catalog record has no creation time; it sorts last
         // rather than jumping to the top of a descending order.
         const leftAt = left?.rootSession?.createdAt ?? "";
@@ -29,6 +30,7 @@ export function presentSessions(kernel, selectedSessionId) {
             selected: selectedSessionId === id,
             active: true,
             kind: "main",
+            ...(session?.rootSession?.pinned ? { pinned: true } : {}),
             ...(session?.rootSession?.createdAt === undefined ? {} : { createdAt: session.rootSession.createdAt }),
         });
         for (const agent of agents.filter((candidate) => candidate.rootId === id)) {

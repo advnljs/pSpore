@@ -58,6 +58,18 @@ export function decodeDesktopCommand(value) {
                 ...(title === undefined ? {} : { title: boundedString(title, "session.create.title", 120) }),
             };
         }
+        case "session.rename":
+            exactKeys(input, ["action", "sessionId", "title"], action);
+            return {
+                action,
+                sessionId: identifier(input["sessionId"], "session.rename.sessionId"),
+                title: boundedString(input["title"], "session.rename.title", 120),
+            };
+        case "session.pin":
+            exactKeys(input, ["action", "sessionId", "pinned"], action);
+            if (typeof input["pinned"] !== "boolean")
+                throw new Error("session.pin.pinned must be boolean");
+            return { action, sessionId: identifier(input["sessionId"], "session.pin.sessionId"), pinned: input["pinned"] };
         case "session.transcript": {
             exactKeys(input, ["action", "sessionId", "from", "limit"], action, ["from", "limit"]);
             const from = input["from"];
@@ -225,6 +237,10 @@ export function toProtocolInvocation(command, paths) {
             return { type: "session.compact", payload: {}, sessionId: command.sessionId };
         case "session.create":
             return { type: "session.create", payload: command.title === undefined ? {} : { title: command.title } };
+        case "session.rename":
+            return { type: command.action, payload: { title: command.title }, sessionId: command.sessionId };
+        case "session.pin":
+            return { type: command.action, payload: { pinned: command.pinned }, sessionId: command.sessionId };
         case "session.delete":
             return { type: "session.delete", payload: {}, sessionId: command.sessionId };
         case "session.transcript":

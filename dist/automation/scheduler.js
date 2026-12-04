@@ -10,7 +10,7 @@ export class Scheduler {
     constructor(options) {
         this.#options = options;
     }
-    async initialize() {
+    async initialize(onInvalidJob) {
         if (this.#initialized)
             return;
         const recovery = await this.#options.ledger.initialize();
@@ -18,7 +18,7 @@ export class Scheduler {
             this.#publish(run);
             await this.#deliver(run);
         }
-        const jobs = await this.#options.jobs.loadAll();
+        const jobs = await this.#options.jobs.loadAll(onInvalidJob);
         for (const job of jobs) {
             if (this.#jobs.has(job.id))
                 throw new Error(`Duplicate job id: ${job.id}`);

@@ -279,6 +279,20 @@ export class PsporeTuiApp {
         this.#store.setNotice(`New session ${session.sessionId}`);
         return;
       }
+      if (input === "/rename" || input.startsWith("/rename ")) {
+        const title = input.slice(7).trim();
+        if (!title) throw new Error("Usage: /rename TITLE");
+        await this.#command("session.rename", { title }, this.#store.snapshot().selectedSessionId);
+        this.#store.setNotice("Session renamed");
+        return;
+      }
+      const pinCommand = /^\/(pin|unpin)(?:\s+(\S+))?$/.exec(input);
+      if (pinCommand) {
+        const pinned = pinCommand[1] === "pin";
+        await this.#command("session.pin", { pinned }, pinCommand[2] ?? this.#store.snapshot().selectedSessionId);
+        this.#store.setNotice(pinned ? "Session pinned" : "Session unpinned");
+        return;
+      }
       if (input === "/delete" || input.startsWith("/delete ")) {
         const requested = input.slice(7).trim();
         const sessionId = requested || this.#store.snapshot().selectedSessionId;

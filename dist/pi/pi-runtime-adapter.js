@@ -9,6 +9,8 @@ import { ensureSessionAppendBoundary, resolveSessionFile } from "../sessions/ses
 import { toolInputText } from "../ui/shared/activity.js";
 import { boundToolResult, estimateTextTokens } from "./context-budget.js";
 const CONTEXT_RESUME_MESSAGE = "pspore-context-resume";
+const COMPACTION_TITLE_INSTRUCTIONS = "In addition to the regular summary, include a single line `Session title: <title>`. "
+    + "Write a concise title for the main task in the user's language. Omit credentials and private identifiers.";
 export class PiRuntimeAdapter {
     #agentDir;
     #sessionRoot;
@@ -22,6 +24,7 @@ export class PiRuntimeAdapter {
     #clock;
     #idFactory;
     #autoCompaction;
+    #sessionNaming;
     #articlePreviews = new ArticlePreviewBus((draft) => this.#publishArticleDraft(draft), () => this.#clock().getTime());
     #sessions = new Map();
     constructor(options, modelRuntime) {
@@ -39,6 +42,7 @@ export class PiRuntimeAdapter {
         this.#clock = options.clock ?? (() => new Date());
         this.#idFactory = options.idFactory ?? randomUUID;
         this.#autoCompaction = options.autoCompaction ? { ...options.autoCompaction } : undefined;
+        this.#sessionNaming = options.sessionNaming;
     }
     static async create(options) {
         await mkdir(options.agentDir, { recursive: true, mode: 0o700 });
@@ -625,12 +629,13 @@ export class PiRuntimeAdapter {
                         this.#emit(record, "runtime.error", { message: toError(error).message }, false, record.activePromptIds);
                     }
                 });
-                pi.on("session_compact", async () => {
+                pi.on("session_compact", async ({ compactionEntry }) => {
                     const record = boundRecord();
                     if (!record)
                         return;
                     try {
                         await this.#syncSession(record);
+                        await this.#sessionNaming?.saveFromSummary(sessionId, compactionEntry.summary);
                     }
                     catch (error) {
                         // Pi reports exceptions from extension handlers and continues. The
@@ -1016,7 +1021,10 @@ export class PiRuntimeAdapter {
         return this.#contextUsage(record).tokens >= this.#compactionThreshold(record);
     }
     async #compact(record, instructions) {
-        await record.runtime.session.compact(instructions);
+        const focus = this.#sessionNaming?.isAutomatic(record.spec.sessionId)
+            ? [instructions, COMPACTION_TITLE_INSTRUCTIONS].filter(Boolean).join("\n\n")
+            : instructions;
+        await record.runtime.session.compact(focus);
         if (record.compactionSyncError)
             throw record.compactionSyncError;
     }

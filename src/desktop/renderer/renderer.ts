@@ -110,7 +110,8 @@ interface SessionRowView {
   title: HTMLElement;
   status: HTMLElement;
   time: HTMLTimeElement;
-  remove?: HTMLButtonElement;
+  pinMark: HTMLElement;
+  actions?: { node: HTMLElement; rename: HTMLButtonElement; pin: HTMLButtonElement; remove: HTMLButtonElement };
   signature: string;
 }
 let sessionRows = new Map<string, SessionRowView>();
@@ -120,6 +121,7 @@ let lastReferenceCount = 0;
 let indexingDirectories: string[] = [];
 /** Session whose delete control is armed, so a stray click cannot destroy history. */
 let armedSessionDeletion: string | undefined;
+let renamingSessionId: string | undefined;
 let armSessionDeletionTimer: number | undefined;
 let renderFrame: number | undefined;
 let transcriptRenderFrame: number | undefined;
@@ -277,6 +279,12 @@ const elements = {
   versionLine: byId<HTMLElement>("version-line"),
   runtimeLine: byId<HTMLElement>("runtime-line"),
   sessionTitle: byId<HTMLElement>("session-title"),
+  sessionRenameDialog: byId<HTMLDialogElement>("session-rename-dialog"),
+  sessionRenameForm: byId<HTMLFormElement>("session-rename-form"),
+  sessionRenameInput: byId<HTMLInputElement>("session-rename-input"),
+  sessionRenameError: byId<HTMLElement>("session-rename-error"),
+  sessionRenameCancel: byId<HTMLButtonElement>("session-rename-cancel"),
+  sessionRenameSave: byId<HTMLButtonElement>("session-rename-save"),
   sessionSearchButton: byId<HTMLButtonElement>("session-search-button"),
   sessionSearch: byId<HTMLElement>("session-search"),
   sessionSearchInput: byId<HTMLInputElement>("session-search-input"),
@@ -573,6 +581,15 @@ function playIntroOnce(): void {
 }
 
 function bindStaticActions(): void {
+  elements.sessionRenameForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void saveSessionName();
+  });
+  elements.sessionRenameCancel.addEventListener("click", () => elements.sessionRenameDialog.close());
+  elements.sessionRenameDialog.addEventListener("close", () => { renamingSessionId = undefined; });
+  elements.sessionRenameDialog.addEventListener("cancel", (event) => {
+    if (elements.sessionRenameSave.disabled) event.preventDefault();
+  });
   elements.connectionRetry.addEventListener("click", async () => {
     elements.connectionRetry.disabled = true;
     try {
@@ -1623,7 +1640,11 @@ function renderSessions(snapshot: DesktopStoreSnapshot): void {
     updateSessionRow(row, session, connected, Object.hasOwn(snapshot.kernel.sessions, session.sessionId));
     nextRows.set(session.sessionId, row);
   }
+  const focused = document.activeElement;
   reconcileChildren(elements.sessionList, Array.from(nextRows.values(), (row) => row.node));
+  if (focused instanceof HTMLButtonElement && elements.sessionList.contains(focused) && document.activeElement === document.body) {
+    focused.focus({ preventScroll: true });
+  }
   if (sessionRows.size && added.length) revealListItems(added, { distance: 6 });
   sessionRows = nextRows;
   tweenMetric(elements.sessionCount, sessions.length, String);
@@ -1641,13 +1662,6 @@ function renderSessions(snapshot: DesktopStoreSnapshot): void {
   elements.railApprovals.classList.toggle("attention", metrics.pendingApprovals > 0);
 }
 
-/**
- * One row of the session rail: the session button plus its delete control.
- *
- * The delete control cannot live inside the session button — a button may not
- * nest another — so the row wraps both and the control is positioned over the
- * button's trailing edge.
- */
 function createSessionRow(sessionId: string): SessionRowView {
   const node = element("div", "session-row");
   const select = element("button", "session-item") as HTMLButtonElement;
@@ -1664,50 +1678,111 @@ function createSessionRow(sessionId: string): SessionRowView {
   const strong = element("strong");
   const idText = document.createTextNode("");
   const time = element("time", "session-time") as HTMLTimeElement;
+  const pinMark = element("span", "session-pin-mark");
+  pinMark.textContent = "📌";
+  pinMark.title = t("已置顶");
+  pinMark.hidden = true;
   const title = element("small");
   const status = element("span", "session-status-mark");
-  strong.append(idText);
+  strong.append(idText, pinMark);
   copy.append(strong, title);
   select.append(element("i", "node-dot"), copy, status);
   node.append(select);
-  return { node, select, idText, time, title, status, signature: "" };
+  return { node, select, idText, time, title, status, pinMark, signature: "" };
 }
 
 function updateSessionRow(row: SessionRowView, session: SessionListItem, connected: boolean, exists: boolean): void {
   const armed = session.id === armedSessionDeletion;
-  const canDelete = session.kind === "main" && exists;
-  const signature = JSON.stringify([session, armed, canDelete, connected]);
+  const canManage = session.kind === "main" && exists;
+  const signature = JSON.stringify([session, armed, canManage, connected]);
   if (row.signature === signature) return;
   row.signature = signature;
   row.node.classList.toggle("arming", armed);
   updateSessionButton(row, session);
 
-  if (!canDelete) {
-    row.remove?.remove();
-    delete row.remove;
+  if (!canManage) {
+    row.actions?.node.remove();
+    delete row.actions;
     return;
   }
-  if (!row.remove) {
-    const remove = element("button", "session-delete") as HTMLButtonElement;
-    remove.type = "button";
-    remove.addEventListener("click", (event) => {
-      event.stopPropagation();
-      if (armedSessionDeletion !== session.id) {
-        armSessionDeletion(session.id);
-        return;
-      }
-      disarmSessionDeletion();
-      void perform(t("删除会话 {label}", { label: shortId(session.id) }), { action: "session.delete", sessionId: session.id });
-    });
-    row.node.append(remove);
-    row.remove = remove;
+  if (!row.actions) {
+    row.actions = createSessionActions(session.sessionId);
+    row.node.append(row.actions.node);
   }
-  row.remove.classList.toggle("armed", armed);
-  row.remove.disabled = !connected;
-  row.remove.textContent = armed ? t("确认删除") : "✕";
+  const { rename, pin, remove } = row.actions;
+  rename.disabled = pin.disabled = !connected || armed;
+  pin.title = session.pinned ? t("取消置顶") : t("置顶会话");
+  pin.setAttribute("aria-label", t("置顶会话"));
+  pin.setAttribute("aria-pressed", String(session.pinned === true));
+  remove.classList.toggle("armed", armed);
+  remove.disabled = !connected;
+  remove.textContent = armed ? t("确认删除") : "✕";
   const label = shortId(session.id);
-  row.remove.title = armed ? t("确认删除会话 {label}（包括聊天记录）", { label }) : t("删除会话 {label}", { label });
-  row.remove.setAttribute("aria-label", row.remove.title);
+  remove.title = armed ? t("确认删除会话 {label}（包括聊天记录）", { label }) : t("删除会话 {label}", { label });
+  remove.setAttribute("aria-label", remove.title);
+}
+
+function createSessionActions(sessionId: string): NonNullable<SessionRowView["actions"]> {
+  const node = element("div", "session-actions");
+  const rename = element("button", "session-action session-rename") as HTMLButtonElement;
+  const pin = element("button", "session-action session-pin") as HTMLButtonElement;
+  const remove = element("button", "session-action session-delete") as HTMLButtonElement;
+  rename.textContent = "✎";
+  pin.textContent = "📌";
+  rename.type = pin.type = remove.type = "button";
+  rename.title = t("重命名会话");
+  rename.setAttribute("aria-label", rename.title);
+  rename.addEventListener("click", () => openSessionRename(sessionId));
+  pin.addEventListener("click", () => {
+    const pinned = store.snapshot().kernel.sessions[sessionId]?.rootSession?.pinned !== true;
+    void perform(pinned ? t("置顶会话") : t("取消置顶"), { action: "session.pin", sessionId, pinned });
+  });
+  remove.addEventListener("click", () => {
+    if (armedSessionDeletion !== sessionId) {
+      armSessionDeletion(sessionId);
+      return;
+    }
+    disarmSessionDeletion();
+    void perform(t("删除会话 {label}", { label: shortId(sessionId) }), { action: "session.delete", sessionId });
+  });
+  node.append(rename, pin, remove);
+  return { node, rename, pin, remove };
+}
+
+function openSessionRename(sessionId: string): void {
+  const root = store.snapshot().kernel.sessions[sessionId]?.rootSession;
+  if (!root || elements.sessionRenameDialog.open) return;
+  renamingSessionId = sessionId;
+  elements.sessionRenameInput.value = root.title;
+  elements.sessionRenameError.hidden = true;
+  elements.sessionRenameDialog.showModal();
+  elements.sessionRenameInput.select();
+}
+
+async function saveSessionName(): Promise<void> {
+  const { sessionRenameInput: input, sessionRenameSave: save, sessionRenameCancel: cancel,
+    sessionRenameError: error, sessionRenameDialog: dialog } = elements;
+  const sessionId = renamingSessionId;
+  if (!sessionId || save.disabled) return;
+  const title = input.value.trim();
+  if (!title) {
+    error.textContent = t("输入会话名称");
+    error.hidden = false;
+    input.focus();
+    return;
+  }
+  error.hidden = true;
+  save.disabled = cancel.disabled = input.readOnly = true;
+  try {
+    await dispatchAcrossReconnect({ action: "session.rename", sessionId, title });
+    dialog.close();
+  } catch (failure) {
+    error.textContent = commandErrorMessage(failure);
+    error.hidden = false;
+    input.focus();
+  } finally {
+    save.disabled = cancel.disabled = input.readOnly = false;
+  }
 }
 
 /** Arms one row at a time and disarms it again if the user walks away. */
@@ -1735,14 +1810,16 @@ function updateSessionButton(row: SessionRowView, session: SessionListItem): voi
   row.select.dataset["depth"] = String(depth);
   row.select.style.setProperty("--session-depth", String(depth));
   row.idText.data = shortId(id);
+  row.pinMark.hidden = session.pinned !== true;
   row.title.textContent = title;
+  row.title.title = title;
   row.status.textContent = status;
   if (createdAt === undefined) {
     row.time.remove();
   } else {
     row.time.textContent = listTime(createdAt);
     row.time.dateTime = createdAt;
-    if (!row.time.parentNode) row.idText.after(row.time);
+    if (!row.time.parentNode) row.pinMark.after(row.time);
   }
 }
 

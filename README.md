@@ -102,6 +102,7 @@ if the service restarts, and leaving it never stops a running task.
 |---|---|
 | `/help` | List every command |
 | `/new [TITLE]` · `/select ID` · `/delete [ID]` | Create, switch to or delete a session |
+| `/rename TITLE` · `/pin [ID]` · `/unpin [ID]` | Rename the current session or pin and unpin a session |
 | `/abort` · `/compact` | Stop the current run · compact the context now |
 | `/cancel-queued N [direct]` | Cancel pending message N; add `direct` for a message waiting to send now |
 | `/work [STEP_ID]` | Work history, or the redacted details of one step |
@@ -166,6 +167,8 @@ The desktop app uses the same service as the TUI. It also adds a few things of i
   target exists and is a regular, non-executable file or a directory.
 - **Search the current session** with <kbd>Ctrl</kbd>+<kbd>F</kbd>. The search also finds text
   inside folded tool steps.
+- **Rename and pin sessions** using the controls on each root session row. Pinned sessions appear
+  first. Context compaction can update the session's automatic title and preserves names you set.
 
 ## Configure a model
 
@@ -243,6 +246,9 @@ p-spore status                     # service and session status
 p-spore doctor                     # check Node, config, model, shell, ripgrep, MCP and the service
 p-spore sessions                   # list sessions
 p-spore session new "Research"     # create a session
+p-spore session rename ID "Notes"  # set a session name
+p-spore session pin ID             # move the session to the top
+p-spore session unpin ID           # restore normal ordering
 p-spore prompt --session ID "..."  # send to a specific session
 p-spore session delete ID          # delete a session and its transcript
 p-spore service logs               # recent service log

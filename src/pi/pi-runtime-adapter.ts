@@ -85,6 +85,10 @@ export interface PiRuntimeAdapterOptions {
   clock?: Clock;
   idFactory?: IdFactory;
   autoCompaction?: AutoCompactionConfig;
+  sessionNaming?: {
+    isAutomatic(sessionId: SessionId): boolean;
+    saveFromSummary(sessionId: SessionId, summary: string): Promise<void>;
+  };
 }
 
 interface SessionRecord {
@@ -134,6 +138,8 @@ interface SessionRecord {
 
 type BranchMessageEntry = { type: "message"; id: string; message: unknown };
 const CONTEXT_RESUME_MESSAGE = "pspore-context-resume";
+const COMPACTION_TITLE_INSTRUCTIONS = "In addition to the regular summary, include a single line `Session title: <title>`. "
+  + "Write a concise title for the main task in the user's language. Omit credentials and private identifiers.";
 
 export class PiRuntimeAdapter implements AgentRuntimePort {
   readonly #agentDir: string;
@@ -148,6 +154,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   readonly #clock: Clock;
   readonly #idFactory: IdFactory;
   readonly #autoCompaction: AutoCompactionConfig | undefined;
+  readonly #sessionNaming: PiRuntimeAdapterOptions["sessionNaming"];
   readonly #articlePreviews = new ArticlePreviewBus((draft) => this.#publishArticleDraft(draft), () => this.#clock().getTime());
   readonly #sessions = new Map<SessionId, SessionRecord>();
 
@@ -166,6 +173,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     this.#clock = options.clock ?? (() => new Date());
     this.#idFactory = options.idFactory ?? randomUUID;
     this.#autoCompaction = options.autoCompaction ? { ...options.autoCompaction } : undefined;
+    this.#sessionNaming = options.sessionNaming;
   }
 
   static async create(options: PiRuntimeAdapterOptions): Promise<PiRuntimeAdapter> {
@@ -764,11 +772,12 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             this.#emit(record, "runtime.error", { message: toError(error).message }, false, record.activePromptIds);
           }
         });
-        pi.on("session_compact", async () => {
+        pi.on("session_compact", async ({ compactionEntry }) => {
           const record = boundRecord();
           if (!record) return;
           try {
             await this.#syncSession(record);
+            await this.#sessionNaming?.saveFromSummary(sessionId, compactionEntry.summary);
           } catch (error) {
             // Pi reports exceptions from extension handlers and continues. The
             // adapter must carry this failure into its completion event and RPC.
@@ -1181,7 +1190,10 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   }
 
   async #compact(record: SessionRecord, instructions?: string): Promise<void> {
-    await record.runtime.session.compact(instructions);
+    const focus = this.#sessionNaming?.isAutomatic(record.spec.sessionId)
+      ? [instructions, COMPACTION_TITLE_INSTRUCTIONS].filter(Boolean).join("\n\n")
+      : instructions;
+    await record.runtime.session.compact(focus);
     if (record.compactionSyncError) throw record.compactionSyncError;
   }
 

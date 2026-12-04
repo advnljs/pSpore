@@ -9,7 +9,7 @@ export interface RootSessionRecord extends RootSessionMetadata {
   id: string;
   sessionFile: string;
   cwd: string;
-  titleSource: "default" | "user" | "prompt";
+  titleSource: "default" | "user" | "prompt" | "compaction";
 }
 
 interface SessionCatalogFile {
@@ -139,6 +139,28 @@ export class SessionCatalog {
     return updated ? structuredClone(updated) : undefined;
   }
 
+  async updateMetadata(id: string, change: { title: string; source: "user" | "compaction" } | { pinned: boolean }): Promise<RootSessionRecord | undefined> {
+    let updated: RootSessionRecord | undefined;
+    await this.#mutate((records) => {
+      const current = records.get(id);
+      if (!current) return false;
+      updated = current;
+      if ("title" in change) {
+        if (change.source === "compaction" && current.titleSource === "user") return false;
+        const title = boundedTitle(change.title);
+        if (title === current.title && change.source === current.titleSource) return false;
+        updated = { ...current, title, titleSource: change.source, updatedAt: this.#clock().toISOString() };
+      } else {
+        if (change.pinned === (current.pinned ?? false)) return false;
+        updated = { ...current, updatedAt: this.#clock().toISOString() };
+        if (change.pinned) updated.pinned = true;
+        else delete updated.pinned;
+      }
+      records.set(id, updated);
+    });
+    return updated ? structuredClone(updated) : undefined;
+  }
+
   async #initialize(): Promise<void> {
     let value: unknown;
     try {
@@ -195,10 +217,10 @@ export class SessionCatalog {
     return resolveSessionFile(path, { root: this.#sessionsRoot, allowMissing: true });
   }
 
-  #mutate(operation: (records: Map<string, RootSessionRecord>) => void): Promise<void> {
+  #mutate(operation: (records: Map<string, RootSessionRecord>) => void | false): Promise<void> {
     const task = this.#tail.then(async () => {
       const next = new Map([...this.#records].map(([id, record]) => [id, structuredClone(record)]));
-      operation(next);
+      if (operation(next) === false) return;
       await this.#write(next);
       this.#records = next;
     });
@@ -231,17 +253,20 @@ function parseCatalog(value: unknown): SessionCatalogFile {
 
 function parseRecord(value: unknown, path: string): RootSessionRecord {
   const record = object(value, path);
-  exactKeys(record, ["id", "sessionFile", "cwd", "title", "titleSource", "createdAt", "updatedAt"], path);
+  exactKeys(record, ["id", "sessionFile", "cwd", "title", "titleSource", "createdAt", "updatedAt"], path, ["pinned"]);
   const titleSource = record["titleSource"];
-  if (titleSource !== "default" && titleSource !== "user" && titleSource !== "prompt") {
+  if (titleSource !== "default" && titleSource !== "user" && titleSource !== "prompt" && titleSource !== "compaction") {
     throw new Error(`${path}.titleSource is invalid`);
   }
+  const pinned = record["pinned"];
+  if (pinned !== undefined && typeof pinned !== "boolean") throw new Error(`${path}.pinned must be boolean`);
   return {
     id: sessionId(record["id"], `${path}.id`),
     sessionFile: boundedString(record["sessionFile"], `${path}.sessionFile`, 4_096),
     cwd: boundedString(record["cwd"], `${path}.cwd`, 4_096),
     title: boundedTitle(boundedString(record["title"], `${path}.title`, 120)),
     titleSource,
+    ...(pinned ? { pinned } : {}),
     createdAt: timestamp(record["createdAt"], `${path}.createdAt`),
     updatedAt: timestamp(record["updatedAt"], `${path}.updatedAt`),
   };
@@ -252,8 +277,8 @@ function object(value: unknown, path: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function exactKeys(value: Record<string, unknown>, expectedKeys: readonly string[], path: string): void {
-  const expected = new Set(expectedKeys);
+function exactKeys(value: Record<string, unknown>, expectedKeys: readonly string[], path: string, optionalKeys: readonly string[] = []): void {
+  const expected = new Set([...expectedKeys, ...optionalKeys]);
   const actual = Object.keys(value);
   const unknown = actual.filter((key) => !expected.has(key));
   const missing = expectedKeys.filter((key) => !(key in value));
@@ -276,14 +301,27 @@ function boundedString(value: unknown, path: string, maximum: number): string {
 
 function boundedTitle(value: string): string {
   const normalized = value.replace(/\s+/g, " ").trim();
-  if (!normalized || normalized.length > 120) throw new Error("Session title must contain 1-120 characters");
-  return normalized;
+  return boundedString(normalized, "Session title", 120);
 }
 
 function titleFromPrompt(value: string): string {
-  const normalized = value.replace(/\s+/g, " ").trim();
-  const chars = [...normalized];
-  return boundedTitle(chars.length > 72 ? `${chars.slice(0, 71).join("")}…` : normalized);
+  const normalized = value.replace(/\s+/g, " ").replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  if (!normalized) return "";
+  return truncateTitle(normalized);
+}
+
+/** Last explicit title wins when Pi includes an older summary in a split turn. */
+export function titleFromCompaction(summary: string): string | undefined {
+  const explicit = [...summary.matchAll(/^\s*(?:#{1,6}\s+)?\*{0,2}Session title\*{0,2}[:：]\*{0,2}[ \t]*(\S[^\r\n]*)/gim)].at(-1)?.[1];
+  const goal = /^#{1,6}[ \t]+(?:Goal|目标)[ \t]*\r?\n(?:[ \t]*\r?\n)*([^\r\n#][^\r\n]*)/im.exec(summary)?.[1];
+  const title = (explicit ?? goal)?.replace(/^\s*[-*]\s+/, "").replace(/^[*`"“]+|[*`"”]+$/g, "");
+  return title ? titleFromPrompt(title) || undefined : undefined;
+}
+
+function truncateTitle(title: string): string {
+  if (title.length <= 72) return title;
+  const prefix = title.slice(0, 71).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
+  return `${prefix}…`;
 }
 
 function defaultTitle(id: string): string {

@@ -144,6 +144,14 @@ export type DesktopCommand = {
     action: "session.create";
     title?: string;
 } | {
+    action: "session.rename";
+    sessionId: string;
+    title: string;
+} | {
+    action: "session.pin";
+    sessionId: string;
+    pinned: boolean;
+} | {
     action: "session.delete";
     sessionId: string;
 } | {

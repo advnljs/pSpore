@@ -292,6 +292,18 @@
       </main>
     </div>
 
+    <dialog id="session-rename-dialog" class="session-rename-dialog" aria-labelledby="session-rename-label">
+      <form id="session-rename-form" autocomplete="off">
+        <label id="session-rename-label" for="session-rename-input">重命名会话</label>
+        <input id="session-rename-input" maxlength="120" required autofocus />
+        <p id="session-rename-error" role="alert" hidden></p>
+        <div class="session-rename-footer">
+          <button id="session-rename-cancel" class="ghost-button" type="button">取消</button>
+          <button id="session-rename-save" class="primary-button" type="submit">保存名称</button>
+        </div>
+      </form>
+    </dialog>
+
     <div id="settings-overlay" class="settings-overlay" hidden>
       <section class="settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title" aria-describedby="settings-description">
         <header class="settings-header">

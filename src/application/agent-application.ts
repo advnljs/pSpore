@@ -247,6 +247,20 @@ export class AgentApplication implements AgentSessionHost {
           return this.#view(sessionId);
         });
       }
+      case "session.rename":
+      case "session.pin": {
+        const sessionId = requiredSessionId(command);
+        this.#assertRootSession(sessionId);
+        if (this.#deletingSessions.has(sessionId)) throw new CommandError("session_busy", `Session is being deleted: ${sessionId}`);
+        const change = command.type === "session.rename"
+          ? { title: sessionTitle(exactPayload(command.payload, ["title"], command.type)["title"], "payload.title"), source: "user" as const }
+          : { pinned: booleanValue(exactPayload(command.payload, ["pinned"], command.type)["pinned"], "payload.pinned") };
+        // Catalog mutations are serialized independently of the model work.
+        const record = await this.#sessionCatalog.updateMetadata(sessionId, change);
+        if (!record) throw new CommandError("session_not_found", `Session is not in the persistent catalog: ${sessionId}`);
+        if (this.#sessions.has(sessionId)) await this.#publishSnapshot(this.#view(sessionId));
+        return rootMetadata(record);
+      }
       case "session.delete": {
         exactPayload(command.payload, [], command.type);
         const sessionId = requiredSessionId(command);
@@ -270,8 +284,7 @@ export class AgentApplication implements AgentSessionHost {
         const sessionId = requiredSessionId(command);
         return this.#serializeSession(sessionId, async () => {
           await this.#ensureRootSession(sessionId);
-          const record = await this.#sessionCatalog.touch(sessionId, { prompt: text });
-          if (record) this.#rootSessions.set(sessionId, rootMetadata(record));
+          await this.#sessionCatalog.touch(sessionId, { prompt: text });
           const automaticMode = mode === "auto"
             ? this.#runtime.snapshot(sessionId).status === "running" ? "follow_up" : "prompt"
             : mode;
@@ -912,8 +925,6 @@ export class AgentApplication implements AgentSessionHost {
     if (snapshot && this.#rootSessions.has(event.sessionId) && (event.type === "run.settled" || event.type === "session.replaced")) {
       void this.#sessionCatalog.touch(event.sessionId, {
         ...(snapshot.sessionFile === undefined ? {} : { sessionFile: snapshot.sessionFile }),
-      }).then((record) => {
-        if (record) this.#rootSessions.set(event.sessionId, rootMetadata(record));
       }).catch((error: unknown) => this.#onError(toError(error)));
     }
   }
@@ -932,8 +943,10 @@ export class AgentApplication implements AgentSessionHost {
 
   #metadata(sessionId: SessionId): SessionMetadata {
     const snapshot = this.#runtime.snapshot(sessionId);
-    const rootSession = this.#rootSessions.get(sessionId);
-    return rootSession ? { ...snapshot, rootSession: structuredClone(rootSession) } : snapshot;
+    const fallback = this.#rootSessions.get(sessionId);
+    if (!fallback) return snapshot;
+    const record = this.#sessionCatalog.get(sessionId);
+    return { ...snapshot, rootSession: record ? rootMetadata(record) : structuredClone(fallback) };
   }
 
   /** The broadcast shape: session metadata plus a bounded transcript tail. */
@@ -1057,9 +1070,12 @@ function optionalString(value: unknown, path: string): string | undefined {
 }
 
 function optionalSessionTitle(value: unknown, path: string): string | undefined {
-  if (value === undefined) return undefined;
+  return value === undefined ? undefined : sessionTitle(value, path);
+}
+
+function sessionTitle(value: unknown, path: string): string {
   const title = nonEmptyString(value, path).replace(/\s+/g, " ").trim();
-  if ([...title].length > 120 || /[\u0000-\u001f]/.test(title)) {
+  if (title.length > 120 || /[\u0000-\u001f\u007f]/.test(title)) {
     throw new CommandError("invalid_command", `${path} must contain at most 120 characters without controls`);
   }
   return title;
@@ -1092,6 +1108,7 @@ function optionalBoundedIndex(value: unknown, path: string, maximum = Number.MAX
 function rootMetadata(record: RootSessionRecord): RootSessionMetadata {
   return {
     title: record.title,
+    ...(record.pinned ? { pinned: true } : {}),
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };

@@ -107,6 +107,34 @@ export class SessionCatalog {
         });
         return updated ? structuredClone(updated) : undefined;
     }
+    async updateMetadata(id, change) {
+        let updated;
+        await this.#mutate((records) => {
+            const current = records.get(id);
+            if (!current)
+                return false;
+            updated = current;
+            if ("title" in change) {
+                if (change.source === "compaction" && current.titleSource === "user")
+                    return false;
+                const title = boundedTitle(change.title);
+                if (title === current.title && change.source === current.titleSource)
+                    return false;
+                updated = { ...current, title, titleSource: change.source, updatedAt: this.#clock().toISOString() };
+            }
+            else {
+                if (change.pinned === (current.pinned ?? false))
+                    return false;
+                updated = { ...current, updatedAt: this.#clock().toISOString() };
+                if (change.pinned)
+                    updated.pinned = true;
+                else
+                    delete updated.pinned;
+            }
+            records.set(id, updated);
+        });
+        return updated ? structuredClone(updated) : undefined;
+    }
     async #initialize() {
         let value;
         try {
@@ -170,7 +198,8 @@ export class SessionCatalog {
     #mutate(operation) {
         const task = this.#tail.then(async () => {
             const next = new Map([...this.#records].map(([id, record]) => [id, structuredClone(record)]));
-            operation(next);
+            if (operation(next) === false)
+                return;
             await this.#write(next);
             this.#records = next;
         });
@@ -201,17 +230,21 @@ function parseCatalog(value) {
 }
 function parseRecord(value, path) {
     const record = object(value, path);
-    exactKeys(record, ["id", "sessionFile", "cwd", "title", "titleSource", "createdAt", "updatedAt"], path);
+    exactKeys(record, ["id", "sessionFile", "cwd", "title", "titleSource", "createdAt", "updatedAt"], path, ["pinned"]);
     const titleSource = record["titleSource"];
-    if (titleSource !== "default" && titleSource !== "user" && titleSource !== "prompt") {
+    if (titleSource !== "default" && titleSource !== "user" && titleSource !== "prompt" && titleSource !== "compaction") {
         throw new Error(`${path}.titleSource is invalid`);
     }
+    const pinned = record["pinned"];
+    if (pinned !== undefined && typeof pinned !== "boolean")
+        throw new Error(`${path}.pinned must be boolean`);
     return {
         id: sessionId(record["id"], `${path}.id`),
         sessionFile: boundedString(record["sessionFile"], `${path}.sessionFile`, 4_096),
         cwd: boundedString(record["cwd"], `${path}.cwd`, 4_096),
         title: boundedTitle(boundedString(record["title"], `${path}.title`, 120)),
         titleSource,
+        ...(pinned ? { pinned } : {}),
         createdAt: timestamp(record["createdAt"], `${path}.createdAt`),
         updatedAt: timestamp(record["updatedAt"], `${path}.updatedAt`),
     };
@@ -221,8 +254,8 @@ function object(value, path) {
         throw new Error(`${path} must be an object`);
     return value;
 }
-function exactKeys(value, expectedKeys, path) {
-    const expected = new Set(expectedKeys);
+function exactKeys(value, expectedKeys, path, optionalKeys = []) {
+    const expected = new Set([...expectedKeys, ...optionalKeys]);
     const actual = Object.keys(value);
     const unknown = actual.filter((key) => !expected.has(key));
     const missing = expectedKeys.filter((key) => !(key in value));
@@ -245,14 +278,26 @@ function boundedString(value, path, maximum) {
 }
 function boundedTitle(value) {
     const normalized = value.replace(/\s+/g, " ").trim();
-    if (!normalized || normalized.length > 120)
-        throw new Error("Session title must contain 1-120 characters");
-    return normalized;
+    return boundedString(normalized, "Session title", 120);
 }
 function titleFromPrompt(value) {
-    const normalized = value.replace(/\s+/g, " ").trim();
-    const chars = [...normalized];
-    return boundedTitle(chars.length > 72 ? `${chars.slice(0, 71).join("")}…` : normalized);
+    const normalized = value.replace(/\s+/g, " ").replace(/[\u0000-\u001f\u007f]/g, "").trim();
+    if (!normalized)
+        return "";
+    return truncateTitle(normalized);
+}
+/** Last explicit title wins when Pi includes an older summary in a split turn. */
+export function titleFromCompaction(summary) {
+    const explicit = [...summary.matchAll(/^\s*(?:#{1,6}\s+)?\*{0,2}Session title\*{0,2}[:：]\*{0,2}[ \t]*(\S[^\r\n]*)/gim)].at(-1)?.[1];
+    const goal = /^#{1,6}[ \t]+(?:Goal|目标)[ \t]*\r?\n(?:[ \t]*\r?\n)*([^\r\n#][^\r\n]*)/im.exec(summary)?.[1];
+    const title = (explicit ?? goal)?.replace(/^\s*[-*]\s+/, "").replace(/^[*`"“]+|[*`"”]+$/g, "");
+    return title ? titleFromPrompt(title) || undefined : undefined;
+}
+function truncateTitle(title) {
+    if (title.length <= 72)
+        return title;
+    const prefix = title.slice(0, 71).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
+    return `${prefix}…`;
 }
 function defaultTitle(id) {
     return id === "main" ? "Main session" : "New session";

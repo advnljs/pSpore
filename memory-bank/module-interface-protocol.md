@@ -1,5 +1,9 @@
 # Module: Interface and Protocol
 
+## 2026-12-04 会话元数据命令
+
+`session.rename {title}` 和 `session.pin {pinned}` 指定持久化根会话，提交目录后通过 `session.snapshot` 广播。可选的 `rootSession.pinned` 兼容旧快照。命令不等待该会话的模型压缩请求结束。
+
 GUI 和 TUI 共用 `src/ui/shared/protocol-state.ts` 的选择规则。当前对话删除后优先回到仍存在的 main 或可见根对话；最后一个根对话删除时显示可直接输入的空 main。后台 run 和遗留子会话可以继续处理各自事件。
 
 TUI 的编辑器归属当前会话及其转录。选择因其他客户端删除会话而改变时，显示和按键处理都要核对归属，避免下一次回车、撤销或恢复已剪切文本把旧稿带入新会话。短暂断连及启动时的空快照允许原会话恢复草稿。配置答复使用单独的输入框。回归入口为 `test/unit/tui-store-view.test.ts`。

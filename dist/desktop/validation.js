@@ -255,6 +255,14 @@ function validateSessionMetadata(value, path) {
     if (status !== "idle" && status !== "running" && status !== "failed")
         throw new Error(`${path}.status is invalid`);
     nonNegativeInteger(snapshot["messageCount"], `${path}.messageCount`);
+    if (snapshot["rootSession"] !== undefined) {
+        const root = record(snapshot["rootSession"], `${path}.rootSession`);
+        boundedString(root["title"], `${path}.rootSession.title`, 120);
+        boundedString(root["createdAt"], `${path}.rootSession.createdAt`, 64);
+        boundedString(root["updatedAt"], `${path}.rootSession.updatedAt`, 64);
+        if (root["pinned"] !== undefined && typeof root["pinned"] !== "boolean")
+            throw new Error(`${path}.rootSession.pinned must be boolean`);
+    }
     if (snapshot["context"] !== undefined) {
         const context = record(snapshot["context"], `${path}.context`);
         nonNegativeInteger(context["tokens"], `${path}.context.tokens`);

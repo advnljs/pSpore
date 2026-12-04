@@ -7,6 +7,7 @@ import { afterEach, describe, test } from "node:test";
 
 import { AgentApplication } from "../../src/application/agent-application.js";
 import { defaultConfig } from "../../src/config/config.js";
+import { encodeUnicodeText } from "../../src/documents/plain-text.js";
 import { PsporeDaemon } from "../../src/daemon/daemon.js";
 import { ArticleStore } from "../../src/articles/store.js";
 import type {
@@ -211,6 +212,30 @@ describe("daemon vertical slice", () => {
       await readFile(join(daemon.paths.artifacts, artifactDirectories[0]?.name ?? "missing", "output.log"), "utf8"),
       /scheduled-ok/,
     );
+  });
+
+  test("starts with a PowerShell-encoded job alongside a malformed job and keeps accepting schedules", async () => {
+    const home = await configuredHome();
+    const { paths } = await initializePsporeHome(home);
+    const jobs = join(paths.workspace, "jobs");
+    await writeFile(join(jobs, "existing.json"), encodeUnicodeText(JSON.stringify(jobFile("existing")), { encoding: "utf-16le", bom: true }));
+    await writeFile(join(jobs, "invalid.json"), "{ invalid job");
+    const warnings: string[] = [];
+    const daemon = await PsporeDaemon.start({ home, onWarning: (warning) => warnings.push(warning) });
+    const client = new ProtocolClient({ socketPath: paths.socket, clientId: "job-recovery-test" });
+    cleanups.push(async () => {
+      await client.close();
+      await daemon.stop();
+      await rm(home, { recursive: true, force: true });
+    });
+    const hello = await client.connect();
+    assert.equal(hello.snapshot.daemon.phase, "degraded");
+    assert.match(hello.snapshot.daemon.error ?? "", /invalid\.json/);
+    assert.ok(warnings.some((warning) => warning.includes("invalid.json")));
+    await client.command("job.put", { job: jobFile("other"), expectedSha256: null });
+    const listed = await client.command<JobDefinition[]>("jobs.list", {});
+    assert.deepEqual(listed.map((job) => job.id), ["existing", "other"]);
+    assert.equal(await readFile(join(jobs, "invalid.json"), "utf8"), "{ invalid job");
   });
 
   test("publishes ready before a BOOT agent run settles", async () => {

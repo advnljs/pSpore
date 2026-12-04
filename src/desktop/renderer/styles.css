@@ -443,15 +443,19 @@ kbd {
 
 .session-list { display: flex; flex-direction: column; gap: 3px; }
 .session-row { position: relative; }
-/* The delete control sits over the row's trailing edge: a button cannot be
-   nested inside the session button, and reserving a column for it would shrink
-   the title on every row for a control that is only occasionally used. */
-.session-delete {
+.session-actions {
   position: absolute;
   top: 50%;
-  right: 8px;
+  right: 7px;
   transform: translateY(-50%);
-  padding: 4px 7px;
+  display: flex;
+  gap: 2px;
+  pointer-events: none;
+}
+.session-action {
+  min-width: 25px;
+  height: 26px;
+  padding: 0 4px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -461,23 +465,35 @@ kbd {
   opacity: 0;
   transition: opacity 150ms var(--motion-out), color 150ms var(--motion-out), background-color 150ms var(--motion-out);
 }
-.session-row:hover .session-delete,
-.session-row:focus-within .session-delete,
-.session-delete.armed { opacity: 1; }
+.session-row:is(:hover, :focus-within, .arming) .session-action:not(:disabled) { opacity: 1; pointer-events: auto; }
+.session-action:hover { color: var(--text); background: var(--surface-soft); }
 .session-delete:hover { color: var(--rust); background: var(--surface-soft); }
-.session-delete:focus-visible { opacity: 1; outline: 2px solid var(--accent); outline-offset: 1px; }
-.session-delete:disabled { cursor: not-allowed; opacity: 0; }
+.session-pin[aria-pressed="true"] { background: var(--surface-selected); }
+.session-action:focus-visible { opacity: 1; outline: 2px solid var(--accent); outline-offset: 1px; }
 .session-delete.armed {
   border-color: var(--rust);
   color: var(--rust);
   background: var(--surface-soft);
   letter-spacing: 0.04em;
 }
-/* The control overlays the trailing status mark, so the mark yields whenever
-   the control is showing rather than the two drawing on top of each other. */
-.session-row:hover .session-status-mark,
-.session-row:focus-within .session-status-mark,
-.session-row.arming .session-status-mark { visibility: hidden; }
+.session-row.arming .session-action:not(.session-delete) { display: none; }
+.session-pin-mark { flex: none; font-size: 10px; }
+.session-row:has(.session-delete:not(:disabled)):is(:hover, :focus-within, .arming) .session-status-mark { display: none; }
+.session-row:has(.session-delete:not(:disabled)):is(:hover, :focus-within, .arming) .session-item { padding-right: 90px; }
+.session-rename-dialog {
+  width: min(420px, calc(100% - 32px));
+  padding: 22px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text);
+}
+.session-rename-dialog::backdrop { background: rgb(0 0 0 / 42%); }
+.session-rename-dialog form { display: grid; gap: 12px; }
+.session-rename-dialog label { font-size: 16px; font-weight: 600; }
+.session-rename-dialog input { width: 100%; }
+.session-rename-dialog [role="alert"] { margin: 0; color: var(--rust); }
+.session-rename-footer { display: flex; justify-content: flex-end; gap: 8px; }
 .session-item {
   --indent: calc(11px + var(--session-depth, 0) * 16px);
   position: relative;

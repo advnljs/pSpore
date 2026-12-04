@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 
+import { decodeUnicodeText } from "../documents/plain-text.js";
 import { atomicWriteFile } from "../storage/atomic.js";
 import { validateFiveFieldCron } from "./cron-adapter.js";
 import type { DeliveryTarget, JobDefinition, RunActivity, RunBudget } from "./types.js";
@@ -16,15 +17,21 @@ export class JobStore {
     this.#workspaceRoot = options.workspaceRoot;
   }
 
-  async loadAll(): Promise<JobDefinition[]> {
+  async loadAll(onInvalidJob?: (error: Error) => void): Promise<JobDefinition[]> {
     const entries = await readdir(this.#jobsDirectory, { withFileTypes: true });
     const jobs: JobDefinition[] = [];
     for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
       if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
       const expectedId = basename(entry.name, ".json");
-      const content = await readFile(join(this.#jobsDirectory, entry.name));
-      const value: unknown = JSON.parse(content.toString("utf8"));
-      jobs.push({ ...(await parseJob(value, expectedId, this.#workspaceRoot)), sourceSha256: sha256(content) });
+      try {
+        const content = await readFile(join(this.#jobsDirectory, entry.name));
+        const job = await parseJob(decodeJobSource(content), expectedId, this.#workspaceRoot);
+        jobs.push({ ...job, sourceSha256: sha256(content) });
+      } catch (error) {
+        if (!onInvalidJob) throw error;
+        const message = error instanceof Error ? error.message : String(error);
+        onInvalidJob(new Error(`Could not load scheduled job ${entry.name}: ${message}`, { cause: error }));
+      }
     }
     return jobs;
   }
@@ -62,6 +69,17 @@ export class JobStore {
       () => undefined,
     );
     return result;
+  }
+}
+
+/** Windows PowerShell emits BOM-marked UTF-8 or UTF-16, depending on the writer. */
+export function decodeJobSource(content: Buffer): unknown {
+  const decoded = decodeUnicodeText(content);
+  if (!decoded) throw new Error("Job JSON must be UTF-8 or BOM-marked UTF-16");
+  try {
+    return JSON.parse(decoded.text) as unknown;
+  } catch {
+    throw new Error("Invalid job JSON syntax");
   }
 }
 

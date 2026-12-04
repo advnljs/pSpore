@@ -339,7 +339,7 @@ function renderSessionList(state: TuiStoreSnapshot, width: number, color: boolea
   const lines = [paint("SESSIONS", "section", color)];
   for (const item of presentSessions(state.kernel, state.selectedSessionId)) {
     // Child agents hang off main like hyphae, so the branch glyph carries the tree instead of a depth label.
-    const branch = item.kind === "agent" ? paint("└─", "border", color) : " ";
+    const branch = item.kind === "agent" ? paint("└─", "border", color) : item.pinned ? paint("★", "brand", color) : " ";
     const marker = item.selected ? "●" : "○";
     const tone = item.selected ? "brand" : item.status === "running" ? "live" : "muted";
     lines.push(`${"  ".repeat(item.depth)}${branch}${paint(marker, tone, color)} ${paint(shortId(item.id), item.kind === "agent" ? "agent" : "lichen", color)}  ${paint(item.status, item.status === "running" ? "live" : "faint", color)}`);

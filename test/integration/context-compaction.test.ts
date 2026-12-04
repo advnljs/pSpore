@@ -11,6 +11,7 @@ import { DesktopStore } from "../../src/desktop/renderer/store.js";
 import type { EventEnvelope } from "../../src/protocol/schema.js";
 import { atomicWriteJson } from "../../src/storage/atomic.js";
 import { loadConfig } from "../../src/storage/home.js";
+import { presentSessions } from "../../src/ui/shared/presentation.js";
 import { articleApi, waitFor } from "../fixtures/article-api.js";
 import { interceptTranscriptSync, syncGate } from "../fixtures/transcript-sync.js";
 
@@ -84,7 +85,8 @@ test("real daemon/UDS bounds tool results, compacts and drains queues, restores 
       summarySyncEntered.resolve();
       await releaseSummarySync.promise;
     });
-    reply(summary, "Summary: original request remains. Read completed once; BEGIN-RAW-EVIDENCE and END-RAW-EVIDENCE confirmed. Do not repeat it.");
+    assert.match(JSON.stringify(api.requests.at(-1)), /Session title:/);
+    reply(summary, "## Goal\nRead the evidence once.\n\nSession title: Evidence verification");
     const continuing = api.next();
     assert.equal(await Promise.race([summarySyncEntered.promise.then(() => "sync"), continuing.then(() => "model")]), "sync");
     assert.equal(store.snapshot().kernel.sessions["main"]?.compaction?.status, "running");
@@ -106,6 +108,7 @@ test("real daemon/UDS bounds tool results, compacts and drains queues, restores 
     const session = store.snapshot().kernel.sessions["main"];
     assert.ok(session);
     assert.equal(session.compaction?.status, "succeeded");
+    assert.equal(session.rootSession?.title, "Evidence verification");
     assert.ok(session.compaction.tokensAfter !== undefined);
     assert.ok(api.requests.every((request) => !JSON.stringify(request).includes("CANCELLED-")), "cancelled input never reaches a model request");
     assert.deepEqual(session.queue, { steering: [], followUp: [] });
@@ -120,11 +123,20 @@ test("real daemon/UDS bounds tool results, compacts and drains queues, restores 
     assert.equal((await stat(artifact)).mode & 0o777, 0o600);
     assert.equal(bridge!.bootstrap().connection.attempt, 0);
 
+    const newer = await bridge!.dispatch({ action: "session.create", title: "Another session" }) as { sessionId: string };
+    await waitFor(() => presentSessions(store.snapshot().kernel, "main")[0]?.id === newer.sessionId, "newer session first");
+    await bridge!.dispatch({ action: "session.pin", sessionId: "main", pinned: true });
+    await waitFor(() => presentSessions(store.snapshot().kernel, "main")[0]?.id === "main", "pinned session first");
+
     await bridge!.stop();
     await daemon!.stop();
     await connect();
     const restored = store.snapshot().kernel.sessions["main"];
     assert.ok(restored);
+    assert.equal(restored.rootSession?.title, "Evidence verification");
+    assert.equal(restored.rootSession?.pinned, true);
+    await bridge!.dispatch({ action: "session.pin", sessionId: "main", pinned: false });
+    await waitFor(() => presentSessions(store.snapshot().kernel, "main")[0]?.id === newer.sessionId, "unpinned session returns to normal order");
     assert.deepEqual(restored.messages, session.messages, "compaction must not remove the visible persisted transcript");
     assert.equal(restored.messages.at(-1)?.text, "Follow-up complete.");
     assert.ok(restored.messages.every((message) => message.role !== "custom"));
@@ -142,6 +154,7 @@ test("real daemon/UDS bounds tool results, compacts and drains queues, restores 
     await waitFor(() => events.some((event) => event.type === "run.settled"), "aborted compaction settled");
     assert.equal(daemon!.kernel.snapshot().sessions["main"]?.status, "idle");
     assert.equal(daemon!.kernel.snapshot().sessions["main"]?.compaction?.status, "aborted");
+    assert.equal(daemon!.kernel.snapshot().sessions["main"]?.rootSession?.title, "Evidence verification");
     assert.equal(events.filter((event) => event.type === "runtime.error").length, 0);
     assert.equal(api.requests.length, requestsBeforeAbort, "abort must not start a continuation request");
     assert.equal(bridge!.bootstrap().connection.phase, "connected");
@@ -194,6 +207,8 @@ test("a manual compaction does not hold back the desktop connection, and Stop en
     await waitFor(() => store.snapshot().kernel.sessions["main"]?.compaction?.status === "running", "manual summary running");
     // The same connection keeps answering while the model is still summarizing.
     await within(bridge.dispatch({ action: "jobs.list" }), "jobs.list");
+    await within(bridge.dispatch({ action: "session.rename", sessionId: "main", title: "My project" }), "rename");
+    await waitFor(() => store.snapshot().kernel.sessions["main"]?.rootSession?.title === "My project", "rename while compacting");
     const requestsBeforeAbort = api.requests.length;
     await within(bridge.dispatch({ action: "abort", sessionId: "main" }), "Stop");
     await waitFor(() => daemon!.kernel.snapshot().sessions["main"]?.compaction?.status === "aborted", "manual compaction aborted");
@@ -202,6 +217,8 @@ test("a manual compaction does not hold back the desktop connection, and Stop en
     summary.destroy();
     await waitFor(() => daemon!.kernel.snapshot().sessions["main"]?.status === "idle", "idle after Stop");
     assert.equal(api.requests.length, requestsBeforeAbort, "Stop must not start another model request");
+
+    assert.equal(store.snapshot().kernel.sessions["main"]?.rootSession?.title, "My project");
     assert.equal(bridge.bootstrap().connection.attempt, 0);
     assert.deepEqual(api.errors, []);
   } finally {

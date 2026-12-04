@@ -87,6 +87,7 @@ export interface RuntimeCompaction {
 }
 export interface RootSessionMetadata {
     title: string;
+    pinned?: boolean;
     createdAt: string;
     updatedAt: string;
 }

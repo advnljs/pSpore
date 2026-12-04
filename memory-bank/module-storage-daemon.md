@@ -1,5 +1,9 @@
 # Module: Storage and Daemon
 
+## 2026-12-04 会话目录
+
+`SessionCatalog.updateMetadata` 按目录的既有串行写入流程原子保存会话标题和置顶。既有目录记录无需迁移，缺少 `pinned` 表示未置顶。压缩生成标题时在写入事务里再次检查标题来源，手动重命名可与压缩并发。
+
 ## 2026-12-01 Linux 独立 CLI 资源定位
 
 - Node 24 的 CommonJS SEA 将注入脚本的 `__filename` 设为二进制路径。打包时使用 esbuild 的 `define` 替换全部 `import.meta`，包括延迟加载的 Pi 模块。Pi 的包环境检查依赖 `import.meta.url`，旧打包正则漏掉延迟加载的赋值，导致 `config set`、`config key` 和 `daemon` 初始化失败。

@@ -22,7 +22,7 @@ export interface SchedulerOptions {
 export declare class Scheduler {
     #private;
     constructor(options: SchedulerOptions);
-    initialize(): Promise<void>;
+    initialize(onInvalidJob?: (error: Error) => void): Promise<void>;
     start(): Promise<void>;
     applyMisfires(now: Date): Promise<void>;
     triggerJob(jobId: string, scheduledFor: Date, source?: "cron" | "recovery" | "user"): Promise<RunRecord>;

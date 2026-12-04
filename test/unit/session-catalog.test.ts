@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 
-import { SessionCatalog } from "../../src/sessions/session-catalog.js";
+import { SessionCatalog, titleFromCompaction } from "../../src/sessions/session-catalog.js";
 
 const cleanups: string[] = [];
 
@@ -39,6 +39,24 @@ test("retains a safe missing Pi JSONL path so the runtime can recreate it", asyn
     catalog.add({ id: "outside-missing", sessionFile: join(fixture.root, "outside-missing.jsonl"), cwd: fixture.cwd }),
     /inside the session root/,
   );
+});
+
+test("uses the summary's title or goal and keeps an explicit rename through compaction", async () => {
+  const fixture = await catalogFixture();
+  const catalog = await SessionCatalog.open(fixture.options);
+  await catalog.add({ id: "main", sessionFile: join(fixture.workspaceSessions, "main.jsonl"), cwd: fixture.cwd });
+  assert.equal(titleFromCompaction("## Goal\r\n\r\n- 核对任务状态\r\n\r\n## Progress"), "核对任务状态");
+  assert.equal(titleFromCompaction("Session title: Older task\n\n**Session title:** New task"), "New task");
+  assert.equal(titleFromCompaction("Session title: " + "😀".repeat(45)), "😀".repeat(35) + "…");
+  await catalog.updateMetadata("main", { title: "Summary title", source: "compaction" });
+  await Promise.all([
+    catalog.updateMetadata("main", { title: "My own title", source: "user" }),
+    catalog.updateMetadata("main", { pinned: true }),
+    catalog.updateMetadata("main", { title: "Another summary title", source: "compaction" }),
+  ]);
+  const reopened = await SessionCatalog.open(fixture.options);
+  assert.equal(reopened.get("main")?.title, "My own title");
+  assert.equal(reopened.get("main")?.pinned, true);
 });
 
 test("migrates only the most recent legacy JSONL as main and rejects paths outside the session root", async () => {

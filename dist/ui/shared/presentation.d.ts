@@ -9,6 +9,7 @@ export interface SessionListItem {
     selected: boolean;
     active: boolean;
     kind: "main" | "agent";
+    pinned?: boolean;
     /** When the session was created, for display and ordering; absent for a placeholder. */
     createdAt?: string;
 }

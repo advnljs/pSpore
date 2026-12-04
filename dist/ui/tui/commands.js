@@ -1,9 +1,9 @@
 export const TUI_HELP_LINES = [
     "CONVERSATION",
     "  text                         Send to selected target",
-    "  /new [TITLE]                 Create a persistent session",
+    "  /new [TITLE] · /rename TITLE Create a session or rename the current one",
     "  /select ID                   Switch session and history",
-    "  /delete [ID]                 Delete a session and its history (default: current)",
+    "  /pin [ID] · /unpin [ID] · /delete [ID]   Pin, unpin or delete a session (default: current)",
     "  /send-now N                  Send queued message N now instead of waiting",
     "  /cancel-queued N [direct]    Cancel a pending message (default: follow-up)",
     "  /abort  /compact",

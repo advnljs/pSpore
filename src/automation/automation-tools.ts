@@ -7,7 +7,14 @@ import type { JobDefinition } from "./types.js";
 const parameters = Type.Object(
   {
     action: Type.Union([Type.Literal("list"), Type.Literal("put")]),
-    job: Type.Optional(Type.Unknown()),
+    job: Type.Optional(Type.Unknown({
+      description: 'For put: {version:1,id,enabled,schedule:{cron,timezone},cwd,policyRef,concurrency,misfire,timeoutMs,budget,delivery,kind,payload}. '
+        + 'Use a five-field cron and an IANA timezone, cwd "." for the workspace, and policyRef "default". '
+        + 'Use concurrency "forbid", "replace" or "allow", and misfire "skip" or "run_once". '
+        + 'Budget fields: maxTurns, maxToolCalls, maxInputTokens, maxOutputTokens, maxChildren (0 disables child agents). '
+        + 'Delivery: {kind:"local-notification"}, {kind:"session",sessionId} or {kind:"none"}. '
+        + 'For kind "agent" use payload {prompt}; for kind "command" use payload {command} in the local shell syntax.',
+    })),
     expectedSha256: Type.Optional(Type.Union([Type.Null(), Type.String({ minLength: 64, maxLength: 64 })])),
   },
   { additionalProperties: false },
@@ -19,7 +26,7 @@ export function createAutomationTools(control: () => AutomationControl): readonl
       name: "schedule",
       label: "Schedule",
       description:
-        "List cron jobs or atomically create/update one using its source SHA-256. List first; use null only for a new job.",
+        "List or atomically create/update pSpore scheduled jobs on this machine, including Windows. List first; use expectedSha256 null for a new job or the listed source hash for an update.",
       parameters,
       executionMode: "sequential",
       execute: async (_toolCallId, params, signal) => {

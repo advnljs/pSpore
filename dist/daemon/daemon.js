@@ -28,7 +28,7 @@ import { PolicyEngine } from "../policy/policy.js";
 import { ShellService } from "../shell/shell-service.js";
 import { acquireDaemonLock, writeEndpoint } from "../storage/daemon-lock.js";
 import { initializePsporeHome } from "../storage/home.js";
-import { SessionCatalog } from "../sessions/session-catalog.js";
+import { SessionCatalog, titleFromCompaction } from "../sessions/session-catalog.js";
 import { ArticleStore } from "../articles/store.js";
 import { createArticleTools } from "../articles/tool.js";
 import { coreToolSystemPrompt, createCoreShellTool, createCoreTools, validateCoreToolCall } from "../tools/core-tools.js";
@@ -250,6 +250,20 @@ export class PsporeDaemon {
                     createSkillPaths: () => extensions?.skillPaths() ?? [],
                     createSkills: () => extensions?.sessionSkills() ?? [],
                     autoCompaction: config.context.autoCompaction,
+                    sessionNaming: {
+                        isAutomatic: (sessionId) => {
+                            const record = sessionCatalog.get(sessionId);
+                            return record !== undefined && record.titleSource !== "user";
+                        },
+                        saveFromSummary: async (sessionId, summary) => {
+                            const record = sessionCatalog.get(sessionId);
+                            if (!record || record.titleSource === "user")
+                                return;
+                            const title = titleFromCompaction(summary);
+                            if (title)
+                                await sessionCatalog.updateMetadata(sessionId, { title, source: "compaction" });
+                        },
+                    },
                 });
             };
             const context = await new PinnedContextLoader({
@@ -336,7 +350,11 @@ export class PsporeDaemon {
                 deliverRun: (run) => notifications.deliverRun(run),
                 onError: (error) => void markDegraded(kernel, event, error),
             });
-            await scheduler.initialize();
+            let jobLoadFailure;
+            await scheduler.initialize((error) => {
+                jobLoadFailure ??= error;
+                logWarning(error.message);
+            });
             application.setAutomation(scheduler);
             options.onStartupProgress?.("restore-sessions");
             const sessionRestoreFailures = await application.restoreRootSessions();
@@ -371,8 +389,8 @@ export class PsporeDaemon {
             void indexing.start().catch(() => undefined);
             const resourceFailure = extensions.listHealth().find((health) => health.status === "blocked" || health.status === "degraded");
             const restoreFailure = sessionRestoreFailures[0];
-            const phase = resourceFailure || restoreFailure ? "degraded" : "ready";
-            const startupError = resourceFailure?.message ?? (restoreFailure ? `Session restore failed: ${restoreFailure.message}` : undefined);
+            const phase = resourceFailure || restoreFailure || jobLoadFailure ? "degraded" : "ready";
+            const startupError = resourceFailure?.message ?? (restoreFailure ? `Session restore failed: ${restoreFailure.message}` : jobLoadFailure?.message);
             await kernel.dispatch(event({
                 type: "daemon.transition",
                 daemon: {

@@ -3,7 +3,7 @@ export interface RootSessionRecord extends RootSessionMetadata {
     id: string;
     sessionFile: string;
     cwd: string;
-    titleSource: "default" | "user" | "prompt";
+    titleSource: "default" | "user" | "prompt" | "compaction";
 }
 export interface SessionCatalogOptions {
     path: string;
@@ -41,5 +41,13 @@ export declare class SessionCatalog {
         prompt?: string;
         sessionFile?: string;
     }): Promise<RootSessionRecord | undefined>;
+    updateMetadata(id: string, change: {
+        title: string;
+        source: "user" | "compaction";
+    } | {
+        pinned: boolean;
+    }): Promise<RootSessionRecord | undefined>;
 }
+/** Last explicit title wins when Pi includes an older summary in a split turn. */
+export declare function titleFromCompaction(summary: string): string | undefined;
 //# sourceMappingURL=session-catalog.d.ts.map
