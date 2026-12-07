@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import type { SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 
-import { prepareBm25Document, rankPreparedBm25, type PreparedBm25Document } from "../memory/bm25.js";
+import { prepareBm25Document, scorePreparedBm25, type PreparedBm25Document } from "../memory/bm25.js";
 import { filterEvidenceText } from "../memory/memory-privacy.js";
 import { estimateTokens, tokenize } from "../memory/tokenizer.js";
 import { comparePassages, findEvidencePassage, fitEvidencePassage, pageEvidence, type EvidencePassage, type EvidenceSpan } from "./evidence-passages.js";
@@ -14,6 +14,7 @@ type Source = { role: EvidenceRole; document: PreparedBm25Document; position: nu
 type BranchEntry = { id: string; source?: Source };
 type Location = { ref: string; role: EvidenceRole; position: number };
 type Quote = Location & { text: string; offset: number; nextOffset: number | null; timestamp?: string; partial?: true; omitted?: "oversized_grapheme" };
+type RankedPassage = { source: Source; text: string; passage: EvidencePassage };
 
 export type RecallRequest = { query?: string; ref?: string; offset?: number };
 type RecallResult =
@@ -63,7 +64,8 @@ export class SessionEvidence {
     const sources = this.#sources;
     if (query !== undefined) {
       const tokens = new Set(tokenize(sanitizeEvidenceText(query)));
-      const matches = this.#rankedPassages(sources, tokens, tokens).flatMap(({ source, text, passage }) => {
+      const { passages } = this.#rankedPassages(sources, tokens);
+      const matches = passages.flatMap(({ source, text, passage }) => {
         const span = fitEvidencePassage(text, passage, tokens, RESULT_CONTEXT_CHARS, ({ start, end }) => {
           const quote = text.slice(start, end);
           return Buffer.byteLength(quote) <= RESULT_BYTES && estimateTokens(quote) <= RESULT_TOKENS;
@@ -108,13 +110,13 @@ export class SessionEvidence {
       : sanitizedQuery.slice(PROMPT_QUERY_EDGE_CHARS);
     const tokens = new Set(tokenize(`${queryHead}\n${queryTail}`));
     const commonThreshold = Math.max(1, Math.floor(history.length / 2));
-    const informative = new Set([...tokens].filter((token) =>
-      history.filter(({ document }) => document.frequencies.has(token)).length <= commonThreshold));
+    const { passages, documentFrequency } = this.#rankedPassages(history, tokens);
+    const informative = new Set([...tokens].filter((token) => (documentFrequency.get(token) ?? 0) <= commonThreshold));
     const normalizedMemory = normalizeWhitespace(currentMemory);
     const normalizedQuery = normalizeWhitespace(sanitizedQuery);
     const parts: { text: string; position: number }[] = [];
     const included = new Set<string>();
-    for (const { source, text, passage } of this.#rankedPassages(history, tokens, tokens)) {
+    for (const { source, text, passage } of passages) {
       const nucleus = normalizeWhitespace(text.slice(passage.units[passage.first]!.start, passage.units[passage.last]!.end));
       if (nucleus === normalizedQuery || normalizedMemory.includes(nucleus) || included.has(nucleus)) continue;
       // A topic shared by several relevant messages can still establish a match.
@@ -175,22 +177,21 @@ export class SessionEvidence {
     return visibleEvidence(this.#branch.getEntry(source.document.id))?.text;
   }
 
-  #rank(sources: readonly Source[], tokens: ReadonlySet<string>): Source[] {
-    const byId = new Map(sources.map((source) => [source.document.id, source]));
-    return rankPreparedBm25([...tokens], sources.map(({ document }) => document))
-      .map(({ id, score }) => ({ source: byId.get(id)!, score }))
-      .sort((left, right) => right.score * sourceWeight(right.source.role) - left.score * sourceWeight(left.source.role)
-        || right.source.position - left.source.position)
-      .map(({ source }) => source);
-  }
-
-  #rankedPassages(sources: readonly Source[], terms: ReadonlySet<string>, questionTerms: ReadonlySet<string>):
-    { source: Source; text: string; passage: EvidencePassage }[] {
-    return this.#rank(sources, terms).slice(0, PASSAGE_CANDIDATES).flatMap((source) => {
+  #rankedPassages(sources: readonly Source[], terms: ReadonlySet<string>):
+    { passages: RankedPassage[]; documentFrequency: ReadonlyMap<string, number> } {
+    const { scores, documentFrequency } = scorePreparedBm25(terms, sources.map(({ document }) => document));
+    const ranked: { source: Source; score: number }[] = [];
+    for (const [index, source] of sources.entries()) {
+      const score = scores[index] ?? 0;
+      if (score > 0) ranked.push({ source, score: score * sourceWeight(source.role) });
+    }
+    ranked.sort((left, right) => right.score - left.score || right.source.position - left.source.position);
+    const passages = ranked.slice(0, PASSAGE_CANDIDATES).flatMap(({ source }) => {
       const text = this.#sourceText(source);
-      const passage = text ? findEvidencePassage(text, terms, questionTerms) : undefined;
+      const passage = text ? findEvidencePassage(text, terms, terms) : undefined;
       return text && passage ? [{ source, text, passage }] : [];
     }).sort((left, right) => comparePassages(left.passage, right.passage));
+    return { passages, documentFrequency };
   }
 
   #passageQuote(source: Source, text: string, { start, end, partial, omittedThrough }: EvidenceSpan): Quote {
