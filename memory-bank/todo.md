@@ -2,8 +2,9 @@
 
 ## 2026-12-07 长程记忆评测
 
-- P1 / 进行中：评测方建立黑盒评测（机制类用回环模型、质量类用真实模型），先测当前 `4b3a08f` 作为基线，再逐轮评测开发方候选并在 `.cache/memory-eval-exchange/reports/` 回写对比报告。
-- 阻塞：真实模型长程评测所需的 provider 与凭据待用户指定；不读取未跟踪的 `openai_key.txt`。
+- P1 / 进行中：评测方逐轮评测开发方候选，并在 `.cache/memory-eval-exchange/reports/` 写对比报告。R1 已交付（004）。下一步：S1 第二版下基线与 005 的对比，以及 2 小时真实时长的里程碑场景。
+- 用户已授权评测方使用 gpt-6-luna（key 只由评测代理读取）。gpt-6-luna 稳定后，用 deepseek-v4-flash 做简单的兼容性验证。
+- P2：评测宿主为 macOS 加垫片。阶段收尾时，在 Linux 原生环境复验一次关键场景。
 
 - 已完成 / 0.1.73 的 GitHub Release、npm 公开发布和 registry 全新实装。npm `latest` 为 0.1.73，双 CLI 和隔离 Daemon 已复验。
 - 0.1.72 已公开 GitHub Release，Win10 虚拟机验证通过，npm 候选已从全新 prefix 实装。该历史版本的 npm 网页发布授权曾超时。0.1.70 至 0.1.72 的修复已随 0.1.73 公开提供。
