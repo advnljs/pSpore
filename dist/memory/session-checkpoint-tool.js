@@ -34,7 +34,8 @@ export function createSessionCheckpointTool(memory, evidence) {
                     throw new Error("Recall accepts a query, a ref with optional offset, or an offset for the directory");
                 }
                 const result = evidence?.recall(params) ?? { status: "unavailable" };
-                return { content: [{ type: "text", text: JSON.stringify({ historical: true, ...result }) }], details: {} };
+                const hint = result.status === "no_match" ? { hint: "Use recall without query to browse this session's sources, then open a ref." } : {};
+                return { content: [{ type: "text", text: JSON.stringify({ historical: true, ...result, ...hint }) }], details: {} };
             }
             if (!memory)
                 throw new Error("This session has no persistent checkpoint");

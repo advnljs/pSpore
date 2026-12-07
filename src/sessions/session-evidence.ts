@@ -5,6 +5,7 @@ import type { SessionEntry, SessionManager } from "@earendil-works/pi-coding-age
 import { prepareBm25Document, rankPreparedBm25, type PreparedBm25Document } from "../memory/bm25.js";
 import { filterMemoryText } from "../memory/memory-privacy.js";
 import { estimateTokens, tokenize } from "../memory/tokenizer.js";
+import { chooseDirectorySources, directoryExcerptOffset } from "./source-directory.js";
 
 type Branch = Pick<SessionManager, "getLeafId" | "getEntry">;
 type EvidenceRole = "user" | "assistant";
@@ -63,9 +64,8 @@ export class SessionEvidence {
       });
       return matches.length ? { status: "matched", sources: matches } : { status: "no_match" };
     }
-    const first = sources.find((source) => source.role === "user");
     const selected = offset === undefined
-      ? [...new Set([...(first ? [first] : []), ...sources.slice(-(DIRECTORY_SIZE - 1))])]
+      ? chooseDirectorySources(sources, DIRECTORY_SIZE)
       : sources.slice(offset, offset + DIRECTORY_SIZE);
     return {
       status: "directory", total: sources.length,
@@ -73,7 +73,7 @@ export class SessionEvidence {
         : offset + selected.length < sources.length ? offset + selected.length : null,
       sources: selected.flatMap((source) => {
         const text = this.#sourceText(source);
-        return text ? [this.#quote(source, text, 0, DIRECTORY_CHARS)] : [];
+        return text ? [this.#quote(source, text, directoryExcerptOffset(text, source.document, DIRECTORY_CHARS), DIRECTORY_CHARS)] : [];
       }),
     };
   }

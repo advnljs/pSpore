@@ -782,6 +782,90 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.equal(Buffer.from(checkpoint).toString("utf8"), checkpoint);
   });
 
+  test("broad handoffs can browse a middle user source after repeated compaction", async () => {
+    const autoCompaction = { enabled: false, triggerTokens: 100_000, reserveTokens: 1_024, keepRecentTokens: 70 };
+    const createTools: NonNullable<PiRuntimeAdapterOptions["createTools"]> = (_id, _models, _input, { workingMemory, evidence }) =>
+      [createSessionCheckpointTool(workingMemory, evidence)];
+    const { adapter, faux, root, modelRuntime } = await fixture({ autoCompaction, createTools });
+    const { sessionFile } = await adapter.create(spec(root));
+    assert.ok(sessionFile);
+    const detail = "Fit the zinc gasket on the cylinder. Mineral deposits damaged the original seal. Fixture assembly number K9-M2.";
+    const middle = "Routine observation still logged.\n".repeat(27) + detail + "\nPassword: source-directory-example-value\n"
+      + "Routine observation still logged.\n".repeat(30);
+    const recordSource = async (text: string) => {
+      faux.setResponses([fauxAssistantMessage("Observation recorded.")]);
+      await adapter.prompt("main", text, undefined, "user");
+      await adapter.waitForIdle("main");
+    };
+    const compact = async () => {
+      faux.setResponses(Array.from({ length: 2 }, () => fauxAssistantMessage("## Progress\nRoutine measurements documented.")));
+      await adapter.compact("main");
+      assert.equal(adapter.snapshot("main").compaction?.status, "succeeded");
+    };
+    for (let index = 0; index < 18; index++) {
+      await recordSource(index === 8 ? middle : `Review observation ${index}. ` + "Ordinary handling unchanged. ".repeat(8));
+    }
+    await compact();
+    for (let index = 18; index < 24; index++) await recordSource(`Retain observation ${index}. ` + "Ordinary handling unchanged. ".repeat(8));
+    await compact();
+    await adapter.disposeAll();
+
+    const resumed = await PiRuntimeAdapter.create({
+      agentDir: join(root, "agent"), sessionRoot: join(root, "sessions"), modelRuntime,
+      resolveModel: () => faux.getModel(), autoCompaction, createTools,
+    });
+    cleanups.push(() => resumed.disposeAll());
+    await resumed.resume({ ...spec(root), sessionFile });
+    const call = (input: { query?: string; ref?: string }) =>
+      fauxAssistantMessage(fauxToolCall("session_checkpoint", { action: "recall", ...input }), { stopReason: "toolUse" });
+    type Source = { ref: string; role: string; text: string; offset: number };
+    const toolOutput = (messages: readonly { role: string; content: unknown }[]) => {
+      const content = messages.findLast((message) => message.role === "toolResult")?.content;
+      assert.ok(Array.isArray(content));
+      assert.equal(typeof content[0]?.text, "string");
+      return String(content[0].text);
+    };
+    const before = faux.state.callCount;
+    faux.setResponses([
+      (context) => {
+        assert.doesNotMatch(JSON.stringify(context.messages), /K9-M2|Original transcript excerpts/);
+        return call({ query: "operator transition" });
+      },
+      (context) => {
+        const miss = JSON.parse(toolOutput(context.messages)) as { status: string; hint: string };
+        assert.equal(miss.status, "no_match");
+        assert.match(miss.hint, /recall without query/);
+        return call({});
+      },
+      (context) => {
+        const raw = toolOutput(context.messages);
+        const directory = JSON.parse(raw) as { status: string; nextOffset: number | null; sources: Source[] };
+        assert.equal(directory.status, "directory");
+        assert.equal(directory.nextOffset, 0);
+        assert.ok(directory.sources.length <= 5);
+        assert.ok(Buffer.byteLength(raw) < 1_600);
+        assert.doesNotMatch(raw, /source-directory-example-value/);
+        const source = directory.sources.find((item) => item.text.includes("zinc gasket"));
+        assert.equal(source?.role, "user");
+        assert.ok(source.offset > 0);
+        return call({ ref: source.ref });
+      },
+      (context) => {
+        const raw = toolOutput(context.messages);
+        const opened = JSON.parse(raw) as { status: string; source: Source };
+        assert.equal(opened.status, "source");
+        assert.equal(opened.source.role, "user");
+        assert.ok(opened.source.text.includes(detail));
+        assert.doesNotMatch(raw, /source-directory-example-value/);
+        return fauxAssistantMessage("The recovered source specifies the zinc gasket for the assembly.");
+      },
+    ]);
+    await resumed.prompt("main", "Debrief our successor.", undefined, "user");
+    await resumed.waitForIdle("main");
+    assert.equal(faux.state.callCount - before, 4);
+    assert.match(resumed.branch("main").at(-1)?.text ?? "", /recovered source specifies the zinc gasket/);
+  });
+
   for (const edit of ["first file", "old header", "headerless", "empty", "header only", "deleted", "interrupted commit"] as const) {
     test(`preserves a checkpoint edited during compaction (${edit}) across restart`, async (t) => {
       const autoCompaction = { enabled: false, triggerTokens: 100_000, reserveTokens: 1_024, keepRecentTokens: 350 };

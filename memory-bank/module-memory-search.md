@@ -14,7 +14,7 @@ Pi 上下文扩展按文件 mtime 将有内容的 notes.md 投影到相应会话
 
 ## 2026-12-07 按原始会话来源核对
 
-`src/sessions/session-evidence.ts` 按当前 Pi 父链更新词频，使用共享 BM25 对压缩前符合条件的可见消息排序。默认目录显示首条用户来源和近期来源，也可从偏移量分页。按引用取回时再核对会话和分支。近期消息、自动摘要和人工进展已有的相同摘录可跳过。工具入口位于 `src/memory/session-checkpoint-tool.ts`。
+`src/sessions/session-evidence.ts` 按当前 Pi 父链更新词频，使用共享 BM25 对压缩前符合条件的可见消息排序。`src/sessions/source-directory.ts` 从当前分支不同阶段选出最多五个不同来源，优先用户原话，并为长消息挑选有区分度的连续摘录。偏移量分页仍按原顺序访问全部合格来源，按引用取回时再核对会话和分支。近期消息、自动摘要和人工进展已有的相同摘录可跳过。工具入口位于 `src/memory/session-checkpoint-tool.ts`，关键词无匹配时提示浏览目录。
 
 ## 2026-12-07 压缩上下文预算
 
