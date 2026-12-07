@@ -1,5 +1,7 @@
 import { realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { USER_MEMORY_FILE } from "../memory/memory-paths.js";
+import { isUserProfileTarget, namesUserProfile, PROFILE_EDIT_GUIDANCE } from "../memory/profile-edit.js";
 import { localAbsolutePathComparison } from "../platform/local-filesystem.js";
 import { shellHostPolicy } from "../shell/host-policy.js";
 const MUTATING_CAPABILITIES = new Set([
@@ -35,12 +37,14 @@ export class PolicyEngine {
         return new PolicyEngine(options, await realpath(options.workspaceRoot), await realpath(options.cwd));
     }
     async evaluate(request) {
-        const classified = await this.#classify(request);
+        const { profileTargetNamed, ...classified } = await this.#classify(request);
         const shellDenyCapability = request.toolName === "process_details" || request.toolName === "process_details.admin" ? "process.exec"
             : request.toolName === "shell" ? shellHostPolicy(this.#platform).generalDenyCapability : undefined;
+        const profilePath = profileTargetNamed === undefined ? undefined : join(this.#workspaceRoot, USER_MEMORY_FILE);
         const matchingRules = this.#rules.filter((rule) => (rule.capability === "*" || rule.capability === classified.capability ||
             (shellDenyCapability !== undefined && rule.effect === "deny" && rule.capability === shellDenyCapability)) &&
-            (rule.target === undefined || targetMatches(rule.target, classified.canonicalTarget, this.#platform)));
+            (rule.target === undefined || targetMatches(rule.target, classified.canonicalTarget, this.#platform) ||
+                (rule.effect === "deny" && targetMatches(rule.target, profilePath, this.#platform))));
         const explicit = matchingRules.some((rule) => rule.effect === "deny")
             ? "deny"
             : matchingRules.some((rule) => rule.effect === "ask")
@@ -52,6 +56,14 @@ export class PolicyEngine {
             const unattended = request.jobId !== undefined || request.runId !== undefined || (request.agentPath?.length ?? 0) > 1;
             const denied = unattended || explicit === "deny" || (this.#mode === "deny" && explicit !== "allow");
             return { ...classified, decision: denied ? "deny" : "ask" };
+        }
+        if (profileTargetNamed !== undefined) {
+            if (explicit === "deny" || (this.#mode === "deny" && explicit === undefined))
+                return { ...classified, decision: "deny" };
+            if (!profileTargetNamed)
+                return { ...classified, decision: "deny", denialReason: PROFILE_EDIT_GUIDANCE };
+            // Even an explicit file permission does not confirm this proposed profile write.
+            return { ...classified, decision: "ask" };
         }
         if (explicit)
             return { ...classified, decision: explicit };
@@ -111,12 +123,19 @@ export class PolicyEngine {
             case "memory_curate": {
                 const path = stringInput(input, "path") ?? this.#workspaceRoot;
                 const canonicalTarget = await canonicalizePotentialPath(path, this.#cwd);
+                const absolute = resolve(this.#cwd, path);
+                const profileEdit = request.toolName === "edit" && await isUserProfileTarget(this.#workspaceRoot, absolute, canonicalTarget);
                 return {
                     capability: request.toolName.startsWith("memory_") ? "memory.write" : "fs.write",
                     canonicalTarget,
                     summary: `${request.toolName} ${canonicalTarget}`,
+                    ...(profileEdit ? {
+                        approvalScope: "once",
+                        profileTargetNamed: namesUserProfile(this.#workspaceRoot, absolute, path, request.currentUserInput),
+                    } : {}),
                     riskReasons: [
                         ...this.#pathRisks(canonicalTarget, false),
+                        ...(profileEdit ? ["changes the user-maintained profile loaded by new sessions"] : []),
                         // Workspace skills load into every new session without an install
                         // step, so a model writing one would be granting itself standing
                         // instructions; the user decides that, not the model.

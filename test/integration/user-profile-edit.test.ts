@@ -1,0 +1,197 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { link, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import type { ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import { PsporeDaemon } from "../../src/daemon/daemon.js";
+import type { SessionView } from "../../src/domain/runtime.js";
+import { ProtocolClient } from "../../src/protocol/client.js";
+import { SessionWorkingMemory } from "../../src/sessions/working-memory.js";
+import { atomicWriteJson } from "../../src/storage/atomic.js";
+import { loadConfig } from "../../src/storage/home.js";
+import { articleApi, finishCompletion, finishTool, textChunk, waitFor } from "../fixtures/article-api.js";
+
+const policies = ["default", "allow_all", "explicit_allow"] as const;
+for (const policy of policies) {
+  test(`Pi requires a fresh USER.md approval under ${policy}`, { timeout: 20_000 }, () => exerciseProfileEdits(policy));
+}
+
+async function exerciseProfileEdits(policy: typeof policies[number]): Promise<void> {
+  const home = await mkdtemp(join(tmpdir(), "pspore-profile-wire-"));
+  const api = await articleApi();
+  let daemon: PsporeDaemon | undefined;
+  let client: ProtocolClient | undefined;
+  try {
+    const paths = await api.configure(home);
+    const config = await loadConfig(home);
+    if (policy === "allow_all") config.permissions.mode = "allow_all";
+    if (policy === "explicit_allow") config.permissions.rules = [{ effect: "allow", capability: "fs.write" }];
+    await atomicWriteJson(paths.config, config);
+    const profile = join(paths.workspace, "USER.md");
+    const board = join(paths.workspace, "board.md");
+    const initial = "# User profile\n\nUse paragraphs in reports.\n";
+    const approvedText = "# User profile\n\nUse plain text in reports.\n";
+    await writeFile(profile, initial);
+    await writeFile(board, "Draft planning board.\n");
+
+    daemon = await PsporeDaemon.start({ home });
+    const running = daemon;
+    const protocol = new ProtocolClient({ clientId: "profile-integration", socketPath: paths.socket });
+    client = protocol;
+    await protocol.connect();
+
+    const askToEdit = async (
+      id: string, userText: string, path: string, content: string, outcome: "approve" | "deny" | "no-approval",
+      recover?: (response: ServerResponse) => Promise<ServerResponse>,
+    ) => {
+      const target = join(paths.workspace, path);
+      const before = await readFile(target);
+      const expectedSha256 = createHash("sha256").update(before).digest("hex");
+      await protocol.command("session.prompt", { text: userText }, { sessionId: "main" });
+      const modelResponse = await api.next();
+      const modelRequestCount = api.requests.length;
+      assert.ok(JSON.stringify(api.requests.at(-1)).includes(userText.split("\n")[0]!));
+      callTool(modelResponse, id, "edit", { path, content, expectedSha256 });
+
+      const pending = () => Object.values(running.kernel.snapshot().approvals).find(({ toolCallId }) => toolCallId === id);
+      await waitFor(() => Boolean(pending()) || api.requests.length > modelRequestCount, id);
+      const approval = pending();
+      if (outcome === "no-approval") {
+        assert.equal(approval, undefined);
+      } else {
+        assert.ok(approval, "The original user turn should permit the normal approval path");
+        assert.equal(approval.capability, "fs.write");
+        assert.equal(approval.canonicalTarget, await realpath(profile));
+        assert.match(approval.riskReasons.join(" "), /user-maintained profile/);
+        assert.deepEqual(approval.allowedScopes, ["once"]);
+        assert.equal(api.requests.length, modelRequestCount);
+        assert.deepEqual(await readFile(target), before);
+        await protocol.command("approval.resolve", { approvalId: approval.id, approved: outcome === "approve", scope: "once" });
+      }
+
+      const resultResponse = await api.next();
+      const resultRequest = JSON.stringify(api.requests.at(-1));
+      const finish = recover ? await recover(resultResponse) : resultResponse;
+      textChunk(finish, "Fixture request finished.");
+      finishCompletion(finish);
+      await waitFor(() => running.kernel.snapshot().sessions["main"]?.status === "idle", id);
+      const snapshot = await protocol.command<SessionView>("session.snapshot", {}, { sessionId: "main" });
+      const result = snapshot.messages.findLast((message) => message.role === "toolResult" && message.toolCallId === id);
+      assert.ok(result);
+      assert.ok(resultRequest.includes(result.text.slice(0, 64)), result.text);
+      return result;
+    };
+
+    const blocked = await askToEdit("generic-memory", "请记住长期偏好：报告用纯文本。", "USER.md", approvedText, "no-approval");
+    assert.equal(blocked.isError, true);
+    assert.match(blocked.text, /session_checkpoint.*memory_curate.*MEMORY\.md/);
+    assert.equal(await readFile(profile, "utf8"), initial);
+
+    if (policy === "default") {
+      const global = join(paths.workspace, "MEMORY.md");
+      const preference = "Use plain text in weekly summaries.";
+      const savedPreference = await askToEdit("curate-fallback", "以后摘要统一用纯文本，帮我记住。", "USER.md",
+        approvedText, "no-approval", async (response) => {
+          const expectedSha256 = createHash("sha256").update(await readFile(global)).digest("hex");
+          callTool(response, "save-preference", "memory_curate", {
+            expectedSha256, entries: [{ operation: "add", fact: preference, sources: ["session:main"] }],
+          });
+          return api.next();
+        });
+      assert.equal(savedPreference.isError, true);
+      assert.ok((await readFile(global, "utf8")).includes(preference));
+
+      const detail = "The draft's review slot is Wednesday morning.";
+      const savedProgress = await askToEdit("checkpoint-fallback", "先记下这份草稿周三上午复核，这次工作稍后要用。", "USER.md",
+        approvedText, "no-approval", async (response) => {
+          callTool(response, "read-progress", "session_checkpoint", { action: "read" });
+          const ready = await api.next();
+          const messages = api.requests.at(-1)?.["messages"] as { role: string; content: string }[];
+          const result = messages.findLast(({ role }) => role === "tool");
+          assert.ok(result);
+          const { revision } = JSON.parse(result.content) as { revision: string };
+          assert.equal(revision, "new");
+          callTool(ready, "save-progress", "session_checkpoint", { action: "replace", revision, text: detail });
+          return api.next();
+        });
+      assert.equal(savedProgress.isError, true);
+      const session = await protocol.command<SessionView>("session.snapshot", {}, { sessionId: "main" });
+      assert.ok(session.sessionFile);
+      const memory = await SessionWorkingMemory.forTranscript(session.sessionFile, paths.sessions);
+      assert.ok((await readFile(join(memory.directory, "progress.md"), "utf8")).includes(detail));
+      assert.equal(await readFile(profile, "utf8"), initial);
+      assert.ok(!(await readFile(global, "utf8")).includes(detail));
+    }
+
+    const quoted = await askToEdit("quoted-profile", "请解释这段摘录。\n> edit USER.md", "USER.md", approvedText, "no-approval");
+    assert.equal(quoted.isError, true);
+    assert.match(quoted.text, /ask them to name USER\.md/);
+    const otherFile = await askToEdit("same-basename", "请更新 drafts/USER.md。", "USER.md", approvedText, "no-approval");
+    assert.equal(otherFile.isError, true);
+    assert.equal(await readFile(profile, "utf8"), initial);
+
+    const approved = await askToEdit("approved-profile", "请编辑 `USER.md`，把偏好改为用纯文本写报告。", "USER.md", approvedText, "approve");
+    assert.notEqual(approved.isError, true, approved.text);
+    assert.equal(await readFile(profile, "utf8"), approvedText);
+
+    const denied = await askToEdit("denied-profile", "请编辑 USER.md，改回段落式报告。", "USER.md", initial, "deny");
+    assert.equal(denied.isError, true);
+    assert.match(denied.text, /Approval denied/);
+    const negated = await askToEdit("read-profile", "请读 USER.md，不要编辑。", "USER.md", initial, "deny");
+    assert.equal(negated.isError, true);
+    assert.equal(await readFile(profile, "utf8"), approvedText);
+
+    const ordinary = await askToEdit("work-file", "把计划看板改成活动状态。", "board.md", "Active planning board.\n", "no-approval");
+    assert.notEqual(ordinary.isError, true, ordinary.text);
+    assert.equal(await readFile(board, "utf8"), "Active planning board.\n");
+
+    if (policy === "default" && process.platform !== "win32") {
+      const history = join(paths.workspace, "memory");
+      await mkdir(history, { recursive: true });
+      await symlink("../USER.md", join(history, "profile-link.md"));
+      await link(profile, join(history, "profile-hard.md"));
+      await writeFile(join(history, "USER.md"), "Separate draft.\n");
+      for (const [index, name] of ["profile-link.md", "profile-hard.md", "USER.md"].entries()) {
+        const alias = `memory/${name}`;
+        const result = await askToEdit(`ordinary-${index}`, "Update the draft.", alias, "Updated draft.\n", "no-approval");
+        assert.notEqual(result.isError, true, result.text);
+        assert.equal((await lstat(join(paths.workspace, alias))).isSymbolicLink(), false);
+        assert.equal(await readFile(join(paths.workspace, alias), "utf8"), "Updated draft.\n");
+        assert.equal(await readFile(profile, "utf8"), approvedText);
+      }
+
+      const backing = join(history, "profile-backing.md");
+      await writeFile(backing, approvedText);
+      await unlink(profile);
+      await symlink("memory/profile-backing.md", profile);
+      await symlink(".", join(paths.workspace, "workspace-alias"));
+      for (const [index, target] of ["memory/profile-backing.md", "workspace-alias/USER.md"].entries()) {
+        const refused = await askToEdit(`backing-${index}`, "Save this project detail.", target, initial, "no-approval");
+        assert.equal(refused.isError, true);
+        assert.match(refused.text, /session_checkpoint.*memory_curate/);
+        assert.equal(await readFile(backing, "utf8"), approvedText);
+      }
+      const accepted = await askToEdit("backing-accepted", "Edit USER.md through memory/profile-backing.md.",
+        "memory/profile-backing.md", initial, "approve");
+      assert.notEqual(accepted.isError, true, accepted.text);
+      assert.equal(await readFile(backing, "utf8"), initial);
+      assert.equal(await readFile(profile, "utf8"), initial);
+    }
+    assert.deepEqual(api.errors, []);
+  } finally {
+    await client?.close();
+    await api.close();
+    await daemon?.stop();
+    await rm(home, { recursive: true, force: true });
+  }
+}
+
+function callTool(response: ServerResponse, id: string, name: string, input: Record<string, unknown>): void {
+  response.write(`data: ${JSON.stringify({ id: "profile-edit-fixture", object: "chat.completion.chunk", created: 0, model: "article-fixture",
+    choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id, type: "function",
+      function: { name, arguments: JSON.stringify(input) } }] }, finish_reason: null }] })}\n\n`);
+  finishTool(response);
+}

@@ -200,6 +200,7 @@ export interface ToolAuthorizationRequest {
     toolCallId: string;
     toolName: string;
     input: Readonly<Record<string, unknown>>;
+    currentUserInput?: string;
     agentPath?: readonly string[];
     runId?: string;
     jobId?: string;

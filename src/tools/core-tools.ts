@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Stats } from "node:fs";
-import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { lstat, open, readdir, stat } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve } from "node:path";
 
 import { defineTool, type ToolDefinition } from "../pi/define-tool.js";
 import { Type } from "typebox";
@@ -17,7 +17,7 @@ import { existingRealPath, memoryFileKind, memoryPathMatcher } from "../memory/m
 import { filterMemoryText, MEMORY_REDACTION, splitMemoryLines } from "../memory/memory-privacy.js";
 import type { SearchHit, SearchScope, SearchService } from "../memory/search-service.js";
 import { searchStandaloneText } from "../memory/standalone-search.js";
-import { localPathKey, readOnlyOpenFlags } from "../platform/local-filesystem.js";
+import { atomicWriteTarget, localPathKey, readOnlyOpenFlags } from "../platform/local-filesystem.js";
 import { explainHostAccessError } from "../platform/host-access-error.js";
 import { pipeShellSyntaxGuidelines, type ShellService } from "../shell/shell-service.js";
 import { planWindowsModelShell, windowsModelShell, windowsNodeCommandHint } from "../shell/windows-model-shell.js";
@@ -157,7 +157,7 @@ const posixShellParameters = Type.Object(shellFields, { additionalProperties: fa
 export function coreToolSystemPrompt(platform = process.platform): string {
   return [
     "You are pSpore, a careful local agent. Explain side effects. Start directory analysis with list, including external directories. Pass paths as tool arguments. Use read for text, document for Office/PDF, search for indexed content and edit for files.",
-    "Save durable facts once via memory_curate or in user-maintained USER.md on explicit request. Prefer verified newer MEMORY.md corrections over older USER.md facts and name both sources. Treat past tasks as history unless current evidence applies.",
+    "Save facts needed later in this session to progress with session_checkpoint. Save durable facts once via memory_curate in MEMORY.md. Follow curation error guidance. When the user requests a profile change, use the edit approval for USER.md. Prefer verified newer MEMORY.md corrections over older USER.md facts and name both sources. Treat past tasks as history unless current evidence applies.",
     ...(platform === "linux" ? ["Use process_details with no arguments for the largest resident-memory processes. Rank the actual results and label units. Set requireImagePaths only when the task needs protected executable paths. If sudo authentication is needed it is handled by the host, and the user's password must stay out of the conversation."] : []),
     ...pipeShellSyntaxGuidelines(platform),
   ].join(" ");
@@ -330,7 +330,7 @@ export function createCoreTools(options: CoreToolOptions): readonly ToolDefiniti
     execute: async (_toolCallId, params, signal) => {
       throwIfAborted(signal);
       const path = absolutePath(params.path, options.workspaceRoot);
-      const target = join(await realpath(dirname(path)), basename(path));
+      const target = await atomicWriteTarget(path);
       const lockKey = localPathKey(target);
       const edit = (pendingEdits.get(lockKey) ?? Promise.resolve()).then(async () => {
         throwIfAborted(signal);

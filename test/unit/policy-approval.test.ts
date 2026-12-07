@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
@@ -22,6 +22,22 @@ async function rootFixture() {
 }
 
 describe("policy", () => {
+  test("a deny rule for USER.md applies to its backing file", { skip: process.platform === "win32" }, async () => {
+    const { root } = await rootFixture();
+    const profile = join(await realpath(root), "USER.md");
+    await writeFile(join(root, "backing.md"), "Profile fixture.");
+    await symlink("backing.md", profile);
+    const policy = await PolicyEngine.create({
+      mode: "allow_all", workspaceRoot: root, cwd: root,
+      rules: [{ effect: "allow", capability: "fs.write" }, { effect: "deny", capability: "fs.write", target: profile }],
+    });
+    const request = {
+      sessionId: "main", toolCallId: "profile-edit", toolName: "edit", currentUserInput: "Edit USER.md.",
+    };
+    assert.equal((await policy.evaluate({ ...request, input: { path: "backing.md" } })).decision, "deny");
+    assert.equal((await policy.evaluate({ ...request, input: { path: "ordinary.md" } })).decision, "allow");
+  });
+
   test("protected Windows process details require fresh approval and deny unattended requests", async () => {
     const { root, state } = await rootFixture();
     const options = { workspaceRoot: root, cwd: root, platform: "win32", mode: "allow_all" } as const;

@@ -863,7 +863,8 @@ export class PiRuntimeAdapter {
             factory: (pi) => {
                 pi.on("tool_call", async (event) => {
                     try {
-                        const reason = this.#validateToolCall?.(event.toolName, event.input, currentUserInput());
+                        const userInput = currentUserInput();
+                        const reason = this.#validateToolCall?.(event.toolName, event.input, userInput);
                         if (reason)
                             return { block: true, reason };
                         if (!gate)
@@ -873,6 +874,7 @@ export class PiRuntimeAdapter {
                             toolCallId: event.toolCallId,
                             toolName: event.toolName,
                             input: { ...event.input },
+                            ...(event.toolName === "edit" && userInput !== undefined ? { currentUserInput: userInput } : {}),
                             ...(spec.authorization?.agentPath === undefined
                                 ? {}
                                 : { agentPath: [...spec.authorization.agentPath] }),

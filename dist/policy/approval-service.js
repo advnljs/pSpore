@@ -191,21 +191,22 @@ export class PolicyToolGate {
     async authorize(request) {
         const evaluation = await this.#policy.evaluate(request);
         const oneTimeDiagnostic = request.toolName === "process_details.admin";
+        const oneTimeApproval = oneTimeDiagnostic || evaluation.approvalScope === "once";
         const diagnostic = request.toolName === "process_details" || oneTimeDiagnostic;
         if (request.deniedCapabilities?.includes(evaluation.capability) || (diagnostic && request.deniedCapabilities?.includes("process.exec"))) {
             return { decision: "deny", reason: "Denied by parent agent permission ceiling", terminate: false };
         }
         if (evaluation.decision === "deny") {
-            return { decision: "deny", reason: "Denied by pSpore policy", terminate: false };
+            return { decision: "deny", reason: evaluation.denialReason ?? "Denied by pSpore policy", terminate: false };
         }
         if (evaluation.decision === "allow")
             return { decision: "allow" };
         const grantKey = policyGrantKey(request.sessionId, evaluation);
-        if (!oneTimeDiagnostic && this.#sessionGrants.has(grantKey))
+        if (!oneTimeApproval && this.#sessionGrants.has(grantKey))
             return { decision: "allow" };
-        if (!oneTimeDiagnostic && request.jobId && this.#approvals.hasJobGrant(request.jobId, evaluation))
+        if (!oneTimeApproval && request.jobId && this.#approvals.hasJobGrant(request.jobId, evaluation))
             return { decision: "allow" };
-        const allowedScopes = normalizeAllowedScopes(oneTimeDiagnostic ? ["once"] : request.allowedApprovalScopes, request.jobId);
+        const allowedScopes = normalizeAllowedScopes(oneTimeApproval ? ["once"] : request.allowedApprovalScopes, request.jobId);
         const resolution = await this.#approvals.request({
             sessionId: request.sessionId,
             agentPath: [...(request.agentPath ?? ["main"])],

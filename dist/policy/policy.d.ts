@@ -9,6 +9,8 @@ export interface PolicyEvaluation {
     command?: string;
     cwd?: string;
     riskReasons: string[];
+    approvalScope?: "once";
+    denialReason?: string;
 }
 export interface PolicyEngineOptions {
     mode: PermissionMode;
