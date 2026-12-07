@@ -19,6 +19,20 @@ describe("memory tokenizer and BM25", () => {
     assert.ok(estimateTokens("四个中文") >= 4);
   });
 
+  test("tokenizes a long uninterrupted Chinese segment in order in both modes", () => {
+    const continuous = "甲乙丙丁戊己庚辛壬癸".repeat(18_000);
+    if (typeof Intl.Segmenter === "function") {
+      const segmented = tokenize(`BEFORE ${continuous} AFTER`);
+      assert.equal(segmented[0], "before");
+      assert.equal(segmented.at(-1), "after");
+      assert.equal(segmented.slice(1, -1).join(""), continuous);
+    }
+    const fallback = tokenize(continuous, { forceCjkBigramFallback: true });
+    assert.equal(fallback.length, continuous.length - 1);
+    assert.deepEqual(fallback.slice(8, 11), ["壬癸", "癸甲", "甲乙"]);
+    assert.equal(fallback.at(-1), "壬癸");
+  });
+
   test("ranks the document containing the rarer relevant terms first", () => {
     const scores = rankBm25("durable approval", [
       { id: "a", text: "durable approval is persisted before publish" },
