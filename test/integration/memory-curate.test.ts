@@ -1,0 +1,126 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import type { ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import { PsporeDaemon } from "../../src/daemon/daemon.js";
+import type { SessionView } from "../../src/domain/runtime.js";
+import { ProtocolClient } from "../../src/protocol/client.js";
+import { articleApi, finishCompletion, finishTool, textChunk, waitFor } from "../fixtures/article-api.js";
+
+test("Pi curates operation-specific entries from model arguments and new sessions inherit the current memory", { timeout: 20_000 }, async () => {
+  const home = await mkdtemp(join(tmpdir(), "pspore-curate-wire-"));
+  const api = await articleApi();
+  let daemon: PsporeDaemon | undefined;
+  let client: ProtocolClient | undefined;
+  try {
+    const paths = await api.configure(home);
+    daemon = await PsporeDaemon.start({ home });
+    const currentDaemon = daemon;
+    const protocol = new ProtocolClient({ clientId: "curate-integration", socketPath: paths.socket });
+    client = protocol;
+    await protocol.connect();
+    const memoryPath = join(paths.workspace, "MEMORY.md");
+    const rawMemory = () => readFile(memoryPath);
+    const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+    const finish = async (response: ServerResponse, text: string, sessionId = "main") => {
+      textChunk(response, text);
+      finishCompletion(response);
+      await waitFor(() => {
+        const state = currentDaemon.kernel.snapshot().sessions[sessionId];
+        return state?.status === "idle" && state.messages.at(-1)?.text === text;
+      }, text);
+    };
+    const curate = async (id: string, bytes: Buffer, entries: Record<string, unknown>[], expectedError?: RegExp) => {
+      await protocol.command("session.prompt", { text: `Maintain the fixture's durable memory (${id}).` }, { sessionId: "main" });
+      callCurate(await api.next(), id, { expectedSha256: sha256(bytes), entries });
+      const response = await api.next();
+      await finish(response, `Curation request ${id} completed.`);
+      const session = await protocol.command<SessionView>("session.snapshot", {}, { sessionId: "main" });
+      const result = session.messages.findLast((message) => message.toolCallId === id && message.role === "toolResult");
+      assert.ok(result);
+      assert.equal(result.isError === true, expectedError !== undefined, result.text);
+      if (expectedError) {
+        assert.match(result.text, expectedError);
+        return undefined;
+      }
+      return JSON.parse(result.text) as { added: number; replaced: number; removed: number; sha256: string };
+    };
+
+    const original = "Use the northern review schedule for durable reports.";
+    const supplemental = "Keep approved summaries in plain text.";
+    const corrected = "Use the eastern review schedule for durable reports.";
+    const unusedId = "f".repeat(64);
+    const added = await curate("initial-add", await rawMemory(), [
+      { fact: original, sources: ["session:main"], entryId: "generated but irrelevant", replaceSources: { ignored: true } },
+    ]);
+    assert.equal(added?.added, 1);
+    const initial = await rawMemory();
+    const marker = initial.toString("utf8").match(/pSpore-memory-entry:([a-f0-9]{64})/)?.[1];
+    assert.ok(marker);
+    assert.equal(added?.sha256, sha256(initial));
+
+    const second = await protocol.command<SessionView>("session.create", { title: "Read the original durable entry" });
+    await protocol.command("session.prompt", { text: "Read the current reporting preference." }, { sessionId: second.sessionId });
+    const firstInheritance = await api.next();
+    assert.ok(JSON.stringify(api.requests.at(-1)).includes(original));
+    await finish(firstInheritance, "Inherited the current reporting preference.", second.sessionId);
+
+    const alsoAdded = await curate("next-add", initial, [
+      { operation: "add", fact: supplemental, sources: ["session:main"], entryId: marker, replaceSources: true },
+    ]);
+    assert.deepEqual([alsoAdded?.added, alsoAdded?.replaced], [1, 0]);
+    const both = await rawMemory();
+    assert.ok(both.includes(original) && both.includes(supplemental));
+
+    const replaced = await curate("correct", both, [
+      { operation: "replace", fact: corrected, sources: ["run:correction"], entryId: marker, replaceSources: true },
+    ]);
+    assert.equal(replaced?.replaced, 1);
+    const current = await rawMemory();
+    assert.ok(current.includes(corrected) && current.includes("run:correction") && current.includes(supplemental));
+    assert.ok(!current.includes(original));
+    const mistaken = "An unverified suggestion must stay out of durable memory.";
+    await curate("wrong-target", current, [
+      { operation: "add", fact: mistaken, sources: ["session:main"], entryId: marker, replaceSources: true },
+      { operation: "remove", entryId: unusedId, fact: false, sources: 17, replaceSources: null },
+    ], /target marker does not identify one editable entry/);
+    assert.deepEqual(await rawMemory(), current);
+    await curate("stale-hash", both, [
+      { operation: "remove", entryId: marker, fact: false, sources: 17, replaceSources: null },
+    ], /Memory conflict: current SHA-256/);
+    assert.deepEqual(await rawMemory(), current);
+
+    const removed = await curate("remove", current, [
+      { operation: "remove", entryId: marker, fact: false, sources: 17, replaceSources: null },
+    ]);
+    assert.equal(removed?.removed, 1);
+    const final = await rawMemory();
+    assert.ok(final.includes(supplemental));
+    assert.ok(!final.includes(original) && !final.includes(corrected) && !final.includes(mistaken));
+
+    const third = await protocol.command<SessionView>("session.create", { title: "Read the remaining durable entry" });
+    await protocol.command("session.prompt", { text: "Read the current file format preference." }, { sessionId: third.sessionId });
+    const finalInheritance = await api.next();
+    const request = JSON.stringify(api.requests.at(-1));
+    assert.ok(request.includes(supplemental));
+    assert.ok(!request.includes(original) && !request.includes(corrected));
+    await finish(finalInheritance, "Inherited the remaining format preference.", third.sessionId);
+    assert.deepEqual(api.errors, []);
+  } finally {
+    await client?.close();
+    await api.close();
+    await daemon?.stop();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+function callCurate(response: ServerResponse, id: string, input: Record<string, unknown>): void {
+  response.write(`data: ${JSON.stringify({ id: "curation-fixture", object: "chat.completion.chunk", created: 0, model: "article-fixture",
+    choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id, type: "function",
+      function: { name: "memory_curate", arguments: JSON.stringify(input) } }] }, finish_reason: null }] })}\n\n`);
+  finishTool(response);
+}

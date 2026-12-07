@@ -262,26 +262,35 @@ describe("memory service", () => {
     const untrustedKey = "demo-untrusted-extra-key";
     await assert.rejects(call({ expectedSha256, entries: [{ ...fact, [untrustedKey]: true }] }),
       (error: Error) => malformed.test(error.message) && !error.message.includes(untrustedKey));
-    await assert.rejects(call({ expectedSha256, entries: [{ ...fact, entryId }] }), /add takes fact and sources only/);
     await assert.rejects(call({ expectedSha256, entries: [{ fact: fact.fact }] }), /add requires fact and sources/);
     await assert.rejects(call({ expectedSha256, entries: [{ ...fact, operation: "replace" }] }), /replace requires entryId/);
     await assert.rejects(call({ expectedSha256, entries: [{ operation: "replace", entryId, fact: fact.fact }] }), /replace requires fact and sources/);
-    await assert.rejects(call({ expectedSha256, entries: [fact, { ...fact, operation: "remove", entryId }] }), /entries\[1\].*remove requires entryId only/);
+    await assert.rejects(call({ expectedSha256, entries: [fact, { ...fact, operation: "remove" }] }), /entries\[1\].*remove requires entryId/);
+    await assert.rejects(call({ expectedSha256, entries: [fact, { ...fact, operation: "remove", entryId }] }), /target marker does not identify/);
     assert.equal(await readFile(file, "utf8"), initial);
 
-    await call({ expectedSha256, entries: [fact] });
+    const withExtras = { expectedSha256, entries: [{ ...fact, entryId: 42, replaceSources: { ignored: true } }] };
+    assert.deepEqual(curate.prepareArguments?.(withExtras), { expectedSha256, entries: [fact] });
+    assert.equal(withExtras.entries[0]?.entryId, 42);
+    await call(withExtras);
     const added = await readFile(file, "utf8");
     const marker = added.match(/pSpore-memory-entry:([a-f0-9]{64})/)?.[1];
     assert.ok(marker);
+    await call({ expectedSha256: digest(added), entries: [{ operation: "add", entryId: marker,
+      replaceSources: true, fact: "Keep reports in plain text.", sources: ["session:additional"] }] });
+    const both = await readFile(file, "utf8");
+    assert.match(both, /Use the alpha profile.*session:original/);
+    assert.match(both, /Keep reports in plain text.*session:additional/);
     const replacement = { fact: "Use the beta profile.", sources: ["run:correction"] };
     await call({
-      expectedSha256: digest(added),
+      expectedSha256: digest(both),
       entries: [{ ...replacement, operation: "replace", entryId: marker, replaceSources: true }],
     });
     const corrected = await readFile(file, "utf8");
     assert.match(corrected, /Use the beta profile.*run:correction/);
     assert.doesNotMatch(corrected, /session:original/);
-    await call({ expectedSha256: digest(corrected), entries: [{ operation: "remove", entryId: marker }] });
+    await call({ expectedSha256: digest(corrected), entries: [{ operation: "remove", entryId: marker,
+      fact: null, sources: [12], replaceSources: "unused" }] });
     assert.doesNotMatch(await readFile(file, "utf8"), /profile/);
   });
 

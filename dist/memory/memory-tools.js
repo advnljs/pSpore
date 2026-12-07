@@ -44,6 +44,7 @@ export function createMemoryTools(sessionId, memory) {
             "Sources are session:ID, run:ID or file:workspace/path.md. On replace, merge sources by default or set replaceSources.",
         ].join(" "),
         parameters: curateParameters,
+        prepareArguments: prepareCurateParameters,
         executionMode: "sequential",
         execute: async (_toolCallId, params, signal) => {
             throwIfAborted(signal);
@@ -55,30 +56,53 @@ export function createMemoryTools(sessionId, memory) {
     return [append, curate];
 }
 function parseCurateParameters(input) {
-    if (!Value.Check(curateParameters, input)) {
-        throw new Error("Invalid memory_curate parameters. Use the exact expectedSha256 from reading MEMORY.md and 1 to 50 entry objects with the documented fields and types.");
-    }
-    const entries = input.entries.map((entry, index) => {
+    const prepared = prepareCurateParameters(input);
+    const entries = prepared.entries.map((entry, index) => {
         const { operation = "add", entryId, fact, sources, replaceSources } = entry;
         const invalid = (message) => new Error(`memory_curate entries[${index}]: ${message}`);
         if (operation === "remove") {
-            if (entryId === undefined || fact !== undefined || sources !== undefined || replaceSources !== undefined) {
-                throw invalid("remove requires entryId only");
-            }
+            if (entryId === undefined)
+                throw invalid("remove requires entryId");
             return { operation, entryId };
         }
         if (fact === undefined || sources === undefined)
             throw invalid(`${operation} requires fact and sources`);
-        if (operation === "add") {
-            if (entryId !== undefined || replaceSources !== undefined)
-                throw invalid("add takes fact and sources only");
+        if (operation === "add")
             return { operation, fact, sources };
-        }
         if (entryId === undefined)
             throw invalid("replace requires entryId");
         return { operation, entryId, fact, sources, ...(replaceSources === undefined ? {} : { replaceSources }) };
     });
-    return { expectedSha256: input.expectedSha256, entries };
+    return { expectedSha256: prepared.expectedSha256, entries };
+}
+function prepareCurateParameters(input) {
+    // The published schema lets providers see every operation's fields. Only the
+    // selected operation decides which of those fields are meaningful.
+    const prepared = isRecord(input) && Array.isArray(input["entries"]) && input["entries"].length <= 50
+        ? { ...input, entries: input["entries"].map(projectCurateEntry) } : input;
+    if (!Value.Check(curateParameters, prepared)) {
+        throw new Error("Invalid memory_curate parameters. Use the exact expectedSha256 from reading MEMORY.md and 1 to 50 entry objects with the documented fields and types.");
+    }
+    return prepared;
+}
+function projectCurateEntry(entry) {
+    if (!isRecord(entry))
+        return entry;
+    const projected = { ...entry };
+    const operation = projected["operation"];
+    if (operation === undefined || operation === "add") {
+        delete projected["entryId"];
+        delete projected["replaceSources"];
+    }
+    else if (operation === "remove") {
+        delete projected["fact"];
+        delete projected["sources"];
+        delete projected["replaceSources"];
+    }
+    return projected;
+}
+function isRecord(value) {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function throwIfAborted(signal) {
     if (signal?.aborted)
