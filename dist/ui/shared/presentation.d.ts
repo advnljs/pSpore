@@ -1,9 +1,11 @@
 import type { KernelState } from "../../kernel/state.js";
 import type { AgentRecord } from "../../agents/types.js";
+import type { RootSessionMetadata } from "../../domain/runtime.js";
 export interface SessionListItem {
     id: string;
     sessionId: string;
-    title: string;
+    name?: string;
+    summary?: string;
     status: string;
     depth: number;
     selected: boolean;
@@ -41,6 +43,7 @@ export declare function presentSessions(kernel: KernelState, selectedSessionId: 
 export declare function kernelMetrics(kernel: KernelState): KernelMetrics;
 export declare function selectedAgent(kernel: KernelState, selectedSessionId: string): AgentRecord | undefined;
 export declare function conversationIntent(kernel: KernelState, selectedSessionId: string, text: string, mode: ComposerMode): ConversationIntent;
+export declare function rootSessionName(root: RootSessionMetadata | undefined): string | undefined;
 export declare function terminalAgentStatus(value: string): boolean;
 export declare function shortId(value: string): string;
 export declare function formatTokens(value: number): string;

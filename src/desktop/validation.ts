@@ -272,6 +272,10 @@ function validateSessionMetadata(value: unknown, path: string): string {
   if (snapshot["rootSession"] !== undefined) {
     const root = record(snapshot["rootSession"], `${path}.rootSession`);
     boundedString(root["title"], `${path}.rootSession.title`, 120);
+    const source = root["titleSource"];
+    if (source !== undefined && source !== "default" && source !== "user" && source !== "prompt" && source !== "compaction") {
+      throw new Error(`${path}.rootSession.titleSource is invalid`);
+    }
     boundedString(root["createdAt"], `${path}.rootSession.createdAt`, 64);
     boundedString(root["updatedAt"], `${path}.rootSession.updatedAt`, 64);
     if (root["pinned"] !== undefined && typeof root["pinned"] !== "boolean") throw new Error(`${path}.rootSession.pinned must be boolean`);
@@ -284,6 +288,7 @@ function validateSessionMetadata(value: unknown, path: string): string {
     if (context["triggerTokens"] !== undefined) nonNegativeInteger(context["triggerTokens"], `${path}.context.triggerTokens`);
   }
   optionalBoundedString(snapshot["firstUserText"], `${path}.firstUserText`, MAX_STRING_LENGTH);
+  optionalBoundedString(snapshot["compactionSummary"], `${path}.compactionSummary`, 200);
   const queue = record(snapshot["queue"], `${path}.queue`);
   validateStringArray(queue["steering"], `${path}.queue.steering`);
   validateStringArray(queue["followUp"], `${path}.queue.followUp`);

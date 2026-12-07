@@ -1,9 +1,9 @@
-import type { RootSessionMetadata } from "../domain/runtime.js";
+import type { RootSessionMetadata, RootSessionTitleSource } from "../domain/runtime.js";
 export interface RootSessionRecord extends RootSessionMetadata {
     id: string;
     sessionFile: string;
     cwd: string;
-    titleSource: "default" | "user" | "prompt" | "compaction";
+    titleSource: RootSessionTitleSource;
 }
 export interface SessionCatalogOptions {
     path: string;
@@ -48,6 +48,4 @@ export declare class SessionCatalog {
         pinned: boolean;
     }): Promise<RootSessionRecord | undefined>;
 }
-/** Last explicit title wins when Pi includes an older summary in a split turn. */
-export declare function titleFromCompaction(summary: string): string | undefined;
 //# sourceMappingURL=session-catalog.d.ts.map

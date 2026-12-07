@@ -35,7 +35,8 @@ import { PolicyEngine } from "../policy/policy.js";
 import { ShellService } from "../shell/shell-service.js";
 import { acquireDaemonLock, writeEndpoint, type DaemonLock } from "../storage/daemon-lock.js";
 import { initializePsporeHome, type PsporePaths } from "../storage/home.js";
-import { SessionCatalog, titleFromCompaction } from "../sessions/session-catalog.js";
+import { titleFromCompaction } from "../sessions/compaction-metadata.js";
+import { SessionCatalog } from "../sessions/session-catalog.js";
 import { ArticleStore } from "../articles/store.js";
 import { createArticleTools } from "../articles/tool.js";
 import type { ArticleWriterModels } from "../articles/writer.js";
@@ -306,9 +307,10 @@ export class PsporeDaemon {
           createSkills: () => extensions?.sessionSkills() ?? [],
           autoCompaction: config.context.autoCompaction,
           sessionNaming: {
-            isAutomatic: (sessionId) => {
+            fields: (sessionId) => {
               const record = sessionCatalog.get(sessionId);
-              return record !== undefined && record.titleSource !== "user";
+              if (record) return record.titleSource === "user" ? "summary" : "title-and-summary";
+              return undefined;
             },
             saveFromSummary: async (sessionId, summary) => {
               const record = sessionCatalog.get(sessionId);

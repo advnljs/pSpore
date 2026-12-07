@@ -1,5 +1,10 @@
 # Overall Progress
 
+## 2026-12-07 10:19 CST — 0.1.73 会话列表名称与摘要
+
+- 桌面和 TUI 的根会话第一行显示用户名称、压缩生成名称或 sessionId，第二行显示最新压缩摘要或首条用户消息。保留手动名称，摘要由持久化的 Pi 压缩记录恢复。
+- 同步了发布版本和 `dist/`。macOS 通过类型检查、构建与 33 项定向目录及 TUI 测试。macOS 全量检查 423 通过、16 跳过、44 失败，包括依赖 Linux `/proc` 的 Daemon 集成测试。正式 Linux 检查和 Electron 视觉回归走 GitHub Actions。
+
 ## 2026-12-04 17:12 CST — 0.1.72 npm 发布授权超时
 
 - GitHub Release 已公开并完成验包，随后才启动同一版本的 npm 发布。Chrome 已打开 npm 发布确认页，约五分钟内未完成授权。17:12:34 CST 查询公开 registry，0.1.72 返回 HTTP 404，`latest` 为 0.1.69。已验的 704 文件候选包仍可用于重新发起授权。公开发布及 registry 全新实装待完成。

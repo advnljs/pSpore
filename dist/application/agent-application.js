@@ -682,6 +682,7 @@ export class AgentApplication {
             const now = this.#clock().toISOString();
             let metadata = {
                 title: title ?? (sessionId === "main" ? "Main session" : "New session"),
+                titleSource: title === undefined ? "default" : "user",
                 createdAt: now,
                 updatedAt: now,
             };
@@ -972,6 +973,7 @@ function optionalBoundedIndex(value, path, maximum = Number.MAX_SAFE_INTEGER) {
 function rootMetadata(record) {
     return {
         title: record.title,
+        titleSource: record.titleSource,
         ...(record.pinned ? { pinned: true } : {}),
         createdAt: record.createdAt,
         updatedAt: record.updatedAt,

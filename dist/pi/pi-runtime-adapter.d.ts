@@ -28,7 +28,7 @@ export interface PiRuntimeAdapterOptions {
     idFactory?: IdFactory;
     autoCompaction?: AutoCompactionConfig;
     sessionNaming?: {
-        isAutomatic(sessionId: SessionId): boolean;
+        fields(sessionId: SessionId): "summary" | "title-and-summary" | undefined;
         saveFromSummary(sessionId: SessionId, summary: string): Promise<void>;
     };
 }

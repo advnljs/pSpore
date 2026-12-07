@@ -1,7 +1,7 @@
 /// <reference lib="DOM" />
 import { publishedTextTruncation } from "../../protocol/limits.js";
 import { defaultModelFor } from "../../settings/llm-settings.js";
-import { clockTime, conversationIntent, formatBytes, formatTokens, kernelMetrics, listTime, presentSessions, selectedAgent as findSelectedAgent, shortId, terminalAgentStatus, } from "../../ui/shared/presentation.js";
+import { clockTime, conversationIntent, formatBytes, formatTokens, kernelMetrics, listTime, presentSessions, rootSessionName, selectedAgent as findSelectedAgent, shortId, terminalAgentStatus, } from "../../ui/shared/presentation.js";
 import { readFullMessage } from "../../ui/shared/full-message.js";
 import { notificationSession } from "../notification-model.js";
 import { agentBusyForUpgrade } from "../agent-upgrade.js";
@@ -1607,20 +1607,20 @@ function createSessionRow(sessionId) {
         render();
     });
     const copy = element("span", "session-copy");
-    const strong = element("strong");
-    const idText = document.createTextNode("");
+    const primary = element("span", "session-primary");
+    const name = element("strong", "session-name");
     const time = element("time", "session-time");
     const pinMark = element("span", "session-pin-mark");
     pinMark.textContent = "📌";
     pinMark.title = t("已置顶");
     pinMark.hidden = true;
-    const title = element("small");
+    const summary = element("small", "session-summary");
     const status = element("span", "session-status-mark");
-    strong.append(idText, pinMark);
-    copy.append(strong, title);
+    primary.append(name, pinMark);
+    copy.append(primary, summary);
     select.append(element("i", "node-dot"), copy, status);
     node.append(select);
-    return { node, select, idText, time, title, status, pinMark, signature: "" };
+    return { node, select, name, summary, time, status, pinMark, signature: "" };
 }
 function updateSessionRow(row, session, connected, exists) {
     const armed = session.id === armedSessionDeletion;
@@ -1648,7 +1648,7 @@ function updateSessionRow(row, session, connected, exists) {
     remove.classList.toggle("armed", armed);
     remove.disabled = !connected;
     remove.textContent = armed ? t("确认删除") : "✕";
-    const label = shortId(session.id);
+    const label = session.name ?? shortId(session.id);
     remove.title = armed ? t("确认删除会话 {label}（包括聊天记录）", { label }) : t("删除会话 {label}", { label });
     remove.setAttribute("aria-label", remove.title);
 }
@@ -1673,7 +1673,8 @@ function createSessionActions(sessionId) {
             return;
         }
         disarmSessionDeletion();
-        void perform(t("删除会话 {label}", { label: shortId(sessionId) }), { action: "session.delete", sessionId });
+        const root = store.snapshot().kernel.sessions[sessionId]?.rootSession;
+        void perform(t("删除会话 {label}", { label: rootSessionName(root) ?? shortId(sessionId) }), { action: "session.delete", sessionId });
     });
     node.append(rename, pin, remove);
     return { node, rename, pin, remove };
@@ -1683,7 +1684,7 @@ function openSessionRename(sessionId) {
     if (!root || elements.sessionRenameDialog.open)
         return;
     renamingSessionId = sessionId;
-    elements.sessionRenameInput.value = root.title;
+    elements.sessionRenameInput.value = rootSessionName(root) ?? "";
     elements.sessionRenameError.hidden = true;
     elements.sessionRenameDialog.showModal();
     elements.sessionRenameInput.select();
@@ -1734,15 +1735,17 @@ function disarmSessionDeletion() {
     armedSessionDeletion = undefined;
 }
 function updateSessionButton(row, session) {
-    const { id, title, status, depth, selected, active, createdAt } = session;
+    const { id, name, summary, status, depth, selected, active, createdAt } = session;
     row.select.className = `session-item ${status}${selected ? " selected" : ""}`;
     row.select.disabled = !active;
     row.select.dataset["depth"] = String(depth);
     row.select.style.setProperty("--session-depth", String(depth));
-    row.idText.data = shortId(id);
+    row.name.textContent = name ?? shortId(id);
+    row.name.title = name ?? id;
     row.pinMark.hidden = session.pinned !== true;
-    row.title.textContent = title;
-    row.title.title = title;
+    row.summary.textContent = summary ?? "";
+    row.summary.title = summary ?? "";
+    row.summary.hidden = !summary;
     row.status.textContent = status;
     if (createdAt === undefined) {
         row.time.remove();
@@ -1757,9 +1760,10 @@ function updateSessionButton(row, session) {
 function renderConversation(snapshot) {
     const session = snapshot.kernel.sessions[snapshot.selectedSessionId];
     const child = selectedAgent(snapshot);
+    const name = rootSessionName(session?.rootSession) ?? shortId(snapshot.selectedSessionId);
     elements.sessionTitle.textContent = child
         ? `${shortId(child.id)} · ${child.objective}`
-        : session?.rootSession?.title ?? (snapshot.selectedSessionId === "main" ? "main" : shortId(snapshot.selectedSessionId));
+        : name;
     // A long title is cut to one line; the whole of it stays a hover away.
     elements.sessionTitle.title = elements.sessionTitle.textContent ?? "";
     const status = session?.status ?? (child?.status ?? "idle");
@@ -1772,7 +1776,7 @@ function renderConversation(snapshot) {
     elements.modelName.textContent = session?.model
         ? `${session.model.provider}/${session.model.model}` : canSend ? t("未配置模型") : "";
     elements.composerInput.placeholder = canSend
-        ? t("向 {value} 发送消息…", { value: child?.id ?? shortId(snapshot.selectedSessionId) })
+        ? t("向 {value} 发送消息…", { value: child?.id ?? name })
         : t("可以先写草稿，连接后即可发送…");
     const connected = snapshot.stableConnection.phase === "connected";
     elements.send.disabled = !canSend || submittingDraft || changingLanguage;

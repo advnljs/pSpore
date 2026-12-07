@@ -276,9 +276,12 @@ function renderSessionList(state, width, color) {
         const branch = item.kind === "agent" ? paint("└─", "border", color) : item.pinned ? paint("★", "brand", color) : " ";
         const marker = item.selected ? "●" : "○";
         const tone = item.selected ? "brand" : item.status === "running" ? "live" : "muted";
-        lines.push(`${"  ".repeat(item.depth)}${branch}${paint(marker, tone, color)} ${paint(shortId(item.id), item.kind === "agent" ? "agent" : "lichen", color)}  ${paint(item.status, item.status === "running" ? "live" : "faint", color)}`);
-        if (width >= 24 && (item.kind === "agent" || item.title !== "Main session")) {
-            lines.push(paint(`${"  ".repeat(item.depth + 1)}  ${item.title}`, "faint", color));
+        const prefix = `${"  ".repeat(item.depth)}${branch}${paint(marker, tone, color)} `;
+        const status = `  ${paint(item.status, item.status === "running" ? "live" : "faint", color)}`;
+        const name = truncateToWidth(item.name ?? shortId(item.id), Math.max(1, width - visibleWidth(prefix) - visibleWidth(status)));
+        lines.push(`${prefix}${paint(name, item.kind === "agent" ? "agent" : "lichen", color)}${status}`);
+        if (width >= 24 && item.summary) {
+            lines.push(paint(`${"  ".repeat(item.depth + 1)}  ${item.summary}`, "faint", color));
         }
     }
     return lines.map((line) => truncateToWidth(line, width));

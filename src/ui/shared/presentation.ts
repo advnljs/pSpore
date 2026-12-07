@@ -1,10 +1,12 @@
 import type { KernelState } from "../../kernel/state.js";
 import type { AgentRecord } from "../../agents/types.js";
+import type { RootSessionMetadata } from "../../domain/runtime.js";
 
 export interface SessionListItem {
   id: string;
   sessionId: string;
-  title: string;
+  name?: string;
+  summary?: string;
   status: string;
   depth: number;
   selected: boolean;
@@ -53,10 +55,13 @@ export function presentSessions(kernel: KernelState, selectedSessionId: string):
   const result: SessionListItem[] = [];
   const appendedAgents = new Set<string>();
   for (const [id, session] of roots) {
+    const name = rootSessionName(session?.rootSession);
+    const summary = (session?.compactionSummary ?? session?.firstUserText)?.replace(/\s+/g, " ").trim();
     result.push({
       id,
       sessionId: id,
-      title: session?.rootSession?.title ?? sessionTitle(session?.firstUserText, id),
+      ...(name ? { name } : {}),
+      ...(summary ? { summary } : {}),
       status: session?.status ?? "idle",
       depth: 0,
       selected: selectedSessionId === id,
@@ -82,7 +87,7 @@ function agentListItem(agent: AgentRecord, kernel: KernelState, selectedSessionI
     return {
       id: agent.id,
       sessionId: agent.sessionId,
-      title: agent.objective || agent.id,
+      ...(agent.objective ? { summary: agent.objective } : {}),
       status: session?.status ?? agent.status,
       depth: Math.min(agent.depth, 5),
       selected: selectedSessionId === agent.sessionId,
@@ -133,16 +138,10 @@ export function conversationIntent(
   return { target: "main", sessionId, text, mode };
 }
 
-/**
- * Derived from the session view's `firstUserText` rather than its transcript:
- * a broadcast carries only a bounded tail, so the opening message of a long
- * conversation is usually not in it.
- */
-function sessionTitle(firstUserText: string | undefined, id: string): string {
-  const first = firstUserText?.replace(/\s+/g, " ").trim();
-  if (!first) return id === "main" ? "Main session" : "New session";
-  const chars = [...first];
-  return chars.length > 72 ? `${chars.slice(0, 71).join("")}…` : first;
+export function rootSessionName(root: RootSessionMetadata | undefined): string | undefined {
+  if (root?.titleSource === "default" || root?.titleSource === "prompt") return undefined;
+  // Old Daemons did not send a source. Honor the title they supplied.
+  return root?.title;
 }
 
 export function terminalAgentStatus(value: string): boolean {

@@ -529,16 +529,14 @@ kbd {
 .session-item.running .node-dot::after { content: ""; position: absolute; inset: -4px; border: 1px solid var(--live); border-radius: 50%; animation: spore-pulse 2.6s var(--motion-out) infinite; }
 .session-item.failed .node-dot { background: var(--rust); }
 .session-item .session-copy { min-width: 0; }
-.session-item strong,
-.session-item small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.session-item strong {
+.session-item .session-name,
+.session-item .session-summary:not([hidden]) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-item .session-primary {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  font: 600 13.5px/1.2 var(--font-mono);
-  letter-spacing: -0.01em;
 }
-/* Pushed to the trailing edge so the ids stay left-aligned and scannable. */
+.session-item .session-name { min-width: 0; font: 650 13.5px/1.2 var(--font-sans); }
 .session-item .session-time {
   margin-left: auto;
   flex: 0 0 auto;
@@ -546,7 +544,7 @@ kbd {
   font: 400 11px/1.2 var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
-.session-item small { margin-top: 5px; color: var(--muted); font-size: 12px; }
+.session-item .session-summary { margin-top: 5px; color: var(--muted); font-size: 12px; }
 .session-item .session-status-mark { color: var(--faint); font: 11px/1 var(--font-mono); letter-spacing: 0.06em; }
 .session-item.running .session-status-mark { color: var(--live); }
 .session-item.failed .session-status-mark { color: var(--rust); }

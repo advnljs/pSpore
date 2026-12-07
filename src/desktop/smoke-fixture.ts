@@ -75,7 +75,6 @@ export function createDesktopSmokeState(base: KernelState | null, includeApprova
     total: 35_700,
     costUsd: 0.042,
   });
-  main.rootSession = { title: "发布前检查", createdAt: NOW, updatedAt: NOW };
   main.queue = {
     steering: ["工具完成后先核对公开 API。"],
     followUp: ["最后补充发布摘要。"],
@@ -104,13 +103,16 @@ export function createDesktopSmokeState(base: KernelState | null, includeApprova
       ...seed.sessions,
       main: {
         ...main,
-        rootSession: { title: "发布前检查", createdAt: "2026-08-10T06:12:00.000Z", updatedAt: NOW },
+        rootSession: { title: "发布前检查", titleSource: "user", createdAt: "2026-08-10T06:12:00.000Z", updatedAt: NOW },
+        firstUserText: "请检查工作区",
+        compactionSummary: "构建和测试已通过，等待复核。",
       },
       "session-later": {
         ...session("session-later", "upstream-later", [{ role: "user", text: "刚开的会话" }], "idle", {
           input: 12, output: 8, cacheRead: 0, cacheWrite: 0, total: 20, costUsd: 0,
         }),
-        rootSession: { title: "索引配置复核", createdAt: "2026-08-10T08:25:00.000Z", updatedAt: NOW },
+        rootSession: { title: "刚开的会话", titleSource: "prompt", createdAt: "2026-08-10T08:25:00.000Z", updatedAt: NOW },
+        firstUserText: "刚开的会话",
       },
       [child.sessionId]: child,
     },

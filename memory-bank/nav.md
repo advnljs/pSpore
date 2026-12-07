@@ -133,6 +133,7 @@ Windows 安装发现位于 `scripts/windows/overlay-discovery.ps1`。在 Windows
 | `src/storage/` | home/config 初始化、atomic write、JSONL、PID+start lock |
 | `src/service/` | systemd user service 安装/状态/重启、Node/SEA/Electron 启动规格与 legacy daemon 迁移 |
 | `src/sessions/session-catalog.ts` | 持久根会话目录、legacy 最近会话迁移与 Pi JSONL 路径边界 |
+| `src/sessions/compaction-metadata.ts` | 从 Pi 压缩摘要提取会话标题和单行预览 |
 | `src/policy/` | capability/risk、审批持久化、scope grant 与 Pi tool gate |
 | `src/tools/core-tools.ts` | read/document/edit/search/shell 固定基础工具 |
 | `src/platform/local-filesystem.ts` | 文件比较键、按本机语法匹配 glob、快照和索引读取的打开标志 |

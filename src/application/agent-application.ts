@@ -803,6 +803,7 @@ export class AgentApplication implements AgentSessionHost {
       const now = this.#clock().toISOString();
       let metadata: RootSessionMetadata = {
         title: title ?? (sessionId === "main" ? "Main session" : "New session"),
+        titleSource: title === undefined ? "default" : "user",
         createdAt: now,
         updatedAt: now,
       };
@@ -1108,6 +1109,7 @@ function optionalBoundedIndex(value: unknown, path: string, maximum = Number.MAX
 function rootMetadata(record: RootSessionRecord): RootSessionMetadata {
   return {
     title: record.title,
+    titleSource: record.titleSource,
     ...(record.pinned ? { pinned: true } : {}),
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,

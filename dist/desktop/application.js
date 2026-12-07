@@ -736,7 +736,11 @@ async function runSmoke(target, daemonBridge, outputDirectory, fixture) {
     const first = rootRows[0]?.querySelector('.session-delete');
     const hiddenUntilHover = Boolean(first) && Number(getComputedStyle(first).opacity) === 0;
     const probe = {
-      rootOrder: rootRows.map((row) => row.querySelector('.session-item strong')?.firstChild?.textContent?.trim() ?? ''),
+      labels: rootRows.map((row) => row.querySelector('.session-name')?.textContent ?? ''),
+      summaries: rootRows.map((row) => row.querySelector('.session-summary')?.textContent ?? ''),
+      summariesBelowLabels: rootRows.every((row) =>
+        row.querySelector('.session-summary').getBoundingClientRect().top >
+        row.querySelector('.session-name').getBoundingClientRect().top),
       times: rootRows.map((row) => row.querySelector('.session-time')?.textContent ?? ''),
       totalRows: rows.length,
       rootRows: rootRows.length,
@@ -1466,8 +1470,11 @@ function assertSmokeReport(report, fixture) {
             failures.push("session rail rendered no root session row");
         // Newest first: the fixture's later session was created after main, so it
         // leads even though main is inserted first and used to be pinned there.
-        if (report.sessionRail.rootOrder.join(",") !== "session-later,main") {
-            failures.push(`session rail is not newest-first: ${report.sessionRail.rootOrder.join(", ")}`);
+        if (report.sessionRail.labels.join(",") !== "session-later,发布前检查") {
+            failures.push(`session rail labels or newest-first order are wrong: ${report.sessionRail.labels.join(", ")}`);
+        }
+        if (report.sessionRail.summaries.join("|") !== "刚开的会话|构建和测试已通过，等待复核。" || !report.sessionRail.summariesBelowLabels) {
+            failures.push("session rail did not show first-message and generated previews below their labels");
         }
         if (report.sessionRail.times.some((time) => time === "")) {
             failures.push("a root session row rendered without its time");

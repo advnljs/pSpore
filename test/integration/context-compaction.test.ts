@@ -46,6 +46,8 @@ test("real daemon/UDS bounds tool results, compacts and drains queues, restores 
       await waitFor(() => bridge?.bootstrap().connection.phase === "connected", "context bridge");
     };
     await connect();
+    assert.equal(presentSessions(store.snapshot().kernel, "main")[0]?.name, undefined);
+    assert.equal(presentSessions(store.snapshot().kernel, "main")[0]?.summary, undefined);
     await bridge!.dispatch({ action: "prompt", sessionId: "main", text: "Read the evidence once and report its beginning and end." });
     tool(await api.next(), path, "read-first");
     const summary = await api.next();
@@ -57,6 +59,9 @@ test("real daemon/UDS bounds tool results, compacts and drains queues, restores 
     assert.equal(daemon!.kernel.snapshot().sessions["main"]?.status, "running");
     const compaction = store.snapshot().kernel.sessions["main"]?.compaction;
     assert.equal(compaction?.status, "running");
+    const unnamed = presentSessions(store.snapshot().kernel, "main")[0];
+    assert.equal(unnamed?.name, undefined);
+    assert.equal(unnamed?.summary, "Read the evidence once and report its beginning and end.");
     assert.equal(bridge!.bootstrap().snapshot?.sessions["main"]?.compaction?.id, compaction?.id, "renderer reload uses current progress");
     // A new client receives the active progress through hello, without replay.
     const observer = new DaemonBridge({ socketPath: paths.socket, stagingRoot: join(paths.workspace, "staging"),
@@ -86,7 +91,8 @@ test("real daemon/UDS bounds tool results, compacts and drains queues, restores 
       await releaseSummarySync.promise;
     });
     assert.match(JSON.stringify(api.requests.at(-1)), /Session title:/);
-    reply(summary, "## Goal\nRead the evidence once.\n\nSession title: Evidence verification");
+    assert.match(JSON.stringify(api.requests.at(-1)), /Session summary:/);
+    reply(summary, "## Goal\nRead the evidence once.\n\nSession title: Evidence verification\nSession summary: The evidence is ready for verification.");
     const continuing = api.next();
     assert.equal(await Promise.race([summarySyncEntered.promise.then(() => "sync"), continuing.then(() => "model")]), "sync");
     assert.equal(store.snapshot().kernel.sessions["main"]?.compaction?.status, "running");
@@ -109,6 +115,10 @@ test("real daemon/UDS bounds tool results, compacts and drains queues, restores 
     assert.ok(session);
     assert.equal(session.compaction?.status, "succeeded");
     assert.equal(session.rootSession?.title, "Evidence verification");
+    assert.equal(session.rootSession?.titleSource, "compaction");
+    const named = presentSessions(store.snapshot().kernel, "main")[0];
+    assert.equal(named?.name, "Evidence verification");
+    assert.equal(named?.summary, "The evidence is ready for verification.");
     assert.ok(session.compaction.tokensAfter !== undefined);
     assert.ok(api.requests.every((request) => !JSON.stringify(request).includes("CANCELLED-")), "cancelled input never reaches a model request");
     assert.deepEqual(session.queue, { steering: [], followUp: [] });
@@ -134,6 +144,7 @@ test("real daemon/UDS bounds tool results, compacts and drains queues, restores 
     const restored = store.snapshot().kernel.sessions["main"];
     assert.ok(restored);
     assert.equal(restored.rootSession?.title, "Evidence verification");
+    assert.equal(restored.compactionSummary, "The evidence is ready for verification.");
     assert.equal(restored.rootSession?.pinned, true);
     await bridge!.dispatch({ action: "session.pin", sessionId: "main", pinned: false });
     await waitFor(() => presentSessions(store.snapshot().kernel, "main")[0]?.id === newer.sessionId, "unpinned session returns to normal order");
@@ -155,6 +166,7 @@ test("real daemon/UDS bounds tool results, compacts and drains queues, restores 
     assert.equal(daemon!.kernel.snapshot().sessions["main"]?.status, "idle");
     assert.equal(daemon!.kernel.snapshot().sessions["main"]?.compaction?.status, "aborted");
     assert.equal(daemon!.kernel.snapshot().sessions["main"]?.rootSession?.title, "Evidence verification");
+    assert.equal(daemon!.kernel.snapshot().sessions["main"]?.compactionSummary, "The evidence is ready for verification.");
     assert.equal(events.filter((event) => event.type === "runtime.error").length, 0);
     assert.equal(api.requests.length, requestsBeforeAbort, "abort must not start a continuation request");
     assert.equal(bridge!.bootstrap().connection.phase, "connected");
@@ -218,7 +230,17 @@ test("a manual compaction does not hold back the desktop connection, and Stop en
     await waitFor(() => daemon!.kernel.snapshot().sessions["main"]?.status === "idle", "idle after Stop");
     assert.equal(api.requests.length, requestsBeforeAbort, "Stop must not start another model request");
 
-    assert.equal(store.snapshot().kernel.sessions["main"]?.rootSession?.title, "My project");
+    const renamed = presentSessions(store.snapshot().kernel, "main")[0];
+    assert.equal(renamed?.name, "My project");
+    assert.equal(renamed?.summary, "Summarize the demo project status in two sentences.");
+    const compactRenamed = bridge.dispatch({ action: "compact", sessionId: "main" });
+    const updatedSummary = await api.next();
+    assert.match(JSON.stringify(api.requests.at(-1)), /Session summary:/);
+    assert.doesNotMatch(JSON.stringify(api.requests.at(-1)), /Session title:/);
+    reply(updatedSummary, "Session title: A model suggestion\nSession summary: The project is on track.");
+    await compactRenamed;
+    await waitFor(() => presentSessions(store.snapshot().kernel, "main")[0]?.summary === "The project is on track.", "summary after rename");
+    assert.equal(presentSessions(store.snapshot().kernel, "main")[0]?.name, "My project");
     assert.equal(bridge.bootstrap().connection.attempt, 0);
     assert.deepEqual(api.errors, []);
   } finally {

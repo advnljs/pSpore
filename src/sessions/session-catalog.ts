@@ -1,7 +1,7 @@
 import { readFile, readdir, realpath, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { RootSessionMetadata } from "../domain/runtime.js";
+import type { RootSessionMetadata, RootSessionTitleSource } from "../domain/runtime.js";
 import { atomicWriteJson } from "../storage/atomic.js";
 import { resolveSessionFile } from "./session-file.js";
 
@@ -9,7 +9,7 @@ export interface RootSessionRecord extends RootSessionMetadata {
   id: string;
   sessionFile: string;
   cwd: string;
-  titleSource: "default" | "user" | "prompt" | "compaction";
+  titleSource: RootSessionTitleSource;
 }
 
 interface SessionCatalogFile {
@@ -308,14 +308,6 @@ function titleFromPrompt(value: string): string {
   const normalized = value.replace(/\s+/g, " ").replace(/[\u0000-\u001f\u007f]/g, "").trim();
   if (!normalized) return "";
   return truncateTitle(normalized);
-}
-
-/** Last explicit title wins when Pi includes an older summary in a split turn. */
-export function titleFromCompaction(summary: string): string | undefined {
-  const explicit = [...summary.matchAll(/^\s*(?:#{1,6}\s+)?\*{0,2}Session title\*{0,2}[:：]\*{0,2}[ \t]*(\S[^\r\n]*)/gim)].at(-1)?.[1];
-  const goal = /^#{1,6}[ \t]+(?:Goal|目标)[ \t]*\r?\n(?:[ \t]*\r?\n)*([^\r\n#][^\r\n]*)/im.exec(summary)?.[1];
-  const title = (explicit ?? goal)?.replace(/^\s*[-*]\s+/, "").replace(/^[*`"“]+|[*`"”]+$/g, "");
-  return title ? titleFromPrompt(title) || undefined : undefined;
 }
 
 function truncateTitle(title: string): string {

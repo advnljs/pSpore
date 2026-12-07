@@ -85,8 +85,10 @@ export interface RuntimeCompaction {
     tokensAfter?: number;
     error?: string;
 }
+export type RootSessionTitleSource = "default" | "user" | "prompt" | "compaction";
 export interface RootSessionMetadata {
     title: string;
+    titleSource?: RootSessionTitleSource;
     pinned?: boolean;
     createdAt: string;
     updatedAt: string;
@@ -114,8 +116,10 @@ export interface SessionMetadata {
     };
     /** Total transcript messages the daemon holds, independent of what is sent. */
     messageCount: number;
-    /** First user text, so a session can be titled without its transcript. */
+    /** Opening message preview, available without fetching the transcript. */
     firstUserText?: string;
+    /** One-line preview from the latest completed compaction. */
+    compactionSummary?: string;
     queue: RuntimeQueueSnapshot;
     /** Changes on every queue mutation, including removal of identical text. */
     queueRevision?: number;

@@ -1,5 +1,9 @@
 # Module: Interface and Protocol
 
+## 2026-12-07 会话列表快照
+
+`rootSession.titleSource` 和 `compactionSummary` 是 v1 快照的可选字段。前者区分已命名会话与旧目录中的首条消息标题，后者最多 200 个 UTF-16 单元。客户端可在不读取完整历史的情况下更新会话列表。
+
 成功新建或更新计划任务后，Daemon 发出带可选 `jobsChanged: true` 的 `daemon.state`。桌面据此重新请求 `jobs.list`，旧客户端可继续处理原有后台状态字段。
 
 ## 2026-12-04 会话元数据命令

@@ -52,6 +52,7 @@ import { ArticlePreviewBus, type ArticleDraft } from "../articles/preview.js";
 import { publishedArticleValue } from "../articles/publish.js";
 import type { AutoCompactionConfig } from "../config/config.js";
 import type { SessionSkill } from "../plugins/types.js";
+import { summaryFromCompaction } from "../sessions/compaction-metadata.js";
 import { ensureSessionAppendBoundary, resolveSessionFile } from "../sessions/session-file.js";
 import { toolInputText } from "../ui/shared/activity.js";
 import { boundToolResult, estimateTextTokens } from "./context-budget.js";
@@ -86,7 +87,7 @@ export interface PiRuntimeAdapterOptions {
   idFactory?: IdFactory;
   autoCompaction?: AutoCompactionConfig;
   sessionNaming?: {
-    isAutomatic(sessionId: SessionId): boolean;
+    fields(sessionId: SessionId): "summary" | "title-and-summary" | undefined;
     saveFromSummary(sessionId: SessionId, summary: string): Promise<void>;
   };
 }
@@ -132,14 +133,17 @@ interface SessionRecord {
    */
   streaming: { id: string; role: string; text: string; thinking: string; startedAt: string } | undefined;
   itemSequence: number;
-  /** Cached session title source; "" means "the first user message is empty". */
+  /** Cached opening message; "" means "the first user message is empty". */
   firstUserText: string | undefined;
+  compactionSummary: string | undefined;
 }
 
 type BranchMessageEntry = { type: "message"; id: string; message: unknown };
 const CONTEXT_RESUME_MESSAGE = "pspore-context-resume";
 const COMPACTION_TITLE_INSTRUCTIONS = "In addition to the regular summary, include a single line `Session title: <title>`. "
-  + "Write a concise title for the main task in the user's language. Omit credentials and private identifiers.";
+  + "Write a concise title for the main task in the user's language.";
+const COMPACTION_PREVIEW_INSTRUCTIONS = "Add a separate line `Session summary: <one sentence>` for the session list. "
+  + "Use the user's language and briefly describe the task and its current state. Omit credentials and private identifiers from both display fields.";
 
 export class PiRuntimeAdapter implements AgentRuntimePort {
   readonly #agentDir: string;
@@ -468,6 +472,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       ...(session.model ? { context: this.#contextUsage(record) } : {}),
       messageCount: entries.length,
       ...(firstUserText === undefined ? {} : { firstUserText }),
+      ...(record.compactionSummary === undefined ? {} : { compactionSummary: record.compactionSummary }),
       queue: {
         steering: [...record.queue.steering],
         followUp: [...record.queue.followUp],
@@ -581,11 +586,9 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   #firstUserText(record: SessionRecord, entries: readonly BranchMessageEntry[]): string | undefined {
     if (record.firstUserText !== undefined) return record.firstUserText || undefined;
     const first = entries.find((entry) => asRecord(entry.message)["role"] === "user");
-    // Nothing is cached until a user message exists: a session snapshotted at
-    // creation has none yet, and caching that absence would leave it untitled
-    // for the rest of its life.
+    // A snapshot at session creation must not cache the absence of a message.
     if (!first) return undefined;
-    // Only ever used as a session title, so it never needs the whole message.
+    // List previews only need the opening text.
     const text = messageText(first.message).trim().slice(0, 200);
     record.firstUserText = text;
     return text || undefined;
@@ -650,6 +653,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       streaming: undefined,
       itemSequence: 0,
       firstUserText: undefined,
+      compactionSummary: undefined,
     };
     this.#sessions.set(spec.sessionId, record);
     this.#bind(record, runtime.session, false);
@@ -778,6 +782,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
           try {
             await this.#syncSession(record);
             await this.#sessionNaming?.saveFromSummary(sessionId, compactionEntry.summary);
+            record.compactionSummary = summaryFromCompaction(compactionEntry.summary) ?? record.compactionSummary;
           } catch (error) {
             // Pi reports exceptions from extension handlers and continues. The
             // adapter must carry this failure into its completion event and RPC.
@@ -876,6 +881,12 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     record.syncedLeafId = session.sessionManager.getLeafId();
     record.streaming = undefined;
     record.firstUserText = undefined;
+    record.compactionSummary = undefined;
+    for (const entry of session.sessionManager.getBranch().reverse()) {
+      if (entry.type !== "compaction") continue;
+      record.compactionSummary = summaryFromCompaction(entry.summary);
+      if (record.compactionSummary !== undefined) break;
+    }
     record.livePrompts = { steering: [], followUp: [] };
     record.queuedPrompts = new WeakMap();
     record.startingPrompt = undefined;
@@ -1190,8 +1201,13 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   }
 
   async #compact(record: SessionRecord, instructions?: string): Promise<void> {
-    const focus = this.#sessionNaming?.isAutomatic(record.spec.sessionId)
-      ? [instructions, COMPACTION_TITLE_INSTRUCTIONS].filter(Boolean).join("\n\n")
+    const fields = this.#sessionNaming?.fields(record.spec.sessionId);
+    const focus = fields
+      ? [
+          instructions,
+          fields === "title-and-summary" ? COMPACTION_TITLE_INSTRUCTIONS : undefined,
+          COMPACTION_PREVIEW_INSTRUCTIONS,
+        ].filter(Boolean).join("\n\n")
       : instructions;
     await record.runtime.session.compact(focus);
     if (record.compactionSyncError) throw record.compactionSyncError;

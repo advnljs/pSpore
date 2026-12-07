@@ -14,6 +14,7 @@ import {
   kernelMetrics,
   listTime,
   presentSessions,
+  rootSessionName,
   selectedAgent as findSelectedAgent,
   shortId,
   terminalAgentStatus,
@@ -109,8 +110,8 @@ let settleTimer: number | undefined;
 interface SessionRowView {
   node: HTMLElement;
   select: HTMLButtonElement;
-  idText: Text;
-  title: HTMLElement;
+  name: HTMLElement;
+  summary: HTMLElement;
   status: HTMLElement;
   time: HTMLTimeElement;
   pinMark: HTMLElement;
@@ -1688,20 +1689,20 @@ function createSessionRow(sessionId: string): SessionRowView {
     render();
   });
   const copy = element("span", "session-copy");
-  const strong = element("strong");
-  const idText = document.createTextNode("");
+  const primary = element("span", "session-primary");
+  const name = element("strong", "session-name");
   const time = element("time", "session-time") as HTMLTimeElement;
   const pinMark = element("span", "session-pin-mark");
   pinMark.textContent = "📌";
   pinMark.title = t("已置顶");
   pinMark.hidden = true;
-  const title = element("small");
+  const summary = element("small", "session-summary");
   const status = element("span", "session-status-mark");
-  strong.append(idText, pinMark);
-  copy.append(strong, title);
+  primary.append(name, pinMark);
+  copy.append(primary, summary);
   select.append(element("i", "node-dot"), copy, status);
   node.append(select);
-  return { node, select, idText, time, title, status, pinMark, signature: "" };
+  return { node, select, name, summary, time, status, pinMark, signature: "" };
 }
 
 function updateSessionRow(row: SessionRowView, session: SessionListItem, connected: boolean, exists: boolean): void {
@@ -1730,7 +1731,7 @@ function updateSessionRow(row: SessionRowView, session: SessionListItem, connect
   remove.classList.toggle("armed", armed);
   remove.disabled = !connected;
   remove.textContent = armed ? t("确认删除") : "✕";
-  const label = shortId(session.id);
+  const label = session.name ?? shortId(session.id);
   remove.title = armed ? t("确认删除会话 {label}（包括聊天记录）", { label }) : t("删除会话 {label}", { label });
   remove.setAttribute("aria-label", remove.title);
 }
@@ -1756,7 +1757,8 @@ function createSessionActions(sessionId: string): NonNullable<SessionRowView["ac
       return;
     }
     disarmSessionDeletion();
-    void perform(t("删除会话 {label}", { label: shortId(sessionId) }), { action: "session.delete", sessionId });
+    const root = store.snapshot().kernel.sessions[sessionId]?.rootSession;
+    void perform(t("删除会话 {label}", { label: rootSessionName(root) ?? shortId(sessionId) }), { action: "session.delete", sessionId });
   });
   node.append(rename, pin, remove);
   return { node, rename, pin, remove };
@@ -1766,7 +1768,7 @@ function openSessionRename(sessionId: string): void {
   const root = store.snapshot().kernel.sessions[sessionId]?.rootSession;
   if (!root || elements.sessionRenameDialog.open) return;
   renamingSessionId = sessionId;
-  elements.sessionRenameInput.value = root.title;
+  elements.sessionRenameInput.value = rootSessionName(root) ?? "";
   elements.sessionRenameError.hidden = true;
   elements.sessionRenameDialog.showModal();
   elements.sessionRenameInput.select();
@@ -1817,15 +1819,17 @@ function disarmSessionDeletion(): void {
 }
 
 function updateSessionButton(row: SessionRowView, session: SessionListItem): void {
-  const { id, title, status, depth, selected, active, createdAt } = session;
+  const { id, name, summary, status, depth, selected, active, createdAt } = session;
   row.select.className = `session-item ${status}${selected ? " selected" : ""}`;
   row.select.disabled = !active;
   row.select.dataset["depth"] = String(depth);
   row.select.style.setProperty("--session-depth", String(depth));
-  row.idText.data = shortId(id);
+  row.name.textContent = name ?? shortId(id);
+  row.name.title = name ?? id;
   row.pinMark.hidden = session.pinned !== true;
-  row.title.textContent = title;
-  row.title.title = title;
+  row.summary.textContent = summary ?? "";
+  row.summary.title = summary ?? "";
+  row.summary.hidden = !summary;
   row.status.textContent = status;
   if (createdAt === undefined) {
     row.time.remove();
@@ -1839,9 +1843,10 @@ function updateSessionButton(row: SessionRowView, session: SessionListItem): voi
 function renderConversation(snapshot: DesktopStoreSnapshot): void {
   const session = snapshot.kernel.sessions[snapshot.selectedSessionId];
   const child = selectedAgent(snapshot);
+  const name = rootSessionName(session?.rootSession) ?? shortId(snapshot.selectedSessionId);
   elements.sessionTitle.textContent = child
     ? `${shortId(child.id)} · ${child.objective}`
-    : session?.rootSession?.title ?? (snapshot.selectedSessionId === "main" ? "main" : shortId(snapshot.selectedSessionId));
+    : name;
   // A long title is cut to one line; the whole of it stays a hover away.
   elements.sessionTitle.title = elements.sessionTitle.textContent ?? "";
   const status = session?.status ?? (child?.status ?? "idle");
@@ -1853,7 +1858,7 @@ function renderConversation(snapshot: DesktopStoreSnapshot): void {
   elements.modelName.textContent = session?.model
     ? `${session.model.provider}/${session.model.model}` : canSend ? t("未配置模型") : "";
   elements.composerInput.placeholder = canSend
-    ? t("向 {value} 发送消息…", { value: child?.id ?? shortId(snapshot.selectedSessionId) })
+    ? t("向 {value} 发送消息…", { value: child?.id ?? name })
     : t("可以先写草稿，连接后即可发送…");
   const connected = snapshot.stableConnection.phase === "connected";
   elements.send.disabled = !canSend || submittingDraft || changingLanguage;

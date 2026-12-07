@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 
-import { SessionCatalog, titleFromCompaction } from "../../src/sessions/session-catalog.js";
+import { summaryFromCompaction, titleFromCompaction } from "../../src/sessions/compaction-metadata.js";
+import { SessionCatalog } from "../../src/sessions/session-catalog.js";
 
 const cleanups: string[] = [];
 
@@ -48,6 +49,9 @@ test("uses the summary's title or goal and keeps an explicit rename through comp
   assert.equal(titleFromCompaction("## Goal\r\n\r\n- 核对任务状态\r\n\r\n## Progress"), "核对任务状态");
   assert.equal(titleFromCompaction("Session title: Older task\n\n**Session title:** New task"), "New task");
   assert.equal(titleFromCompaction("Session title: " + "😀".repeat(45)), "😀".repeat(35) + "…");
+  assert.equal(summaryFromCompaction("## Goal\n- 核对任务状态\n\n## Progress"), "核对任务状态");
+  assert.equal(summaryFromCompaction("Session summary: Old recap\n**Session summary:** New recap"), "New recap");
+  assert.equal(summaryFromCompaction("Session summary: " + "😀".repeat(101)), "😀".repeat(99) + "…");
   await catalog.updateMetadata("main", { title: "Summary title", source: "compaction" });
   await Promise.all([
     catalog.updateMetadata("main", { title: "My own title", source: "user" }),

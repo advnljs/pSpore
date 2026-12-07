@@ -286,13 +286,6 @@ function titleFromPrompt(value) {
         return "";
     return truncateTitle(normalized);
 }
-/** Last explicit title wins when Pi includes an older summary in a split turn. */
-export function titleFromCompaction(summary) {
-    const explicit = [...summary.matchAll(/^\s*(?:#{1,6}\s+)?\*{0,2}Session title\*{0,2}[:：]\*{0,2}[ \t]*(\S[^\r\n]*)/gim)].at(-1)?.[1];
-    const goal = /^#{1,6}[ \t]+(?:Goal|目标)[ \t]*\r?\n(?:[ \t]*\r?\n)*([^\r\n#][^\r\n]*)/im.exec(summary)?.[1];
-    const title = (explicit ?? goal)?.replace(/^\s*[-*]\s+/, "").replace(/^[*`"“]+|[*`"”]+$/g, "");
-    return title ? titleFromPrompt(title) || undefined : undefined;
-}
 function truncateTitle(title) {
     if (title.length <= 72)
         return title;
