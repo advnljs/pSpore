@@ -52,6 +52,9 @@ test("uses the summary's title or goal and keeps an explicit rename through comp
   assert.equal(summaryFromCompaction("## Goal\n- 核对任务状态\n\n## Progress"), "核对任务状态");
   assert.equal(summaryFromCompaction("Session summary: Old recap\n**Session summary:** New recap"), "New recap");
   assert.equal(summaryFromCompaction("Session summary: " + "😀".repeat(101)), "😀".repeat(99) + "…");
+  const splitTurn = "## Original Request\n核对任务状态\n\n## Early Progress\n- 验证了两项计划";
+  assert.equal(titleFromCompaction(splitTurn), "核对任务状态");
+  assert.equal(summaryFromCompaction(splitTurn), "验证了两项计划");
   await catalog.updateMetadata("main", { title: "Summary title", source: "compaction" });
   await Promise.all([
     catalog.updateMetadata("main", { title: "My own title", source: "user" }),

@@ -238,15 +238,18 @@ test("a manual compaction does not hold back the desktop connection, and Stop en
     assert.match(JSON.stringify(api.requests.at(-1)), /Session summary:/);
     assert.doesNotMatch(JSON.stringify(api.requests.at(-1)), /Session title:/);
     reply(updatedSummary, "Session title: A model suggestion\nSession summary: The project is on track.");
-    await compactRenamed;
+    // With this small keep budget Pi also summarizes the prefix of the split turn.
+    const prefix = await within(Promise.race([api.next(), compactRenamed.then(() => undefined)]), "split-turn summary", 10_000);
+    if (prefix) reply(prefix, "## Original Request\nSummarize the demo project status.\n\n## Early Progress\nVerified the demo status.");
+    await within(compactRenamed, "named session compaction", 10_000);
     await waitFor(() => presentSessions(store.snapshot().kernel, "main")[0]?.summary === "The project is on track.", "summary after rename");
     assert.equal(presentSessions(store.snapshot().kernel, "main")[0]?.name, "My project");
     assert.equal(bridge.bootstrap().connection.attempt, 0);
     assert.deepEqual(api.errors, []);
   } finally {
     await bridge?.stop();
-    await daemon?.stop();
     await api.close();
+    await daemon?.stop();
     await rm(home, { recursive: true, force: true });
   }
 });
