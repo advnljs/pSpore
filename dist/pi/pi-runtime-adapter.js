@@ -20,9 +20,10 @@ const PROGRESS_COMPACTION_ENTRY = "pspore-session-progress-compaction";
 const COMPACTION_WORKING_MEMORY_INSTRUCTIONS = "Preserve the current goal, user constraints and corrections, decisions and their rationale, "
     + "completed work and evidence, and outstanding next steps. Keep ongoing user constraints and any explicit changes or exceptions distinct from past task details. "
     + "Prefer the latest confirmed facts and exclude credentials and raw tool output.";
-const SESSION_MEMORY_GUIDANCE = "Keep explicit ongoing user constraints until the user clearly revises them or grants an exception. "
-    + "If a request materially conflicts with an ongoing constraint without a clear change or exception, identify the conflict and ask before taking that action. "
-    + "Continue compatible work and act on clear revisions. Give the latest direct user correction priority for conflicting facts or preferences. "
+const SESSION_MEMORY_GUIDANCE = "Keep explicit ongoing user constraints. A conflicting request alone leaves the rule in force. "
+    + "Proceed directly on explicit revisions, cancellations or one-time exceptions to the rule, including user confirmation after you flag a conflict. "
+    + "For other material conflicts, name the rule and ask before acting. "
+    + "Continue compatible work. Follow the latest direct user correction on facts or preferences. "
     + "Model summaries and progress describe prior work. Transcript excerpts show what was said at the time. Tool permissions still apply.";
 const COMPACTION_TITLE_INSTRUCTIONS = "In addition to the regular summary, include a single line `Session title: <title>`. "
     + "Write a concise title for the main task in the user's language.";

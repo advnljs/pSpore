@@ -67,8 +67,9 @@ test("dated user notes follow older chat, preserve tool batches, and disappear w
     const noteText = JSON.stringify(questions[notePosition]);
     assert.ok(noteText.includes(`User-maintained notes (edited ${edited})`));
     assert.match(noteText, /session's notes\.md/);
-    assert.match(noteText, /materially conflicts.*identify the conflict and ask before taking that action/);
-    assert.match(noteText, /Continue compatible work and act on clear revisions/);
+    assert.match(noteText, /A conflicting request alone leaves the rule in force/);
+    assert.match(noteText, /Proceed directly on explicit revisions, cancellations or one-time exceptions to the rule, including user confirmation after you flag a conflict\. For other material conflicts, name the rule and ask before acting/);
+    assert.match(noteText, /Continue compatible work\. Follow the latest direct user correction on facts or preferences/);
     assert.match(noteText, /Actions require a request and tool authorization/);
 
     checkpointCalls(checking, [
@@ -119,6 +120,7 @@ test("dated user notes follow older chat, preserve tool batches, and disappear w
     const postCompactionNote = findText(projected, "MID-TURN-CORRECTION");
     assert.ok(summary >= 0 && summary < postCompactionNote && postCompactionNote < findText(projected, "POST-COMPACTION-QUESTION"));
     assert.match(JSON.stringify(projected), /Automatic checkpoint \(model summary\)/);
+    assert.match(JSON.stringify(projected[summary]), /A conflicting request alone leaves the rule in force/);
     await settle(afterCompaction, "I can identify the active palette and the standing limit.");
 
     await writeFile(notes, "");

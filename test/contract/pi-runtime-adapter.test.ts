@@ -715,6 +715,8 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     const afterFirst = await observation(adapter, "main");
     assert.match(afterFirst, /pending-verification-one/);
     assert.match(afterFirst, /corrected-role-one/);
+    assert.match(afterFirst, /A conflicting request alone leaves the rule in force/);
+    assert.match(afterFirst, /explicit revisions, cancellations or one-time exceptions to the rule, including user confirmation after you flag a conflict/);
     assert.equal(afterFirst.split(nextStep).length - 1, 1);
     assert.doesNotMatch(afterFirst, /synthetic-short-password|another-synthetic-secret/);
     await observation(adapter, "main");
