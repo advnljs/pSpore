@@ -39,7 +39,7 @@ export function createMemoryTools(sessionId, memory) {
         name: "memory_curate",
         label: "Curate Memory",
         description: [
-            "Curate durable cross-session facts in MEMORY.md. Keep one-off details in the session. Read MEMORY.md for the current SHA-256. entryId is the pSpore-memory-entry hash.",
+            "Curate durable cross-session facts and preferences in MEMORY.md on the turn the user asks to remember them. Keep one-off details in the session. Read MEMORY.md for the exact current SHA-256. Use replace for corrections to an existing entry. entryId is the pSpore-memory-entry hash.",
             "Default add takes fact and sources. Replace also needs entryId. Remove takes entryId only.",
             "Sources are session:ID, run:ID or file:workspace/path.md. On replace, merge sources by default or set replaceSources.",
         ].join(" "),

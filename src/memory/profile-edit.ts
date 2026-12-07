@@ -4,8 +4,11 @@ import { basename, dirname, join, relative } from "node:path";
 import { atomicWriteTarget, localPathKey } from "../platform/local-filesystem.js";
 import { existingRealPath, USER_MEMORY_FILE } from "./memory-paths.js";
 
-export const PROFILE_EDIT_GUIDANCE = "Use session_checkpoint to save working facts in this session's progress, including details needed later in the session. "
-  + "Use memory_curate to save durable facts in MEMORY.md. If the user wants a profile change, ask them to name USER.md so the edit can be confirmed.";
+export function profileEditGuidance(sessionId: string): string {
+  return "A request to remember across sessions already selects MEMORY.md. Read MEMORY.md and call memory_curate in this turn. "
+    + `For facts from this conversation, use source session:${sessionId}. Replace the existing entry for a correction. `
+    + "For a new fact needed only in this session, call session_checkpoint with action append.";
+}
 
 export async function isUserProfileTarget(workspaceRoot: string, path: string, canonicalTarget: string): Promise<boolean> {
   const profile = join(workspaceRoot, USER_MEMORY_FILE);

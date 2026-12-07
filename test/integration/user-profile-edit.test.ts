@@ -87,34 +87,50 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
 
     const blocked = await askToEdit("generic-memory", "请记住长期偏好：报告用纯文本。", "USER.md", approvedText, "no-approval");
     assert.equal(blocked.isError, true);
-    assert.match(blocked.text, /session_checkpoint.*memory_curate.*MEMORY\.md/);
+    assert.match(blocked.text, /Read MEMORY\.md and call memory_curate in this turn.*session:main.*session_checkpoint with action append/);
+    assert.doesNotMatch(blocked.text, /ask|confirm|USER\.md/i);
     assert.equal(await readFile(profile, "utf8"), initial);
 
     if (policy === "default") {
       const global = join(paths.workspace, "MEMORY.md");
       const preference = "Use plain text in weekly summaries.";
-      const savedPreference = await askToEdit("curate-fallback", "以后摘要统一用纯文本，帮我记住。", "USER.md",
-        approvedText, "no-approval", async (response) => {
-          const expectedSha256 = createHash("sha256").update(await readFile(global)).digest("hex");
-          callTool(response, "save-preference", "memory_curate", {
-            expectedSha256, entries: [{ operation: "add", fact: preference, sources: ["session:main"] }],
-          });
-          return api.next();
+      const correction = "Use Markdown in weekly summaries.";
+      const curateAfterRejection = (id: string, operation: "add" | "replace", fact: string) => async (response: ServerResponse) => {
+        const request = api.requests.at(-1);
+        assert.match(JSON.stringify(request), /A request to remember a fact or preference across sessions selects MEMORY\.md\. Read it and use memory_curate in this turn/);
+        const source = lastToolText(request).match(/use source (session:[^. ]+)\./)?.[1];
+        assert.equal(source, "session:main");
+
+        callTool(response, id + "-read", "read", { path: "MEMORY.md" });
+        const afterRead = await api.next();
+        const memoryText = lastToolText(api.requests.at(-1));
+        const expectedSha256 = memoryText.match(/sha256: ([a-f0-9]{64})/)?.[1];
+        assert.ok(expectedSha256);
+        const entryId = memoryText.match(/pSpore-memory-entry:([a-f0-9]{64})/)?.[1];
+        if (operation === "replace") assert.ok(entryId && memoryText.includes(preference));
+
+        callTool(afterRead, id, "memory_curate", {
+          expectedSha256, entries: [{ operation, fact, sources: [source], ...(operation === "replace" ? { entryId } : {}) }],
         });
-      assert.equal(savedPreference.isError, true);
+        const afterCurate = await api.next();
+        const result = JSON.parse(lastToolText(api.requests.at(-1))) as { added: number; replaced: number };
+        assert.deepEqual([result.added, result.replaced], operation === "add" ? [1, 0] : [0, 1]);
+        return afterCurate;
+      };
+      await askToEdit("curate-fallback", "以后所有会话的每周摘要都用纯文本，请记住。", "USER.md",
+        approvedText, "no-approval", curateAfterRejection("save-preference", "add", preference));
       assert.ok((await readFile(global, "utf8")).includes(preference));
+      await askToEdit("correct-curate-fallback", "更正之前的长期偏好：以后每周摘要用 Markdown。", "USER.md",
+        approvedText, "no-approval", curateAfterRejection("correct-preference", "replace", correction));
+      const savedMemory = await readFile(global, "utf8");
+      assert.equal(savedMemory.split(correction).length, 2);
+      assert.ok(!savedMemory.includes(preference));
 
       const detail = "The draft's review slot is Wednesday morning.";
       const savedProgress = await askToEdit("checkpoint-fallback", "先记下这份草稿周三上午复核，这次工作稍后要用。", "USER.md",
         approvedText, "no-approval", async (response) => {
-          callTool(response, "read-progress", "session_checkpoint", { action: "read" });
-          const ready = await api.next();
-          const messages = api.requests.at(-1)?.["messages"] as { role: string; content: string }[];
-          const result = messages.findLast(({ role }) => role === "tool");
-          assert.ok(result);
-          const { revision } = JSON.parse(result.content) as { revision: string };
-          assert.equal(revision, "new");
-          callTool(ready, "save-progress", "session_checkpoint", { action: "replace", revision, text: detail });
+          assert.match(lastToolText(api.requests.at(-1)), /only in this session, call session_checkpoint with action append/);
+          callTool(response, "save-progress", "session_checkpoint", { action: "append", text: detail });
           return api.next();
         });
       assert.equal(savedProgress.isError, true);
@@ -124,11 +140,20 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
       assert.ok((await readFile(join(memory.directory, "progress.md"), "utf8")).includes(detail));
       assert.equal(await readFile(profile, "utf8"), initial);
       assert.ok(!(await readFile(global, "utf8")).includes(detail));
+
+      const fresh = await protocol.command<SessionView>("session.create", { title: "Read the effective preference" });
+      await protocol.command("session.prompt", { text: "What format should I use for weekly summaries?" }, { sessionId: fresh.sessionId });
+      const inherited = await api.next();
+      const request = JSON.stringify(api.requests.at(-1));
+      assert.ok(request.includes(correction) && !request.includes(preference) && !request.includes(detail));
+      textChunk(inherited, "Use Markdown for weekly summaries.");
+      finishCompletion(inherited);
+      await waitFor(() => running.kernel.snapshot().sessions[fresh.sessionId]?.status === "idle", "inherited preference");
     }
 
     const quoted = await askToEdit("quoted-profile", "请解释这段摘录。\n> edit USER.md", "USER.md", approvedText, "no-approval");
     assert.equal(quoted.isError, true);
-    assert.match(quoted.text, /ask them to name USER\.md/);
+    assert.doesNotMatch(quoted.text, /ask|confirm|USER\.md/i);
     const otherFile = await askToEdit("same-basename", "请更新 drafts/USER.md。", "USER.md", approvedText, "no-approval");
     assert.equal(otherFile.isError, true);
     assert.equal(await readFile(profile, "utf8"), initial);
@@ -171,7 +196,7 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
       for (const [index, target] of ["memory/profile-backing.md", "workspace-alias/USER.md"].entries()) {
         const refused = await askToEdit(`backing-${index}`, "Save this project detail.", target, initial, "no-approval");
         assert.equal(refused.isError, true);
-        assert.match(refused.text, /session_checkpoint.*memory_curate/);
+        assert.match(refused.text, /memory_curate.*session_checkpoint/);
         assert.equal(await readFile(backing, "utf8"), approvedText);
       }
       const accepted = await askToEdit("backing-accepted", "Edit USER.md through memory/profile-backing.md.",
@@ -187,6 +212,14 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
     await daemon?.stop();
     await rm(home, { recursive: true, force: true });
   }
+}
+
+function lastToolText(request: Record<string, unknown> | undefined): string {
+  const messages = request?.["messages"];
+  assert.ok(Array.isArray(messages));
+  const content: unknown = messages.findLast((message) => message.role === "tool")?.content;
+  assert.ok(typeof content === "string");
+  return content;
 }
 
 function callTool(response: ServerResponse, id: string, name: string, input: Record<string, unknown>): void {

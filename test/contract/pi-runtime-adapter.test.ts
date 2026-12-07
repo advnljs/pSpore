@@ -1302,9 +1302,9 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     await adapter.prompt("main", "Which profile should this report use?");
     await adapter.waitForIdle("main");
 
-    assert.match(systemPrompt, /durable facts once via memory_curate in MEMORY\.md/);
-    assert.match(systemPrompt, /Save facts needed later in this session to progress with session_checkpoint/);
-    assert.match(systemPrompt, /the user requests a profile change, use the edit approval for USER\.md/);
+    assert.match(systemPrompt, /remember a fact or preference across sessions selects MEMORY\.md\. Read it and use memory_curate in this turn\. Replace an existing entry when the user corrects it/);
+    assert.match(systemPrompt, /Use session_checkpoint append for new facts needed only in this session/);
+    assert.match(systemPrompt, /Direct requests to edit USER\.md follow its file approval/);
     assert.match(systemPrompt, /verified newer MEMORY\.md corrections over older USER\.md facts and name both sources/);
     assert.match(systemPrompt, /past tasks as history unless current evidence applies/);
     assert.match(tools.get("memory_append") ?? "", /sourced observation as history/);

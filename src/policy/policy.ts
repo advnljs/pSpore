@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import type { PermissionMode, PermissionRule } from "../config/config.js";
 import type { ToolAuthorizationRequest } from "../domain/runtime.js";
 import { USER_MEMORY_FILE } from "../memory/memory-paths.js";
-import { isUserProfileTarget, namesUserProfile, PROFILE_EDIT_GUIDANCE } from "../memory/profile-edit.js";
+import { isUserProfileTarget, namesUserProfile, profileEditGuidance } from "../memory/profile-edit.js";
 import { resolveEditPath, type ResolvedEditPath } from "../platform/edit-path.js";
 import { localAbsolutePathComparison, localPathKey } from "../platform/local-filesystem.js";
 import { shellHostPolicy } from "../shell/host-policy.js";
@@ -113,7 +113,7 @@ export class PolicyEngine {
     }
     if (profileTargetNamed !== undefined) {
       if (explicit === "deny" || (this.#mode === "deny" && explicit === undefined)) return { ...classified, decision: "deny" };
-      if (!profileTargetNamed) return { ...classified, decision: "deny", denialReason: PROFILE_EDIT_GUIDANCE };
+      if (!profileTargetNamed) return { ...classified, decision: "deny", denialReason: profileEditGuidance(request.sessionId) };
       // Even an explicit file permission does not confirm this proposed profile write.
       return { ...classified, decision: "ask" };
     }
