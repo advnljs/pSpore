@@ -19,6 +19,7 @@ const CONTEXT_RESUME_MESSAGE = "pspore-context-resume";
 const WORKING_MEMORY_ENTRY = "pspore-session-working-memory";
 const SESSION_NOTES_MESSAGE = "pspore-session-user-notes";
 const SESSION_EVIDENCE_MESSAGE = "pspore-session-evidence";
+const SESSION_PROGRESS_MESSAGE = "pspore-session-progress";
 const PROGRESS_COMPACTION_ENTRY = "pspore-session-progress-compaction";
 const COMPACTION_WORKING_MEMORY_INSTRUCTIONS = "Preserve the current goal, user constraints and corrections, decisions and their rationale, "
     + "completed work and evidence, and outstanding next steps. Keep ongoing user constraints and any explicit changes or exceptions distinct from past task details. "
@@ -689,13 +690,13 @@ export class PiRuntimeAdapter {
                         return { text: "" };
                     return checkpointForCompaction(snapshot, compaction, savedCheckpoint);
                 };
-                const cacheWorkingMemoryEstimate = (workingState, notes, excerpts = "") => {
-                    const memoryMessage = workingState && currentCompaction ? convertToLlm([{
-                            role: "compactionSummary", summary: workingState, tokensBefore: currentCompaction.tokensBefore,
+                const cacheWorkingMemoryEstimate = (checkpoint, notes, progress, excerpts = "") => {
+                    const memoryMessage = checkpoint && currentCompaction ? convertToLlm([{
+                            role: "compactionSummary", summary: checkpoint, tokensBefore: currentCompaction.tokensBefore,
                             timestamp: Date.parse(currentCompaction.timestamp),
                         }])[0] : undefined;
-                    this.#workingMemoryEstimate.set(sessionManager, estimateTextTokens(memoryMessage ? messageText(memoryMessage) : workingState)
-                        + estimateTextTokens(notes) + estimateTextTokens(excerpts));
+                    this.#workingMemoryEstimate.set(sessionManager, estimateTextTokens(memoryMessage ? messageText(memoryMessage) : checkpoint)
+                        + estimateTextTokens(notes) + estimateTextTokens(progress) + estimateTextTokens(excerpts));
                 };
                 const reserveEvidence = async () => {
                     if (!currentCompaction || !canProjectHistory)
@@ -709,8 +710,9 @@ export class PiRuntimeAdapter {
                 };
                 const refreshWorkingMemoryEstimate = async (workingMemory) => {
                     const snapshot = await loadWorkingMemory(workingMemory);
-                    const workingState = sessionWorkingContext(snapshot, checkpointForProgress(snapshot), await reserveEvidence());
-                    cacheWorkingMemoryEstimate(workingState, sessionUserNotes(snapshot, !workingState)?.content ?? "");
+                    const checkpoint = sessionCheckpointContext(checkpointForProgress(snapshot), await reserveEvidence());
+                    const notes = sessionUserNotes(snapshot, !checkpoint);
+                    cacheWorkingMemoryEstimate(checkpoint, notes?.content ?? "", sessionProgressContext(snapshot, !checkpoint && !notes));
                 };
                 if (memory) {
                     pi.on("session_start", () => refreshWorkingMemoryEstimate(memory));
@@ -723,7 +725,9 @@ export class PiRuntimeAdapter {
                         const reservedEvidence = await reserveEvidence();
                         const record = boundRecord();
                         const commandId = record?.activePromptIds.at(-1);
-                        const user = messages.findLast((message) => message.role === "user");
+                        const currentWork = providerMessages.findLast((message) => message.role === "user"
+                            || (message.role === "custom" && message.customType === CONTEXT_RESUME_MESSAGE));
+                        const user = currentWork?.role === "user" ? currentWork : undefined;
                         let originalEvidence = "";
                         if (reservedEvidence && currentCompaction && evidence && user && commandId && record?.userInput
                             && !automatic.cleared && !snapshot.progress?.cleared
@@ -744,32 +748,26 @@ export class PiRuntimeAdapter {
                         else {
                             promptEvidence = undefined;
                         }
-                        const workingState = sessionWorkingContext(snapshot, automatic, reservedEvidence);
-                        const notes = sessionUserNotes(snapshot, !workingState);
-                        cacheWorkingMemoryEstimate(workingState, notes?.content ?? "", originalEvidence);
+                        const checkpoint = sessionCheckpointContext(automatic, reservedEvidence);
+                        const notes = sessionUserNotes(snapshot, !checkpoint);
+                        const progress = sessionProgressContext(snapshot, !checkpoint && !notes);
+                        cacheWorkingMemoryEstimate(checkpoint, notes?.content ?? "", progress, originalEvidence);
                         let projected;
                         let notesStart;
                         if (summary?.role === "compactionSummary") {
-                            projected = workingState ? providerMessages.with(index, { ...summary, summary: workingState })
+                            projected = checkpoint ? providerMessages.with(index, { ...summary, summary: checkpoint })
                                 : providerMessages.filter((_, position) => position !== index);
-                            notesStart = workingState ? index + 1 : index;
+                            notesStart = checkpoint ? index + 1 : index;
                         }
                         else {
-                            projected = workingState ? [
-                                { role: "custom", customType: WORKING_MEMORY_ENTRY, content: workingState, display: false,
+                            projected = checkpoint ? [
+                                { role: "custom", customType: WORKING_MEMORY_ENTRY, content: checkpoint, display: false,
                                     timestamp: messages[0]?.timestamp ?? this.#clock().getTime() }, ...providerMessages,
                             ] : providerMessages;
-                            notesStart = workingState ? 1 : 0;
+                            notesStart = checkpoint ? 1 : 0;
                         }
                         projected = insertSessionNotes(projected, notes, notesStart);
-                        if (user && originalEvidence) {
-                            // Project beside the actual user message, outside committed history
-                            // and tool call/result groups, so earlier requests share a prefix.
-                            projected = projected.toSpliced(projected.lastIndexOf(user), 0, {
-                                role: "custom", customType: SESSION_EVIDENCE_MESSAGE, content: originalEvidence, display: false, timestamp: user.timestamp,
-                            });
-                        }
-                        return { messages: projected };
+                        return { messages: insertTurnContext(projected, currentWork, originalEvidence, progress) };
                     });
                     pi.on("session_before_compact", async ({ preparation }) => {
                         const snapshot = await loadWorkingMemory(memory);
@@ -1463,18 +1461,34 @@ export class PiRuntimeAdapter {
         };
     }
 }
-function sessionWorkingContext({ progress }, automatic, reserveEvidence) {
+function sessionCheckpointContext(automatic, reserveEvidence) {
     const automaticLabel = automatic.fileSource ? "Session checkpoint (checkpoint.md)" : "Automatic checkpoint (model summary)";
-    const checkpoint = boundCheckpointContext(escapeMemoryBoundary(automatic.text), automatic.updatedAt ? `${automaticLabel} · ${automatic.updatedAt}` : automaticLabel, reserveEvidence);
-    const sections = [
-        { label: automaticLabel, text: checkpoint, updatedAt: automatic.updatedAt },
-        { label: `Working checkpoint (revision ${progress?.revision ?? "new"}) · progress.md`,
-            text: progress?.cleared ? "Cleared. Save new progress only from current user instructions or newly verified work." : progress?.text,
-            updatedAt: progress?.updatedAt },
-    ].filter(({ text }) => text).sort((left, right) => (left.updatedAt ?? "").localeCompare(right.updatedAt ?? ""));
-    if (!sections.length)
+    const label = automatic.updatedAt ? `${automaticLabel} · ${automatic.updatedAt}` : automaticLabel;
+    const checkpoint = boundCheckpointContext(escapeMemoryBoundary(automatic.text), label, reserveEvidence);
+    return checkpoint ? `${SESSION_MEMORY_GUIDANCE}\n\n${label}\n${checkpoint}` : "";
+}
+function sessionProgressContext({ progress }, includeGuidance) {
+    if (!progress?.text && !progress?.cleared)
         return "";
-    return [SESSION_MEMORY_GUIDANCE, ...sections.map(({ label, text, updatedAt }) => `${label}${updatedAt ? ` · ${updatedAt}` : ""}\n${escapeMemoryBoundary(text ?? "")}`)].join("\n\n");
+    const label = `Working checkpoint (revision ${progress.revision}) · progress.md${progress.updatedAt ? ` · ${progress.updatedAt}` : ""}`;
+    const text = progress.cleared ? "Cleared. Save new progress only from current user instructions or newly verified work."
+        : escapeMemoryBoundary(progress.text);
+    const authority = "Current progress from disk. Earlier tool replies reflect their own revisions. Follow current user instructions and give direct corrections and user-maintained notes priority over conflicting progress.";
+    return `${includeGuidance ? `${SESSION_MEMORY_GUIDANCE}\n\n` : ""}${label}\n${authority}\n${text}`;
+}
+function insertTurnContext(messages, anchor, excerpts, progress) {
+    const timestamp = anchor?.timestamp ?? messages.at(-1)?.timestamp ?? 0;
+    const current = [];
+    if (excerpts)
+        current.push({ role: "custom", customType: SESSION_EVIDENCE_MESSAGE, content: excerpts, display: false, timestamp });
+    if (progress)
+        current.push({ role: "custom", customType: SESSION_PROGRESS_MESSAGE, content: progress, display: false, timestamp });
+    if (!current.length)
+        return messages;
+    // Only project the latest progress near current work. Persisted history and
+    // complete tool call/result groups can be reused across model requests.
+    const index = anchor ? messages.lastIndexOf(anchor) : messages.length;
+    return messages.toSpliced(index, 0, ...current);
 }
 function sessionUserNotes({ notes, notesUpdatedAt }, includeGuidance) {
     if (!notes)
