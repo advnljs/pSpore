@@ -8,7 +8,8 @@ import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js
 import { existingRealPath, memoryFileKind, memoryPathMatcher } from "../memory/memory-paths.js";
 import { filterMemoryText, MEMORY_REDACTION, splitMemoryLines } from "../memory/memory-privacy.js";
 import { searchStandaloneText } from "../memory/standalone-search.js";
-import { atomicWriteTarget, localPathKey, readOnlyOpenFlags } from "../platform/local-filesystem.js";
+import { authorizedEditPath, createEditParents, requireSameEditPath, resolveEditPath } from "../platform/edit-path.js";
+import { localPathKey, readOnlyOpenFlags } from "../platform/local-filesystem.js";
 import { explainHostAccessError } from "../platform/host-access-error.js";
 import { pipeShellSyntaxGuidelines } from "../shell/shell-service.js";
 import { planWindowsModelShell, windowsModelShell, windowsNodeCommandHint } from "../shell/windows-model-shell.js";
@@ -239,7 +240,7 @@ export function createCoreTools(options) {
     const edit = defineTool({
         name: "edit",
         label: "Edit",
-        description: 'Atomically replace a Unicode text file while preserving its encoding and checking expectedSha256. Use expectedSha256="missing" only to create a new file.',
+        description: 'Atomically replace a Unicode text file while preserving its encoding and checking expectedSha256. Use expectedSha256="missing" only to create a new file and any missing parent directories.',
         promptSnippet: "Atomically replace files with an expected hash",
         promptGuidelines: ["Never guess expectedSha256; obtain it from read. Use missing only for new files."],
         parameters: editParameters,
@@ -247,11 +248,16 @@ export function createCoreTools(options) {
         execute: async (_toolCallId, params, signal) => {
             throwIfAborted(signal);
             const path = absolutePath(params.path, options.workspaceRoot);
-            const target = await atomicWriteTarget(path);
+            const planned = await resolveEditPath(path);
+            const approved = authorizedEditPath(params) ?? planned;
+            requireSameEditPath(planned, approved);
+            const target = planned.target;
             const lockKey = localPathKey(target);
             const edit = (pendingEdits.get(lockKey) ?? Promise.resolve()).then(async () => {
                 throwIfAborted(signal);
-                const current = await currentFile(target, maxReadBytes, signal);
+                const destination = await resolveEditPath(path);
+                requireSameEditPath(destination, approved);
+                const current = await currentFile(destination.readTarget, maxReadBytes, signal);
                 const memoryKind = memoryFileKind(options, path) ?? await protectedMemoryKind(target, current.metadata);
                 if (params.expectedSha256 !== current.sha256) {
                     const expected = memoryKind ? "" : `expected ${params.expectedSha256}, `;
@@ -275,13 +281,19 @@ export function createCoreTools(options) {
                     await options.pinnedContext?.validateMemoryUpdate(current.content ?? Buffer.alloc(0), content);
                 }
                 throwIfAborted(signal);
-                await atomicWriteFile(target, content, current.mode, memoryKind ? async () => {
-                    const latest = await currentFile(target, maxReadBytes, signal);
-                    if (latest.sha256 !== current.sha256) {
-                        throw new Error(`Edit conflict for ${path}: current ${latest.sha256}. Read the file again.`);
+                if (current.sha256 === "missing")
+                    await createEditParents(destination, signal);
+                requireSameEditPath(await resolveEditPath(path), approved);
+                await atomicWriteFile(target, content, current.mode, async () => {
+                    requireSameEditPath(await resolveEditPath(path), approved);
+                    if (memoryKind || current.sha256 === "missing") {
+                        const latest = await currentFile(destination.readTarget, maxReadBytes, signal);
+                        if (latest.sha256 !== current.sha256) {
+                            throw new Error(`Edit conflict for ${path}: current ${latest.sha256}. Read the file again.`);
+                        }
                     }
                     throwIfAborted(signal);
-                } : undefined);
+                });
                 const sha256 = hash(content);
                 return {
                     content: [{ type: "text", text: `Updated ${path} (${content.byteLength} bytes, sha256 ${sha256})` }],

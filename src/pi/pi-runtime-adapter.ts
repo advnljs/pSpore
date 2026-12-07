@@ -54,6 +54,7 @@ import { ArticlePreviewBus, type ArticleDraft } from "../articles/preview.js";
 import { publishedArticleValue } from "../articles/publish.js";
 import type { AutoCompactionConfig } from "../config/config.js";
 import { SESSION_CHECKPOINT_TOOL_NAME } from "../memory/session-checkpoint-tool.js";
+import { authorizeEditPath } from "../platform/edit-path.js";
 import type { SessionSkill } from "../plugins/types.js";
 import { compactionMemoryText, mergeCompactionMemory } from "../sessions/compaction-memory.js";
 import { summaryFromCompaction } from "../sessions/compaction-metadata.js";
@@ -1026,6 +1027,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
                 : { deniedCapabilities: [...spec.authorization.deniedCapabilities] }),
             });
             if (result.decision === "allow") {
+              if (result.editPath !== undefined) authorizeEditPath(event.input, result.editPath);
               return undefined;
             }
             return {

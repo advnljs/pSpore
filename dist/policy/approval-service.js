@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { EditPathError } from "../platform/edit-path.js";
 import { appendJsonLine, atomicWriteJson } from "../storage/atomic.js";
 export class ApprovalService {
     #pendingPath;
@@ -189,7 +190,14 @@ export class PolicyToolGate {
         this.#approvals = approvals;
     }
     async authorize(request) {
-        const evaluation = await this.#policy.evaluate(request);
+        const evaluation = await this.#policy.evaluate(request).catch((error) => {
+            if (error instanceof EditPathError)
+                return error;
+            throw error;
+        });
+        if (evaluation instanceof EditPathError) {
+            return { decision: "deny", reason: evaluation.message, terminate: false };
+        }
         const oneTimeDiagnostic = request.toolName === "process_details.admin";
         const oneTimeApproval = oneTimeDiagnostic || evaluation.approvalScope === "once";
         const diagnostic = request.toolName === "process_details" || oneTimeDiagnostic;
@@ -199,13 +207,16 @@ export class PolicyToolGate {
         if (evaluation.decision === "deny") {
             return { decision: "deny", reason: evaluation.denialReason ?? "Denied by pSpore policy", terminate: false };
         }
+        const allowed = { decision: "allow",
+            ...(evaluation.editPath === undefined ? {} : { editPath: evaluation.editPath }),
+        };
         if (evaluation.decision === "allow")
-            return { decision: "allow" };
+            return allowed;
         const grantKey = policyGrantKey(request.sessionId, evaluation);
         if (!oneTimeApproval && this.#sessionGrants.has(grantKey))
-            return { decision: "allow" };
+            return allowed;
         if (!oneTimeApproval && request.jobId && this.#approvals.hasJobGrant(request.jobId, evaluation))
-            return { decision: "allow" };
+            return allowed;
         const allowedScopes = normalizeAllowedScopes(oneTimeApproval ? ["once"] : request.allowedApprovalScopes, request.jobId);
         const resolution = await this.#approvals.request({
             sessionId: request.sessionId,
@@ -228,7 +239,7 @@ export class PolicyToolGate {
         }
         if (resolution.scope === "session")
             this.#sessionGrants.add(grantKey);
-        return { decision: "allow" };
+        return allowed;
     }
 }
 function policyGrantKey(sessionId, evaluation) {

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import type { ToolAuthorizationRequest, ToolAuthorizationResult, ToolGate } from "../domain/runtime.js";
+import { EditPathError } from "../platform/edit-path.js";
 import { appendJsonLine, atomicWriteJson } from "../storage/atomic.js";
 import type { Capability, PolicyEngine, PolicyEvaluation } from "./policy.js";
 
@@ -266,7 +267,13 @@ export class PolicyToolGate implements ToolGate {
   }
 
   async authorize(request: ToolAuthorizationRequest): Promise<ToolAuthorizationResult> {
-    const evaluation = await this.#policy.evaluate(request);
+    const evaluation = await this.#policy.evaluate(request).catch((error: unknown) => {
+      if (error instanceof EditPathError) return error;
+      throw error;
+    });
+    if (evaluation instanceof EditPathError) {
+      return { decision: "deny", reason: evaluation.message, terminate: false };
+    }
     const oneTimeDiagnostic = request.toolName === "process_details.admin";
     const oneTimeApproval = oneTimeDiagnostic || evaluation.approvalScope === "once";
     const diagnostic = request.toolName === "process_details" || oneTimeDiagnostic;
@@ -276,11 +283,14 @@ export class PolicyToolGate implements ToolGate {
     if (evaluation.decision === "deny") {
       return { decision: "deny", reason: evaluation.denialReason ?? "Denied by pSpore policy", terminate: false };
     }
-    if (evaluation.decision === "allow") return { decision: "allow" };
+    const allowed: ToolAuthorizationResult = { decision: "allow",
+      ...(evaluation.editPath === undefined ? {} : { editPath: evaluation.editPath }),
+    };
+    if (evaluation.decision === "allow") return allowed;
 
     const grantKey = policyGrantKey(request.sessionId, evaluation);
-    if (!oneTimeApproval && this.#sessionGrants.has(grantKey)) return { decision: "allow" };
-    if (!oneTimeApproval && request.jobId && this.#approvals.hasJobGrant(request.jobId, evaluation)) return { decision: "allow" };
+    if (!oneTimeApproval && this.#sessionGrants.has(grantKey)) return allowed;
+    if (!oneTimeApproval && request.jobId && this.#approvals.hasJobGrant(request.jobId, evaluation)) return allowed;
 
     const allowedScopes = normalizeAllowedScopes(oneTimeApproval ? ["once"] : request.allowedApprovalScopes, request.jobId);
 
@@ -304,7 +314,7 @@ export class PolicyToolGate implements ToolGate {
       return { decision: "deny", reason: `Approval denied by ${resolution.actor}`, terminate: false };
     }
     if (resolution.scope === "session") this.#sessionGrants.add(grantKey);
-    return { decision: "allow" };
+    return allowed;
   }
 }
 

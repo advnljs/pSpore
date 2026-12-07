@@ -2,7 +2,8 @@ import { realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { USER_MEMORY_FILE } from "../memory/memory-paths.js";
 import { isUserProfileTarget, namesUserProfile, PROFILE_EDIT_GUIDANCE } from "../memory/profile-edit.js";
-import { localAbsolutePathComparison } from "../platform/local-filesystem.js";
+import { resolveEditPath } from "../platform/edit-path.js";
+import { localAbsolutePathComparison, localPathKey } from "../platform/local-filesystem.js";
 import { shellHostPolicy } from "../shell/host-policy.js";
 const MUTATING_CAPABILITIES = new Set([
     "fs.write",
@@ -41,17 +42,17 @@ export class PolicyEngine {
         const shellDenyCapability = request.toolName === "process_details" || request.toolName === "process_details.admin" ? "process.exec"
             : request.toolName === "shell" ? shellHostPolicy(this.#platform).generalDenyCapability : undefined;
         const profilePath = profileTargetNamed === undefined ? undefined : join(this.#workspaceRoot, USER_MEMORY_FILE);
-        const matchingRules = this.#rules.filter((rule) => (rule.capability === "*" || rule.capability === classified.capability ||
-            (shellDenyCapability !== undefined && rule.effect === "deny" && rule.capability === shellDenyCapability)) &&
-            (rule.target === undefined || targetMatches(rule.target, classified.canonicalTarget, this.#platform) ||
-                (rule.effect === "deny" && targetMatches(rule.target, profilePath, this.#platform))));
-        const explicit = matchingRules.some((rule) => rule.effect === "deny")
+        const rules = this.#rules.filter(({ capability, effect }) => capability === "*" || capability === classified.capability ||
+            (shellDenyCapability !== undefined && effect === "deny" && capability === shellDenyCapability));
+        const edit = classified.editPath;
+        const implicitParents = request.input["expectedSha256"] === "missing" ? edit?.missingParents ?? [] : [];
+        const targets = new Set([classified.canonicalTarget, ...(edit ? [edit.target, ...implicitParents] : [])]);
+        const decisions = [...targets].map((path) => explicitDecision(rules.filter(({ target, effect }) => target === undefined || targetMatches(target, path, this.#platform) ||
+            (effect === "deny" && targetMatches(target, profilePath, this.#platform)))));
+        // A narrow file allow may not grant creation of otherwise denied parents.
+        const explicit = edit && this.#mode === "deny" && decisions.includes(undefined)
             ? "deny"
-            : matchingRules.some((rule) => rule.effect === "ask")
-                ? "ask"
-                : matchingRules.some((rule) => rule.effect === "allow")
-                    ? "allow"
-                    : undefined;
+            : combinedDecision(decisions);
         if (request.toolName === "process_details.admin") {
             const unattended = request.jobId !== undefined || request.runId !== undefined || (request.agentPath?.length ?? 0) > 1;
             const denied = unattended || explicit === "deny" || (this.#mode === "deny" && explicit !== "allow");
@@ -123,24 +124,33 @@ export class PolicyEngine {
             case "memory_append":
             case "memory_curate": {
                 const path = stringInput(input, "path") ?? this.#workspaceRoot;
-                const canonicalTarget = await canonicalizePotentialPath(path, this.#cwd);
-                const absolute = resolve(this.#cwd, path);
+                const absolute = isAbsolute(path) ? resolve(path) : resolve(this.#cwd, path);
+                const editPath = request.toolName === "edit" ? await resolveEditPath(absolute) : undefined;
+                const canonicalTarget = editPath?.readTarget ?? await canonicalizePotentialPath(path, this.#cwd);
                 const profileEdit = request.toolName === "edit" && await isUserProfileTarget(this.#workspaceRoot, absolute, canonicalTarget);
+                const distinctTargets = editPath !== undefined && localPathKey(editPath.target) !== localPathKey(canonicalTarget);
+                const paths = distinctTargets ? [canonicalTarget, editPath.target] : [canonicalTarget];
+                const createsParents = input["expectedSha256"] === "missing" && Boolean(editPath?.missingParents.length);
+                const summary = distinctTargets
+                    ? `edit ${editPath.target} (reads ${canonicalTarget})`
+                    : `${request.toolName} ${canonicalTarget}`;
                 return {
                     capability: request.toolName.startsWith("memory_") ? "memory.write" : "fs.write",
                     canonicalTarget,
-                    summary: `${request.toolName} ${canonicalTarget}`,
+                    ...(editPath === undefined ? {} : { editPath }),
+                    summary: createsParents ? `${summary} (creates missing parent directories)` : summary,
+                    // A single-target grant cannot cover a distinct read path or uncreated parents.
+                    ...(profileEdit || distinctTargets || createsParents ? { approvalScope: "once" } : {}),
                     ...(profileEdit ? {
-                        approvalScope: "once",
                         profileTargetNamed: namesUserProfile(this.#workspaceRoot, absolute, path, request.currentUserInput),
                     } : {}),
                     riskReasons: [
-                        ...this.#pathRisks(canonicalTarget, false),
+                        ...new Set(paths.flatMap((path) => this.#pathRisks(path, false))),
                         ...(profileEdit ? ["changes the user-maintained profile loaded by new sessions"] : []),
                         // Workspace skills load into every new session without an install
                         // step, so a model writing one would be granting itself standing
                         // instructions; the user decides that, not the model.
-                        ...(isWithin(join(this.#workspaceRoot, "skills"), canonicalTarget)
+                        ...(paths.some((path) => isWithin(join(this.#workspaceRoot, "skills"), path))
                             ? ["changes skill instructions that new sessions load automatically"]
                             : []),
                     ],
@@ -285,6 +295,24 @@ async function canonicalizePotentialPath(input, cwd) {
 function isWithin(root, target) {
     const path = relative(root, target);
     return path === "" || (!path.startsWith(`..${sep}`) && path !== ".." && !isAbsolute(path));
+}
+function explicitDecision(rules) {
+    if (rules.some(({ effect }) => effect === "deny"))
+        return "deny";
+    if (rules.some(({ effect }) => effect === "ask"))
+        return "ask";
+    if (rules.some(({ effect }) => effect === "allow"))
+        return "allow";
+    return undefined;
+}
+function combinedDecision(decisions) {
+    if (decisions.includes("deny"))
+        return "deny";
+    if (decisions.includes("ask"))
+        return "ask";
+    if (decisions.every((decision) => decision === "allow"))
+        return "allow";
+    return undefined;
 }
 function targetMatches(pattern, target, platform) {
     if (!target)

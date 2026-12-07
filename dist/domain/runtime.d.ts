@@ -1,3 +1,4 @@
+import type { ResolvedEditPath } from "../platform/edit-path.js";
 export type SessionId = string;
 export type PromptOrigin = "user" | "internal";
 export interface ModelRef {
@@ -209,6 +210,7 @@ export interface ToolAuthorizationRequest {
 }
 export type ToolAuthorizationResult = {
     decision: "allow";
+    editPath?: ResolvedEditPath;
 } | {
     decision: "deny";
     reason: string;
