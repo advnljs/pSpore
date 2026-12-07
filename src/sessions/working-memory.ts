@@ -6,6 +6,7 @@ import { dirname, join, relative } from "node:path";
 import { filterMemoryText } from "../memory/memory-privacy.js";
 import { localPathKey, readOnlyOpenFlags } from "../platform/local-filesystem.js";
 import { atomicWriteFile } from "../storage/atomic.js";
+import { mergeCompactionMemory } from "./compaction-memory.js";
 import { resolveSessionFile } from "./session-file.js";
 
 const CHECKPOINT = "checkpoint.md";
@@ -14,6 +15,7 @@ const PROGRESS = "progress.md";
 export const SESSION_PROGRESS_MAX_CHARS = 3_000;
 const MAX_FILE_BYTES = 32 * 1024;
 const CHECKPOINT_BUDGET = { bytes: 6_000, tokens: 1_500 };
+const EVIDENCE_BUDGET = { bytes: 1_300, tokens: 320 };
 const NOTES_BUDGET = { bytes: 2_400, tokens: 600 };
 const PROGRESS_BUDGET = { bytes: 4_000, tokens: 850 };
 type Budget = typeof CHECKPOINT_BUDGET;
@@ -134,7 +136,7 @@ export class SessionWorkingMemory {
     const path = join(this.directory, CHECKPOINT);
     const existing = await lstat(path).catch(onMissing);
     if (existing && (!existing.isFile() || existing.nlink !== 1)) throw new Error("Session checkpoint is not a regular private file");
-    const checkpoint = boundCheckpoint(previous ? `${previous}\n\n${summary}` : summary);
+    const checkpoint = boundCheckpoint(mergeCompactionMemory(previous, summary));
     await atomicWriteFile(path, `<!-- pSpore checkpoint: ${encodeURIComponent(compactionId)} -->\n${checkpoint}\n`, 0o600);
   }
 
@@ -189,6 +191,18 @@ export class SessionWorkingMemory {
 
 export function boundCheckpoint(text: string): string {
   return boundMemory(text, CHECKPOINT_BUDGET);
+}
+
+export function fitCheckpointContext(checkpoint: string, label: string, evidence: string): { checkpoint: string; evidence: string } {
+  const renderedEvidence = boundMemory(evidence, EVIDENCE_BUDGET);
+  if (!checkpoint) return { checkpoint: "", evidence: renderedEvidence };
+  const reserved = `${label}\n${renderedEvidence ? `\n\n${renderedEvidence}` : ""}`;
+  let units = 0;
+  for (const character of reserved) units += Buffer.byteLength(character) === 1 ? 1 : 4;
+  return {
+    checkpoint: boundMemory(checkpoint, { bytes: CHECKPOINT_BUDGET.bytes - Buffer.byteLength(reserved), tokens: CHECKPOINT_BUDGET.tokens - Math.ceil(units / 4) }),
+    evidence: renderedEvidence,
+  };
 }
 
 function viewProgress(file: MemoryFile | undefined): SessionProgress {

@@ -695,16 +695,21 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     await observation(adapter, "main");
     await assert.rejects(stat(memory.directory), { code: "ENOENT" });
     await observation(adapter, "main");
-    const starter = `- pending-verification-one\nPassword:\n  ${syntheticSecret}\n- confirmed-fixture-owner`;
+    const nextStep = "Check exact source /fixture/review/records.json with fingerprint e084d2f5a245afaa.";
+    const starter = [`- pending-verification-one\nPassword:\n  ${syntheticSecret}\n- confirmed-fixture-owner`, "## Next Steps",
+      nextStep, nextStep, "Session title: fixture menu title\nSession summary: fixture menu preview"].join("\n\n");
     await compact(starter);
     const firstCheckpoint = await readFile(checkpoint, "utf8");
     assert.match(firstCheckpoint, /pending-verification-one/);
     assert.doesNotMatch(firstCheckpoint, /synthetic-short-password|Password:/);
+    assert.doesNotMatch(firstCheckpoint, /fixture menu title|fixture menu preview/);
+    assert.match(await readFile(sessionFile, "utf8"), /fixture menu title.*fixture menu preview/, "Pi retains the original display fields");
     await assert.rejects(stat(notes), { code: "ENOENT" });
     await writeFile(notes, "- corrected-role-one\n- Password: another-synthetic-secret\n");
     const afterFirst = await observation(adapter, "main");
     assert.match(afterFirst, /pending-verification-one/);
     assert.match(afterFirst, /corrected-role-one/);
+    assert.equal(afterFirst.split(nextStep).length - 1, 1);
     assert.doesNotMatch(afterFirst, /synthetic-short-password|another-synthetic-secret/);
     await observation(adapter, "main");
     const failedWrite = t.mock.method(SessionWorkingMemory.prototype, "saveCheckpoint", async () => {
@@ -713,6 +718,8 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     try {
       const input = await compact("- recover-from-safe-pi-summary\nPassword: synthetic-failure-secret", /simulated checkpoint write failure/);
       assert.match(input, /pending-verification-one/);
+      assert.match(input, /e084d2f5a245afaa/);
+      assert.doesNotMatch(input, /fixture menu title|fixture menu preview/);
       assert.equal(await readFile(checkpoint, "utf8"), firstCheckpoint, "a failed checkpoint leaves the previous file intact");
     } finally {
       failedWrite.mock.restore();

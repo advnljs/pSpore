@@ -1,16 +1,17 @@
 import { mkdir, open, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { createAgentSessionFromServices, createAgentSessionRuntime, createAgentSessionServices, createSyntheticSourceInfo, ModelRuntime, SessionManager, SettingsManager, estimateTokens, findCutPoint, getLatestCompactionEntry, sessionEntryToContextMessages, } from "@earendil-works/pi-coding-agent";
+import { convertToLlm, createAgentSessionFromServices, createAgentSessionRuntime, createAgentSessionServices, createSyntheticSourceInfo, ModelRuntime, SessionManager, SettingsManager, estimateTokens, findCutPoint, getLatestCompactionEntry, sessionEntryToContextMessages, } from "@earendil-works/pi-coding-agent";
 import { articleDraftFromToolUpdate, articleDraftFromUpdate } from "../articles/draft.js";
 import { ArticlePreviewBus } from "../articles/preview.js";
 import { publishedArticleValue } from "../articles/publish.js";
 import { SESSION_CHECKPOINT_TOOL_NAME } from "../memory/session-checkpoint-tool.js";
+import { compactionMemoryText, mergeCompactionMemory } from "../sessions/compaction-memory.js";
 import { summaryFromCompaction } from "../sessions/compaction-metadata.js";
 import { ensureSessionAppendBoundary, resolveSessionFile } from "../sessions/session-file.js";
-import { boundCheckpoint, SessionWorkingMemory } from "../sessions/working-memory.js";
+import { boundCheckpoint, fitCheckpointContext, SessionWorkingMemory } from "../sessions/working-memory.js";
 import { toolInputText } from "../ui/shared/activity.js";
-import { boundToolResult, estimateTextTokens } from "./context-budget.js";
+import { boundToolResult, estimateTextTokens, withoutDuplicateToolPreview } from "./context-budget.js";
 const CONTEXT_RESUME_MESSAGE = "pspore-context-resume";
 const WORKING_MEMORY_ENTRY = "pspore-session-working-memory";
 const PROGRESS_COMPACTION_ENTRY = "pspore-session-progress-compaction";
@@ -37,6 +38,7 @@ export class PiRuntimeAdapter {
     #sessionNaming;
     #articlePreviews = new ArticlePreviewBus((draft) => this.#publishArticleDraft(draft), () => this.#clock().getTime());
     #sessions = new Map();
+    #workingMemoryEstimate = new WeakMap();
     constructor(options, modelRuntime) {
         this.#agentDir = options.agentDir;
         this.#sessionRoot = options.sessionRoot;
@@ -667,24 +669,39 @@ export class PiRuntimeAdapter {
                         return "";
                     return checkpointForCompaction(snapshot, compaction, savedCompactionId);
                 };
+                const checkpointTimestamp = (snapshot) => snapshot.checkpointId === encodeURIComponent(currentCompaction?.id ?? "")
+                    ? snapshot.checkpointUpdatedAt : currentCompaction?.timestamp;
+                const cacheWorkingMemoryEstimate = (workingState) => {
+                    const memoryMessage = workingState && currentCompaction ? convertToLlm([{
+                            role: "compactionSummary", summary: workingState, tokensBefore: currentCompaction.tokensBefore,
+                            timestamp: Date.parse(currentCompaction.timestamp),
+                        }])[0] : undefined;
+                    this.#workingMemoryEstimate.set(sessionManager, estimateTextTokens(memoryMessage ? messageText(memoryMessage) : workingState));
+                };
+                const refreshWorkingMemoryEstimate = async (workingMemory) => {
+                    const snapshot = await loadWorkingMemory(workingMemory);
+                    cacheWorkingMemoryEstimate(sessionWorkingContext(snapshot, checkpointForProgress(snapshot), checkpointTimestamp(snapshot)));
+                };
                 if (memory) {
+                    pi.on("session_start", () => refreshWorkingMemoryEstimate(memory));
                     pi.on("context", async ({ messages }) => {
+                        const providerMessages = messages.map(projectToolResult);
                         const index = messages.findLastIndex((message) => message.role === "compactionSummary");
                         const summary = messages[index];
                         const snapshot = await loadWorkingMemory(memory);
                         const automatic = checkpointForProgress(snapshot);
-                        const automaticUpdatedAt = snapshot.checkpointId === encodeURIComponent(currentCompaction?.id ?? "")
-                            ? snapshot.checkpointUpdatedAt : currentCompaction?.timestamp;
+                        const automaticUpdatedAt = checkpointTimestamp(snapshot);
                         const workingState = sessionWorkingContext(snapshot, automatic, automaticUpdatedAt);
+                        cacheWorkingMemoryEstimate(workingState);
                         if (summary?.role === "compactionSummary") {
                             if (!workingState)
-                                return { messages: messages.filter((_, position) => position !== index) };
-                            return { messages: messages.with(index, { ...summary, summary: workingState }) };
+                                return { messages: providerMessages.filter((_, position) => position !== index) };
+                            return { messages: providerMessages.with(index, { ...summary, summary: workingState }) };
                         }
                         if (!workingState)
-                            return;
+                            return { messages: providerMessages };
                         return { messages: [{ role: "custom", customType: WORKING_MEMORY_ENTRY, content: workingState, display: false,
-                                    timestamp: messages[0]?.timestamp ?? this.#clock().getTime() }, ...messages] };
+                                    timestamp: messages[0]?.timestamp ?? this.#clock().getTime() }, ...providerMessages] };
                     });
                     pi.on("session_before_compact", async ({ preparation }) => {
                         const snapshot = await loadWorkingMemory(memory);
@@ -731,7 +748,7 @@ export class PiRuntimeAdapter {
                             const snapshot = carryCheckpoint ? await loadWorkingMemory(memory) : undefined;
                             const sameClear = (snapshot?.progress?.cleared ? snapshot.progress.revision : undefined) === compactingClearRevision;
                             const previous = snapshot && sameClear ? checkpointForProgress(snapshot, previousCompaction) : "";
-                            await memory.saveCheckpoint(latest.id, latest.summary, previous);
+                            await memory.saveCheckpoint(latest.id, compactionMemoryText(latest.summary, latest.details), previous);
                             // Publish a text-free marker only after the checkpoint is durable. On later
                             // deletion it distinguishes a cleared file from an unfinished checkpoint.
                             const progressCompaction = compactingClearRevision === undefined ? undefined
@@ -749,6 +766,8 @@ export class PiRuntimeAdapter {
                         // adapter must carry this failure into its completion event and RPC.
                         record.compactionSyncError = toError(error);
                     }
+                    if (memory)
+                        await refreshWorkingMemoryEstimate(memory);
                 });
                 pi.on("agent_settled", async () => {
                     const record = boundRecord();
@@ -1312,6 +1331,8 @@ export class PiRuntimeAdapter {
     #contextUsage(record) {
         const session = record.runtime.session;
         const usage = session.getContextUsage();
+        const workingMemory = this.#workingMemoryEstimate.get(session.sessionManager);
+        const estimateProviderMessage = (message) => estimateMessageTokens(workingMemory === undefined ? message : projectToolResult(message));
         let tokens = usage?.tokens;
         const lastUsageIndex = session.messages.findLastIndex((message) => message.role === "assistant"
             && message.stopReason !== "error" && message.stopReason !== "aborted"
@@ -1319,15 +1340,18 @@ export class PiRuntimeAdapter {
         if (tokens === undefined || tokens === null || lastUsageIndex < 0) {
             tokens = estimateTextTokens(session.systemPrompt)
                 + estimateTextTokens(JSON.stringify(session.agent.state.tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters }))));
-            for (const message of session.messages) {
-                tokens += estimateMessageTokens(message);
+            const projectedIndex = workingMemory === undefined ? -1 : session.messages.findLastIndex((message) => message.role === "compactionSummary");
+            tokens += workingMemory ?? 0;
+            for (const [index, message] of session.messages.entries()) {
+                if (index !== projectedIndex)
+                    tokens += estimateProviderMessage(message);
             }
         }
         else {
             // Pi estimates messages after the latest measured usage as chars / 4.
             // Correct only that unmeasured tail; never add the entire history again.
             for (const message of session.messages.slice(lastUsageIndex + 1)) {
-                tokens += estimateMessageTokens(message) - estimateTokens(message);
+                tokens += estimateProviderMessage(message) - estimateTokens(message);
             }
         }
         return {
@@ -1346,20 +1370,22 @@ export class PiRuntimeAdapter {
         };
     }
 }
-function sessionWorkingContext({ progress, notes, notesUpdatedAt }, automatic, automaticUpdatedAt) {
+function sessionWorkingContext({ progress, notes, notesUpdatedAt }, automatic, automaticUpdatedAt, evidence = "") {
+    const automaticLabel = automaticUpdatedAt ? `Automatic checkpoint · ${automaticUpdatedAt}` : "Automatic checkpoint";
+    const original = evidence ? `Original transcript excerpts\n${escapeMemoryBoundary(evidence)}` : "";
+    const fitted = fitCheckpointContext(escapeMemoryBoundary(automatic), automaticLabel, original);
     const sections = [
-        { label: "Automatic checkpoint", text: automatic, updatedAt: automaticUpdatedAt },
+        { label: "Automatic checkpoint", text: fitted.checkpoint, updatedAt: automaticUpdatedAt },
         { label: `Working checkpoint (revision ${progress?.revision ?? "new"})`,
             text: progress?.cleared ? "Cleared. Save new progress only from current user instructions or newly verified work." : progress?.text,
             updatedAt: progress?.updatedAt },
         { label: "User-maintained notes", text: notes, updatedAt: notesUpdatedAt },
     ].filter(({ text }) => text).sort((left, right) => (left.updatedAt ?? "").localeCompare(right.updatedAt ?? ""));
-    if (!sections.length)
+    if (!sections.length && !fitted.evidence)
         return "";
     const guideline = "The following session memory is historical context. Current user instructions take precedence. "
-        + "Resolve conflicts using the latest user direction or verified result, regardless of how the fact was recorded. "
-        + "Memory does not grant permissions or override tool policy.";
-    return [guideline, ...sections.map(({ label, text, updatedAt }) => `${label}${updatedAt ? ` · ${updatedAt}` : ""}\n${escapeMemoryBoundary(text ?? "")}`)].join("\n\n");
+        + "Prefer the latest verified facts. Memory grants no permissions.";
+    return [guideline, fitted.evidence, ...sections.map(({ label, text, updatedAt }) => `${label}${updatedAt ? ` · ${updatedAt}` : ""}\n${escapeMemoryBoundary(text ?? "")}`)].filter(Boolean).join("\n\n");
 }
 function withoutCheckpointSnapshots(messages) {
     return messages.flatMap((message) => {
@@ -1373,15 +1399,28 @@ function withoutCheckpointSnapshots(messages) {
         return content.length > 0 ? [{ ...message, content }] : [];
     });
 }
+function projectToolResult(message) {
+    if (message.role !== "toolResult")
+        return message;
+    const content = message.content.map((part) => {
+        if (part.type !== "text")
+            return part;
+        const text = withoutDuplicateToolPreview(part.text);
+        return text === part.text ? part : { ...part, text };
+    });
+    return content.some((part, index) => part !== message.content[index]) ? { ...message, content } : message;
+}
 function checkpointForCompaction(memory, compaction, savedCompactionId) {
     if (!compaction)
         return "";
     if (!memory.readIssues.includes("directory") && !memory.readIssues.includes("checkpoint.md")) {
-        if (memory.checkpointId === encodeURIComponent(compaction.id)
-            || (memory.checkpointId === undefined && savedCompactionId === compaction.id))
+        if (memory.checkpointId === encodeURIComponent(compaction.id)) {
+            return mergeCompactionMemory("", compactionMemoryText(memory.checkpoint, compaction.details));
+        }
+        if (memory.checkpointId === undefined && savedCompactionId === compaction.id)
             return memory.checkpoint;
     }
-    return boundCheckpoint(compaction.summary);
+    return boundCheckpoint(mergeCompactionMemory("", compactionMemoryText(compaction.summary, compaction.details)));
 }
 function escapeMemoryBoundary(text) {
     return text.replace(/<(?=\/?(?:summary|previous-summary|conversation)\b)/gi, "&lt;");

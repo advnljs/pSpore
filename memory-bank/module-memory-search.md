@@ -1,5 +1,9 @@
 # Module: Memory and Search
 
+## 2026-12-07 压缩上下文预算
+
+`src/sessions/compaction-memory.ts` 按 Markdown 章节合并相同段落，检查 Pi 结构化文件清单再整理摘要。工作模型和 Pi 摘要器分别由 `src/pi/context-budget.ts` 与适配器提供所需的工具结果视图。保留原始 JSONL 和归档。运行时检查点估算使用实际呈现内容，包含可用的历史摘录。
+
 ## 2026-12-07 长期事实的来源与展示
 
 `src/memory/curated-memory.ts` 共享整理条目解析器。固定前缀展示受管事实正文，按原始磁盘内容核对 SHA 和容量；编辑时可以读取来源与标识。默认新增/更正位置为 MEMORY.md，USER.md 由用户维护。日期日志和会话搜索结果会注明历史性质。
