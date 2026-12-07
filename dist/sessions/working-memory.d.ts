@@ -35,8 +35,6 @@ export declare class SessionWorkingMemory {
     remove(): Promise<void>;
 }
 export declare function boundCheckpoint(text: string): string;
-export declare function fitCheckpointContext(checkpoint: string, label: string, evidence: string): {
-    checkpoint: string;
-    evidence: string;
-};
+export declare function boundCheckpointContext(checkpoint: string, label: string, reserveEvidence: boolean): string;
+export declare function boundEvidenceContext(excerpts: string): string;
 //# sourceMappingURL=working-memory.d.ts.map

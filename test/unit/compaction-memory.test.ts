@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { estimateTextTokens } from "../../src/pi/context-budget.js";
 import { compactionMemoryText, mergeCompactionMemory } from "../../src/sessions/compaction-memory.js";
-import { fitCheckpointContext } from "../../src/sessions/working-memory.js";
+import { boundCheckpointContext, boundEvidenceContext } from "../../src/sessions/working-memory.js";
 
 test("removes display fields and duplicate native inventory without deleting distinct file references", () => {
   const source = "/fixture/work/源文件-a.json";
@@ -48,12 +48,16 @@ test("checkpoint and original transcript evidence fit a shared budget", () => {
   const label = "Automatic checkpoint · 2026-12-07T00:00:00.000Z";
   const state = `Goal: ID-G-16.\n${"核对原始记录。".repeat(900)}\nNext: choose ID-T-62.`;
   const excerpts = `Original transcript excerpts\n${"原文核对。".repeat(500)}\nKeep ID-E-95.`;
-  const compact = fitCheckpointContext(state, label, excerpts);
-  const joined = `${label}\n${compact.checkpoint}\n\n${compact.evidence}`;
-  assert.match(compact.checkpoint, /ID-G-16.*ID-T-62/s);
-  assert.match(compact.evidence, /ID-E-95/);
-  assert.ok(estimateTextTokens(compact.evidence) <= 320);
-  assert.ok(estimateTextTokens(joined) <= 1_500);
-  assert.ok(Buffer.byteLength(joined) <= 6_000);
-  assert.ok(compact.checkpoint.length < fitCheckpointContext(state, label, "").checkpoint.length);
+  const checkpoint = boundCheckpointContext(state, label, true);
+  const projected = boundEvidenceContext(excerpts);
+  assert.match(checkpoint, /ID-G-16.*ID-T-62/s);
+  assert.match(projected, /ID-E-95/);
+  assert.ok(estimateTextTokens(projected) <= 320);
+  for (const suffix of ["", "A short quote.", projected]) {
+    const joined = `${label}\n${checkpoint}\n\n${suffix}`;
+    assert.ok(estimateTextTokens(joined) <= 1_500);
+    assert.ok(Buffer.byteLength(joined) <= 6_000);
+  }
+  assert.ok(checkpoint.length < boundCheckpointContext(state, label, false).length);
+  assert.equal(boundCheckpointContext("A short checkpoint.", label, true), "A short checkpoint.");
 });

@@ -7,6 +7,7 @@ import { test } from "node:test";
 
 import { PsporeDaemon } from "../../src/daemon/daemon.js";
 import { estimateTokens } from "../../src/memory/tokenizer.js";
+import { estimateTextTokens } from "../../src/pi/context-budget.js";
 import { ProtocolClient } from "../../src/protocol/client.js";
 import { SessionWorkingMemory } from "../../src/sessions/working-memory.js";
 import { atomicWriteJson } from "../../src/storage/atomic.js";
@@ -47,7 +48,8 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
         await waitFor(() => done || api.requests.length > requests, "model compaction request");
         if (!done) {
           const response = await api.next();
-          textChunk(response, "## Progress\nAn earlier milestone completed.");
+          textChunk(response, "## Progress\nAn earlier milestone completed.\n\n"
+            + "巡检状态已记录。 ".repeat(900) + "\n\nNext: check the standby register.");
           finishCompletion(response);
           requests += 1;
         }
@@ -71,7 +73,7 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
     assert.ok(isRecord(nativeUser));
     assert.deepEqual(Object.entries(nativeUser).filter(([key]) => key.startsWith("pspore")), [["psporeUserSource", true]]);
 
-    await prompt("Gather the separate observations. " + "Observation pending review. ".repeat(130));
+    await prompt("The rutilant rotor needs a felt shim.\n\n" + "Observation pending review. ".repeat(130));
     await replyTo(await api.next(), "Second milestone done.");
     await compact();
     await prompt("Record the outcome of the second experiment. " + "Compare the trials. ".repeat(130));
@@ -81,16 +83,35 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
     await daemon!.stop();
 
     await connect();
+    const memory = await SessionWorkingMemory.forTranscript(sessionFile, paths.sessions);
+    const correction = "Use the manual circulation register for this session.";
+    await writeFile(join(memory.directory, "notes.md"), correction);
     const beforeUnrelated = api.requests.length;
     await prompt("Quasar pigment zephyr?");
     const unrelated = await api.next();
+    const noEvidenceMessages = requestMessages(api.requests.at(-1));
     assert.doesNotMatch(requestText(), /Original transcript excerpts/);
     await replyTo(unrelated, "No related evidence was supplied.");
     assert.equal(api.requests.length, beforeUnrelated + 1);
-    await prompt("Why did we choose that guide for the heliotrope chamber?");
+    const firstQuestion = "Why did we choose that guide for the heliotrope chamber?";
+    await prompt(firstQuestion);
     const recovered = await api.next();
+    const recoveredMessages = requestMessages(api.requests.at(-1));
+    const matchedPrefix = commonPrefixCount(noEvidenceMessages, recoveredMessages);
+    assert.equal(matchedPrefix, noEvidenceMessages.length);
     assert.match(requestText(), /Original transcript excerpts/);
     const evidence = requestEvidence(api.requests.at(-1));
+    assert.equal(wireText(recoveredMessages.at(-2)!), evidence);
+    assert.equal(wireText(recoveredMessages.at(-1)!), firstQuestion);
+    const notesIndex = recoveredMessages.findIndex((message) => wireText(message).includes(correction));
+    assert.ok(notesIndex >= 0 && notesIndex < recoveredMessages.length - 2);
+    assert.match(wireText(recoveredMessages[notesIndex]!), /^User-maintained notes .*session's notes\.md.*manual circulation register/s);
+    const projectedSummary = recoveredMessages.map(wireText).find((text) => text.startsWith("The conversation history before this point"));
+    assert.ok(projectedSummary);
+    assert.match(projectedSummary, /\[Working memory truncated\].*standby register/s);
+    const checkpointBody = projectedSummary.slice(projectedSummary.indexOf("Automatic checkpoint"), projectedSummary.lastIndexOf("</summary>")).trim();
+    const combined = `${checkpointBody}\n\n${evidence}`;
+    assert.ok(Buffer.byteLength(combined) <= 6_000 && estimateTextTokens(combined) <= 1_500);
     assert.ok(evidence.includes(reason));
     const evidenceBytes = Buffer.byteLength(evidence);
     const evidenceTokens = estimateTokens(evidence);
@@ -99,7 +120,11 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
     assert.doesNotMatch(requestText(), /fixture-value/);
     recall(recovered, { query: "heliotrope chamber" });
     const afterRecall = await api.next();
-    assert.doesNotMatch(requestText(), /Original transcript excerpts/);
+    const firstContinuation = requestMessages(api.requests.at(-1));
+    assert.equal(commonPrefixCount(recoveredMessages, firstContinuation), recoveredMessages.length);
+    assert.equal(requestEvidence(api.requests.at(-1)), evidence);
+    assert.equal(firstContinuation.filter((message) => wireText(message).startsWith("Original transcript excerpts")).length, 1);
+    assert.deepEqual(firstContinuation.slice(-2).map((message) => message["role"]), ["assistant", "tool"]);
     const matches = readRecall(api.requests.at(-1));
     assert.equal(matches["status"], "matched");
     const sources = matches["sources"];
@@ -107,7 +132,36 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
     const original = sources.find((source: unknown) => isRecord(source) && typeof source["text"] === "string" && source["text"].includes("plastic guide drifts"));
     assert.ok(original && typeof original.ref === "string");
     const ref: string = original.ref;
-    await replyTo(afterRecall, "Recovered from the first user source.");
+    recall(afterRecall, { ref }, "recall-by-ref");
+    const afterRef = await api.next();
+    const secondContinuation = requestMessages(api.requests.at(-1));
+    assert.equal(commonPrefixCount(firstContinuation, secondContinuation), firstContinuation.length);
+    assert.equal(secondContinuation.filter((message) => wireText(message).startsWith("Original transcript excerpts")).length, 1);
+    assert.deepEqual(secondContinuation.slice(-4).map((message) => message["role"]), ["assistant", "tool", "assistant", "tool"]);
+    await replyTo(afterRef, "Recovered from the first user source.");
+
+    const nextQuestion = "Rutilant?";
+    await prompt(nextQuestion);
+    const nextReply = await api.next();
+    const nextMessages = requestMessages(api.requests.at(-1));
+    const nextEvidence = requestEvidence(api.requests.at(-1));
+    assert.match(nextEvidence, /rutilant rotor needs a felt shim/);
+    assert.notEqual(nextEvidence.length, evidence.length);
+    assert.equal(wireText(nextMessages.at(-2)!), nextEvidence);
+    assert.equal(wireText(nextMessages.at(-1)!), nextQuestion);
+    assert.equal(nextMessages.filter((message) => wireText(message).startsWith("Original transcript excerpts")).length, 1);
+    const nextPrefix = commonPrefixCount(recoveredMessages, nextMessages);
+    assert.equal(nextPrefix, recoveredMessages.length - 2);
+    assert.ok(nextMessages.some((message) => wireText(message) === firstQuestion));
+    t.diagnostic(`Shared provider messages: unrelated-to-match ${matchedPrefix}/${noEvidenceMessages.length}, `
+      + `match-to-next-turn ${nextPrefix}/${recoveredMessages.length}, `
+      + `tool continuations ${recoveredMessages.length}/${recoveredMessages.length} and ${firstContinuation.length}/${firstContinuation.length}`);
+    t.diagnostic(`Shared serialized message-prefix bytes: ${wirePrefixBytes(noEvidenceMessages, matchedPrefix)}, `
+      + `${wirePrefixBytes(recoveredMessages, nextPrefix)}, ${wirePrefixBytes(recoveredMessages, recoveredMessages.length)}, `
+      + `${wirePrefixBytes(firstContinuation, firstContinuation.length)}`);
+    await replyTo(nextReply, "The rotor used the felt shim.");
+    const afterTools = await readFile(sessionFile, "utf8");
+    assert.doesNotMatch(afterTools, /pspore-session-evidence|Original transcript excerpts/);
 
     const other = await client!.command<{ sessionId: string }>("session.create", {});
     const beforeShort = api.requests.length;
@@ -123,7 +177,6 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
     assert.doesNotMatch(requestText(), /plastic guide drifts/);
     await replyTo(isolated, "No such source here.", other.sessionId);
 
-    const memory = await SessionWorkingMemory.forTranscript(sessionFile, paths.sessions);
     const checkpointPath = join(memory.directory, "checkpoint.md");
     const checkpoint = await readFile(checkpointPath, "utf8");
     await writeFile(checkpointPath, "");
@@ -154,9 +207,9 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
   }
 });
 
-function recall(response: ServerResponse, input: { query?: string; ref?: string }): void {
+function recall(response: ServerResponse, input: { query?: string; ref?: string }, id = "recall-call"): void {
   response.write(`data: ${JSON.stringify({ id: "chatcmpl-article-fixture", object: "chat.completion.chunk", created: 0, model: "article-fixture",
-    choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "recall-call", type: "function",
+    choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id, type: "function",
       function: { name: "session_checkpoint", arguments: JSON.stringify({ action: "recall", ...input }) } }] }, finish_reason: null }] })}\n\n`);
   finishTool(response);
 }
@@ -178,16 +231,28 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function requestEvidence(request: Record<string, unknown> | undefined): string {
+function requestMessages(request: Record<string, unknown> | undefined): Record<string, unknown>[] {
   const messages = request?.["messages"];
   assert.ok(Array.isArray(messages));
-  for (const message of messages) {
-    if (!isRecord(message)) continue;
-    const content = message["content"];
-    const text = typeof content === "string" ? content
-      : Array.isArray(content) ? content.map((part: unknown) => isRecord(part) ? part["text"] : "").join("") : "";
-    const start = text.indexOf("Original transcript excerpts\n");
-    if (start >= 0) return text.slice(start).split(/\n\n(?:Automatic checkpoint|Working checkpoint)|\n<\/summary>/u)[0]!;
-  }
-  return "";
+  return messages.filter(isRecord);
+}
+
+function wireText(message: Record<string, unknown>): string {
+  const content = message["content"];
+  return typeof content === "string" ? content
+    : Array.isArray(content) ? content.map((part: unknown) => isRecord(part) ? part["text"] : "").join("") : "";
+}
+
+function requestEvidence(request: Record<string, unknown> | undefined): string {
+  return requestMessages(request).map(wireText).find((text) => text.startsWith("Original transcript excerpts\n")) ?? "";
+}
+
+function commonPrefixCount(left: readonly unknown[], right: readonly unknown[]): number {
+  let index = 0;
+  while (index < left.length && index < right.length && JSON.stringify(left[index]) === JSON.stringify(right[index])) index += 1;
+  return index;
+}
+
+function wirePrefixBytes(messages: readonly unknown[], count: number): number {
+  return Buffer.byteLength(JSON.stringify(messages.slice(0, count))) - 1;
 }

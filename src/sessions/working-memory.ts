@@ -260,16 +260,21 @@ export function boundCheckpoint(text: string): string {
   return boundMemory(text, CHECKPOINT_BUDGET);
 }
 
-export function fitCheckpointContext(checkpoint: string, label: string, evidence: string): { checkpoint: string; evidence: string } {
-  const renderedEvidence = boundMemory(evidence, EVIDENCE_BUDGET);
-  if (!checkpoint) return { checkpoint: "", evidence: renderedEvidence };
-  const reserved = `${label}\n${renderedEvidence ? `\n\n${renderedEvidence}` : ""}`;
+export function boundCheckpointContext(checkpoint: string, label: string, reserveEvidence: boolean): string {
+  if (!checkpoint) return "";
+  const reserved = reserveEvidence ? `${label}\n\n\n` : `${label}\n`;
   let units = 0;
   for (const character of reserved) units += Buffer.byteLength(character) === 1 ? 1 : 4;
-  return {
-    checkpoint: boundMemory(checkpoint, { bytes: CHECKPOINT_BUDGET.bytes - Buffer.byteLength(reserved), tokens: CHECKPOINT_BUDGET.tokens - Math.ceil(units / 4) }),
-    evidence: renderedEvidence,
-  };
+  // The summary is a stable part of the provider prefix. Save the same space
+  // for excerpts on every eligible turn, even when a query finds no evidence.
+  return boundMemory(checkpoint, {
+    bytes: CHECKPOINT_BUDGET.bytes - Buffer.byteLength(reserved) - (reserveEvidence ? EVIDENCE_BUDGET.bytes : 0),
+    tokens: CHECKPOINT_BUDGET.tokens - Math.ceil(units / 4) - (reserveEvidence ? EVIDENCE_BUDGET.tokens : 0),
+  });
+}
+
+export function boundEvidenceContext(excerpts: string): string {
+  return boundMemory(excerpts, EVIDENCE_BUDGET);
 }
 
 function viewProgress(file: MemoryFile | undefined): SessionProgress {

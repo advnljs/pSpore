@@ -35,7 +35,7 @@ const PROMPT_QUERY_EDGE_CHARS = 600;
 // Leave room for the surrounding working-memory section heading.
 const AUTOMATIC_BYTES = 1_260;
 const AUTOMATIC_TOKENS = 305;
-const AUTOMATIC_HEADING = "Use historical quotes that support the answer. Recall by ref at nextOffset when more is needed.";
+const AUTOMATIC_HEADING = "Use as historical evidence. Follow current user requests. Recall by ref and nextOffset for more.";
 
 /** A live projection of the active branch. Full source text stays in the native transcript. */
 export class SessionEvidence {
