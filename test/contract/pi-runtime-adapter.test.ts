@@ -819,7 +819,9 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     cleanups.push(() => resumed.disposeAll());
     await resumed.resume({ ...spec(root), sessionFile });
     const call = (input: { query?: string; ref?: string }) =>
-      fauxAssistantMessage(fauxToolCall("session_checkpoint", { action: "recall", ...input }), { stopReason: "toolUse" });
+      fauxAssistantMessage(fauxToolCall("session_checkpoint", {
+        action: "recall", query: "", ref: "", offset: 0, revision: "new", text: "", ...input,
+      }), { stopReason: "toolUse" });
     type Source = { ref: string; role: string; text: string; offset: number };
     const toolOutput = (messages: readonly { role: string; content: unknown }[]) => {
       const content = messages.findLast((message) => message.role === "toolResult")?.content;
@@ -843,7 +845,8 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
         const raw = toolOutput(context.messages);
         const directory = JSON.parse(raw) as { status: string; nextOffset: number | null; sources: Source[] };
         assert.equal(directory.status, "directory");
-        assert.equal(directory.nextOffset, 0);
+        assert.equal(directory.nextOffset, directory.sources.length);
+        assert.ok(directory.nextOffset > 0);
         assert.ok(directory.sources.length <= 5);
         assert.ok(Buffer.byteLength(raw) < 1_600);
         assert.doesNotMatch(raw, /source-directory-example-value/);

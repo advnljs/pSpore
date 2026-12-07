@@ -24,6 +24,7 @@ export class SessionEvidence {
     #entries = [];
     #sources = [];
     #positions = new Map();
+    #directory;
     constructor(branch, identity) {
         this.#branch = branch;
         this.#refPrefix = `${identity.slice(0, 16)}:`;
@@ -53,13 +54,22 @@ export class SessionEvidence {
             }).slice(0, QUERY_LIMIT);
             return matches.length ? { status: "matched", sources: matches } : { status: "no_match" };
         }
-        const selected = offset === undefined
-            ? chooseDirectorySources(sources, DIRECTORY_SIZE)
-            : sources.slice(offset, offset + DIRECTORY_SIZE);
+        const start = offset ?? 0;
+        if (start === 0 || !this.#directory) {
+            const firstPage = chooseDirectorySources(sources, DIRECTORY_SIZE);
+            const representatives = new Set(firstPage);
+            this.#directory = {
+                order: [...firstPage, ...sources.filter((source) => !representatives.has(source))],
+                firstPageSize: firstPage.length,
+            };
+        }
+        // The first page fixes the order for this traversal, even as messages are appended.
+        const { order, firstPageSize } = this.#directory;
+        const selected = order.slice(start, start + (start === 0 ? firstPageSize : DIRECTORY_SIZE));
+        const nextOffset = start + selected.length;
         return {
-            status: "directory", total: sources.length,
-            nextOffset: offset === undefined ? (sources.length > selected.length ? 0 : null)
-                : offset + selected.length < sources.length ? offset + selected.length : null,
+            status: "directory", total: order.length,
+            nextOffset: nextOffset < order.length ? nextOffset : null,
             sources: selected.flatMap((source) => {
                 const text = this.#sourceText(source);
                 return text ? [this.#quote(source, text, directoryExcerptOffset(text, source.document, DIRECTORY_CHARS), DIRECTORY_CHARS)] : [];
@@ -129,6 +139,8 @@ export class SessionEvidence {
             id = entry.parentId;
         }
         const shared = id === null ? 0 : this.#positions.get(id) + 1;
+        if (shared < this.#entries.length)
+            this.#directory = undefined;
         for (const removed of this.#entries.splice(shared))
             this.#positions.delete(removed.id);
         while ((this.#sources.at(-1)?.position ?? -1) >= shared)

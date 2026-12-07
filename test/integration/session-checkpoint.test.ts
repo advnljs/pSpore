@@ -267,8 +267,9 @@ test("real Pi tool calls interpret only the selected checkpoint action and prese
       [{ ...extras, action: "replace", revision: "new", text: "Incorrect revision." }, /progress changed/],
       [{ ...extras, action: "replace", revision: saved.revision, text: "password: synthetic-workshop-value" }, /credential-like/],
     ] as const;
-    for (const [input, problem] of protectedWrites) {
-      const output = await call(input);
+    const middleObservation = "The cradle handoff confirms the quartz sleeve anchor changed after vibration inspection.";
+    for (const [index, [input, problem]] of protectedWrites.entries()) {
+      const output = await call(input, "main", index === 3 ? middleObservation : undefined);
       assert.match(output, problem);
       assert.doesNotMatch(output, /synthetic-workshop-value/);
       assert.deepEqual(await readFile(progressFile), savedBytes);
@@ -298,10 +299,11 @@ test("real Pi tool calls interpret only the selected checkpoint action and prese
     assert.equal(next.source.offset, nextOffset);
 
     const firstPage = JSON.parse(await call({ ...extras, action: "recall", query: "  ", ref: null })) as {
-      status: string; nextOffset: number; sources: { ref: string }[];
+      status: string; nextOffset: number; sources: { ref: string; text: string }[];
     };
     assert.equal(firstPage.status, "directory");
     assert.ok(firstPage.nextOffset > 0);
+    assert.ok(firstPage.sources.some(({ text }) => text.includes("quartz sleeve anchor")));
     const nextPage = JSON.parse(await call({ ...extras, action: "recall", offset: firstPage.nextOffset })) as typeof firstPage;
     assert.equal(nextPage.status, "directory");
     assert.ok(nextPage.sources.length && nextPage.sources.every(({ ref }) => !firstPage.sources.some((source) => source.ref === ref)));
