@@ -1,17 +1,31 @@
+import { PinnedContextLoader } from "./context-loader.js";
 export interface MemorySource {
     sessionId: string;
     runId?: string;
 }
-export interface CuratedEntry {
+interface SourcedFact {
     fact: string;
-    sources: string[];
+    sources: readonly string[];
 }
+export type CuratedEntry = (SourcedFact & {
+    operation?: "add";
+}) | (SourcedFact & {
+    operation: "replace";
+    entryId: string;
+    replaceSources?: boolean;
+}) | {
+    operation: "remove";
+    entryId: string;
+};
 export interface MemoryServiceOptions {
     workspaceRoot: string;
+    pinnedContext?: PinnedContextLoader;
     clock?: () => Date;
     idFactory?: () => string;
     timeZone?: string;
 }
+export declare const ENTRY_ID_PATTERN = "^[a-f0-9]{64}$";
+export declare const SOURCE_REFERENCE_PATTERN = "^(?:session|run|file):[A-Za-z0-9._/:@-]{1,240}$";
 export declare class MemoryService {
     #private;
     constructor(options: MemoryServiceOptions);
@@ -25,6 +39,9 @@ export declare class MemoryService {
         previousSha256: string;
         sha256: string;
         added: number;
+        replaced: number;
+        removed: number;
     }>;
 }
+export {};
 //# sourceMappingURL=memory-service.d.ts.map

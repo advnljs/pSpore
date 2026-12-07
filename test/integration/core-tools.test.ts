@@ -7,6 +7,7 @@ import { afterEach, describe, test } from "node:test";
 
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 
+import { MemoryService } from "../../src/memory/memory-service.js";
 import { SearchService } from "../../src/memory/search-service.js";
 import { ShellService } from "../../src/shell/shell-service.js";
 import { createCoreTools } from "../../src/tools/core-tools.js";
@@ -167,6 +168,25 @@ describe("core tools", () => {
       assert.deepEqual(await readFile(path), encode(updated.replaceAll("\n", "\r\n")));
       await assert.rejects(execute(edit, { path, expectedSha256: sha256, content: original }), /Edit conflict/);
     }
+  });
+
+  test("reads a safe MEMORY.md view with original line numbers and a hash accepted by curation", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pspore-read-memory-"));
+    roots.push(root);
+    const { read } = fileTools(root);
+    const path = join(root, "MEMORY.md");
+    const initial = "# Memory\r\npassword =\r\n  demo-value\r\n- Use Linux.\r\n";
+    await writeFile(path, initial);
+    const sha256 = createHash("sha256").update(initial).digest("hex");
+    const result = await execute(read, { path, offset: 3, limit: 2, expectedSha256: sha256 });
+    assert.match(text(result), /3: \[Credential-like memory omitted\]\n4: - Use Linux\.$/);
+    assert.doesNotMatch(text(result), /demo-value/);
+    assert.equal((result.details as { sha256: string }).sha256, sha256);
+    const curated = await new MemoryService({ workspaceRoot: root }).curate(sha256, [
+      { fact: "Use the supported desktop channel.", sources: ["session:decision"] },
+    ]);
+    assert.equal(curated.added, 1);
+    assert.ok((await readFile(path, "utf8")).startsWith(initial));
   });
 
   test("bounds file reads and rejects concurrent edits based on a stale snapshot", async () => {

@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import { open, rename, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-export async function atomicWriteFile(path: string, content: string | Uint8Array, mode = 0o600): Promise<void> {
+export async function atomicWriteFile(
+  path: string,
+  content: string | Uint8Array,
+  mode = 0o600,
+  beforeRename?: () => Promise<void>,
+): Promise<void> {
   const directory = dirname(path);
   const temporary = join(directory, `.${randomUUID()}.tmp`);
   try {
@@ -13,6 +18,7 @@ export async function atomicWriteFile(path: string, content: string | Uint8Array
     } finally {
       await file.close();
     }
+    await beforeRename?.();
     await rename(temporary, path);
   } catch (error) {
     await unlink(temporary).catch((cleanupError: unknown) => {

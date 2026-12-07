@@ -249,7 +249,12 @@ export class PsporeDaemon {
         sessionsRoot: paths.sessions,
         cachePath: join(paths.cache, "index.json"),
       });
-      const memory = new MemoryService({ workspaceRoot: paths.workspace, clock, idFactory });
+      const pinnedContext = new PinnedContextLoader({
+        workspaceRoot: paths.workspace,
+        pinnedFiles: config.context.pinnedFiles,
+        maxPinnedTokens: config.context.maxPinnedTokens,
+      });
+      const memory = new MemoryService({ workspaceRoot: paths.workspace, pinnedContext, clock, idFactory });
       const articles = new ArticleStore(join(paths.workspace, "articles"));
       await articles.ready();
       const coreToolOptions = {
@@ -321,11 +326,7 @@ export class PsporeDaemon {
           },
         });
       };
-      const loadContextFiles = async () => (await new PinnedContextLoader({
-        workspaceRoot: paths.workspace,
-        pinnedFiles: config.context.pinnedFiles,
-        maxPinnedTokens: config.context.maxPinnedTokens,
-      }).load()).files;
+      const loadContextFiles = async () => (await pinnedContext.load()).files;
       // Keep startup validation even when there is no session to restore.
       await loadContextFiles();
       const currentWorkspaceId = workspaceId(paths.workspace);

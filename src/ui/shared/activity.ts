@@ -310,7 +310,13 @@ function toolResultSummary(toolName: string, result: unknown, failed: boolean): 
   const capturedBytes = numberValue(details["capturedBytes"]);
   if (toolName === "edit" && bytes !== undefined) return `${formatBytes(bytes)} written`;
   if (toolName === "read" && returnedLines !== undefined) return `${returnedLines} lines read`;
-  if (toolName === "memory_curate" && added !== undefined) return `${added} ${added === 1 ? "fact" : "facts"} added`;
+  if (toolName === "memory_curate" && added !== undefined) {
+    const replaced = numberValue(details["replaced"]) ?? 0;
+    const removed = numberValue(details["removed"]) ?? 0;
+    const changes = [[added, "added"], [replaced, "corrected"], [removed, "removed"]] as const;
+    return changes.filter(([count]) => count > 0).map(([count, verb]) => `${count} ${count === 1 ? "fact" : "facts"} ${verb}`).join(", ")
+      || "No changes";
+  }
   if (toolName === "shell" && capturedBytes !== undefined) return `${formatBytes(capturedBytes)} output captured`;
   const text = firstText(root);
   return text ? compactText(redactText(text), 120) : "Completed";

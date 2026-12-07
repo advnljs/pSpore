@@ -17,10 +17,12 @@ export interface PinnedContextLoaderOptions {
     maxPinnedTokens: number;
     maxFileBytes?: number;
 }
+export declare const GLOBAL_MEMORY_FILE = "MEMORY.md";
 export declare class PinnedContextLoader {
     #private;
     constructor(options: PinnedContextLoaderOptions);
     load(): Promise<PinnedContextSnapshot>;
+    validateMemoryUpdate(current: Buffer, proposed: Buffer): Promise<void>;
 }
 export declare function orderPinnedFiles(files: readonly string[]): string[];
 //# sourceMappingURL=context-loader.d.ts.map

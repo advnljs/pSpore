@@ -1,23 +1,49 @@
 import { createHash } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
+import { decodeUnicodeText } from "../documents/plain-text.js";
+import { localPathKey } from "../platform/local-filesystem.js";
+import { filterMemoryText } from "./memory-privacy.js";
 import { estimateTokens } from "./tokenizer.js";
 const FIRST = ["AGENTS.md", "SOUL.md", "USER.md"];
-const LAST = "MEMORY.md";
+export const GLOBAL_MEMORY_FILE = "MEMORY.md";
+const DEFAULT_MAX_FILE_BYTES = 512 * 1024;
 const SENSITIVE_NAMES = /(^|\/)(\.env(?:\.|$)|credentials?|secrets?|\.ssh|\.gnupg)(\/|$)|\.(?:pem|key|p12|pfx)$/i;
 export class PinnedContextLoader {
     #options;
-    #cache = new Map();
     constructor(options) {
         this.#options = options;
     }
     async load() {
+        return this.#load();
+    }
+    async validateMemoryUpdate(current, proposed) {
+        const maxFileBytes = this.#options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
+        if (proposed.byteLength > Math.max(maxFileBytes, current.byteLength)) {
+            throw new Error(`Curated memory exceeds the file limit of ${maxFileBytes} bytes. Shorten or remove an existing fact.`);
+        }
+        const currentTokens = estimateTokens(memoryContextText(current));
+        const proposedTokens = estimateTokens(memoryContextText(proposed));
+        if (proposedTokens > Math.max(this.#options.maxPinnedTokens, currentTokens)) {
+            throw new Error(`Curated memory exceeds its token budget (${proposedTokens} > ${this.#options.maxPinnedTokens}). Shorten or remove an existing fact.`);
+        }
+        await this.#load({ proposedTokens });
+    }
+    async #load(preview) {
         const workspace = await realpath(this.#options.workspaceRoot);
         const ordered = orderPinnedFiles(this.#options.pinnedFiles);
         const files = [];
         const diagnostics = [];
         const seen = new Set();
+        const memoryPath = join(workspace, GLOBAL_MEMORY_FILE);
+        const canonicalMemory = await realpath(memoryPath).catch((error) => {
+            if (!isNodeError(error) || error.code !== "ENOENT")
+                throw error;
+            return memoryPath;
+        });
+        const memoryKey = localPathKey(canonicalMemory);
         let estimatedTokens = 0;
+        let memoryTokens;
         for (const configured of ordered) {
             validateConfiguredPath(configured);
             const candidate = join(workspace, configured);
@@ -37,33 +63,38 @@ export class PinnedContextLoader {
             const workspaceRelative = relative(workspace, canonical).split(sep).join("/");
             if (SENSITIVE_NAMES.test(workspaceRelative))
                 throw new Error(`Sensitive path cannot be pinned: ${configured}`);
-            if (seen.has(canonical))
+            const fileKey = localPathKey(canonical);
+            if (seen.has(fileKey))
                 continue;
-            seen.add(canonical);
+            seen.add(fileKey);
             const metadata = await stat(canonical);
             if (!metadata.isFile())
                 throw new Error(`Pinned context is not a regular file: ${configured}`);
-            const maxFileBytes = this.#options.maxFileBytes ?? 512 * 1024;
-            if (metadata.size > maxFileBytes)
+            const isMemory = fileKey === memoryKey;
+            const maxFileBytes = this.#options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
+            if (metadata.size > maxFileBytes && !(preview && isMemory)) {
                 throw new Error(`Pinned context exceeds ${maxFileBytes} bytes: ${configured}`);
-            const cached = this.#cache.get(canonical);
-            const diskContent = await readFile(canonical, "utf8");
-            const diskSha256 = createHash("sha256").update(diskContent).digest("hex");
-            let content = diskContent;
-            let sha256 = diskSha256;
-            if (cached && cached.sha256 === diskSha256) {
-                content = cached.content;
-                sha256 = cached.sha256;
             }
-            else {
-                this.#cache.set(canonical, { size: metadata.size, mtimeMs: metadata.mtimeMs, content, sha256 });
-            }
+            const diskBytes = await readFile(canonical);
+            const diskContent = diskBytes.toString("utf8");
+            const content = isMemory ? memoryContextText(diskBytes) : diskContent;
+            const sha256 = createHash("sha256").update(isMemory ? diskBytes : diskContent).digest("hex");
             const fileTokens = estimateTokens(content);
+            if (isMemory)
+                memoryTokens = fileTokens;
             estimatedTokens += fileTokens;
             diagnostics.push({ path: canonical, status: "loaded", estimatedTokens: fileTokens, sha256 });
             files.push({ path: canonical, content });
         }
-        if (estimatedTokens > this.#options.maxPinnedTokens) {
+        const maxPinnedTokens = this.#options.maxPinnedTokens;
+        if (preview) {
+            const proposedTotal = memoryTokens === undefined ? estimatedTokens : estimatedTokens - memoryTokens + preview.proposedTokens;
+            // Permit shrinking existing over-budget memory without dropping any file content.
+            if (proposedTotal > Math.max(maxPinnedTokens, estimatedTokens)) {
+                throw new Error(`Curated memory would exceed the pinned context token budget (${proposedTotal} > ${maxPinnedTokens}). Shorten or remove an existing fact.`);
+            }
+        }
+        else if (estimatedTokens > maxPinnedTokens) {
             const breakdown = diagnostics
                 .filter((item) => item.status === "loaded")
                 .map((item) => `${item.path}=${item.estimatedTokens}`)
@@ -79,8 +110,14 @@ export class PinnedContextLoader {
 export function orderPinnedFiles(files) {
     const unique = [...new Set(files)];
     const first = FIRST.filter((name) => unique.includes(name));
-    const middle = unique.filter((name) => !FIRST.includes(name) && name !== LAST).sort((left, right) => left.localeCompare(right));
-    return [...first, ...middle, ...(unique.includes(LAST) ? [LAST] : [])];
+    const middle = unique.filter((name) => !FIRST.includes(name) && name !== GLOBAL_MEMORY_FILE).sort((left, right) => left.localeCompare(right));
+    return [...first, ...middle, ...(unique.includes(GLOBAL_MEMORY_FILE) ? [GLOBAL_MEMORY_FILE] : [])];
+}
+function memoryContextText(bytes) {
+    const decoded = decodeUnicodeText(bytes);
+    if (!decoded)
+        throw new Error("MEMORY.md must be valid Unicode text");
+    return filterMemoryText(decoded.text);
 }
 function validateConfiguredPath(path) {
     if (!path.trim() || isAbsolute(path) || path.split(/[\\/]/).includes("..")) {

@@ -1,5 +1,9 @@
 # Module: Memory and Search
 
+## 2026-12-07 全局事实整理
+
+`memory_curate` 按读取时的原始文件 SHA-256 和稳定条目标识更正或撤回已有工具条目，按当前可见正文去重。变更预算使用与新会话相同的 pinned loader，收缩旧的超额文件可分步进行。加载全局文件的模型上下文和普通 read 工具都会处理常见凭据，read 行号及原始字节哈希保留。
+
 ## 会话工作记忆
 
 `src/sessions/working-memory.ts` 在各会话的专属目录管理有界的 `checkpoint.md` 与人工维护的 `notes.md`。`src/pi/pi-runtime-adapter.ts` 在真实压缩事件落盘并在模型请求与下次压缩时读取。`src/memory/memory-privacy.ts` 在自动写入和注入前处理常见凭据。对应契约验收在 `test/contract/pi-runtime-adapter.test.ts`。

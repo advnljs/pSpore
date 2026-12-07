@@ -1,7 +1,7 @@
 // Scan original lines before callers compact whitespace or truncate to a token budget.
 const PEM_START = /-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|PUBLIC KEY|CERTIFICATE|PGP (?:PRIVATE KEY|MESSAGE)|OPENSSH KEY)[A-Z0-9 ]*-----/i;
 const PEM_END = /-----END [A-Z0-9 ]*(?:PRIVATE KEY|PUBLIC KEY|CERTIFICATE|PGP (?:PRIVATE KEY|MESSAGE)|OPENSSH KEY)[A-Z0-9 ]*-----/i;
-const SECRET_ASSIGNMENT = /(?:^|[^\p{L}\p{N}])(?:[\w-]*(?:api[ _-]?key|(?:private|signing|ssh|encryption)[ _-]?key|password|passwd|passphrase|client[ _-]?secret|secret[ _-]?(?:key|token)|access[ _-]?(?:key(?:[ _-]?id)?|token)|(?:refresh|auth|session|bot|github|gitlab|discord|slack|npm)[ _-]?token|webhook[ _-]?secret)|secret|authorization|proxy[ _-]?authorization|x[ _-]?auth[ _-]?token|(?:set[ _-]?)?cookie|sessionid|密码|口令|令牌|密钥|凭据)["'`]*[ \t]*(?:[:=：])[^\S\r\n]*/iu;
+const SECRET_ASSIGNMENT = /(?:^|[^\p{L}\p{N}_-])(?:[\p{L}\p{N}_-]*(?:api[ _-]?key|(?:private|signing|ssh|encryption)[ _-]?key|password|passwd|passphrase|client[ _-]?secret|secret[ _-]?(?:key|token)|access[ _-]?(?:key(?:[ _-]?id)?|token)|(?:refresh|auth|session|bot|github|gitlab|discord|slack|npm)[ _-]?token|webhook[ _-]?secret)|secret|authorization|proxy[ _-]?authorization|x[ _-]?auth[ _-]?token|(?:set[ _-]?)?cookie|sessionid|密码|口令|令牌|密钥|凭据)["'`]*[ \t]*(?:[:=：])[^\S\r\n]*/iu;
 const BARE_TOKEN_ASSIGNMENT = /(?:^|[^\p{L}\p{N}_-])token["'`]*[ \t]*[:=：][^\S\r\n]*/iu;
 const SECRET_SIGNATURES = [
   /\b(?:password|passphrase|api key|access token)\s+(?:is|was)\s+["'`][^"'\s`]+["'`]/i,
@@ -45,13 +45,13 @@ export function filterMemoryText(text: string, options: { preserveLineNumbers?: 
       const indent = assignment ? indentation(body) : pendingIndent ?? 0;
       const value = assignmentValue ?? trimmed;
       const isIndentedValue = !assignment && indentation(body) > indent;
-      pendingIndent = !value || value.endsWith("\\") ? indent : undefined;
+      pendingIndent = !value || value.endsWith("\\") || /^(?:Bearer|Basic|Digest)$/i.test(value) ? indent : undefined;
       const fence = /^(?:`{3,}|~{3,})/.exec(value)?.[0];
       const multiline = /^[|>][0-9+-]*(?:\s.*)?$/.test(value);
       const quote = /^["']/.exec(value)?.[0];
       if (fence) terminator = fence;
       else if (quote && !hasClosingQuote(value.slice(1), quote)) terminator = quote;
-      else if (multiline || isIndentedValue) blockIndent = indent;
+      else if (pendingIndent === undefined && (multiline || isIndentedValue)) blockIndent = indent;
       return false;
     }
     return !SECRET_SIGNATURES.some((pattern) => pattern.test(body));

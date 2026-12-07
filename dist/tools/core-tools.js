@@ -5,6 +5,8 @@ import { defineTool } from "../pi/define-tool.js";
 import { Type } from "typebox";
 import { DEFAULT_MAX_DOCUMENT_BYTES, extractDocument, UnsupportedDocumentError, } from "../documents/extract.js";
 import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js";
+import { GLOBAL_MEMORY_FILE } from "../memory/context-loader.js";
+import { filterMemoryText } from "../memory/memory-privacy.js";
 import { searchStandaloneText } from "../memory/standalone-search.js";
 import { localPathKey, readOnlyOpenFlags } from "../platform/local-filesystem.js";
 import { explainHostAccessError } from "../platform/host-access-error.js";
@@ -125,11 +127,16 @@ export function createCoreTools(options) {
         execute: async (_toolCallId, params, signal) => {
             throwIfAborted(signal);
             const path = absolutePath(params.path, options.workspaceRoot);
-            const { content } = await readFileSnapshot(path, maxReadBytes, signal);
+            const { content, metadata } = await readFileSnapshot(path, maxReadBytes, signal);
             const decoded = decodeUnicodeText(content);
             if (!decoded)
                 throw unreadableText(path);
-            const lines = decoded.text.split(/\r?\n/);
+            const memoryPath = resolve(options.workspaceRoot, GLOBAL_MEMORY_FILE);
+            const memoryMetadata = await stat(memoryPath).catch(() => undefined);
+            const isMemory = localPathKey(path) === localPathKey(memoryPath) ||
+                (metadata.ino !== 0 && memoryMetadata?.dev === metadata.dev && memoryMetadata.ino === metadata.ino);
+            const text = isMemory ? filterMemoryText(decoded.text, { preserveLineNumbers: true }) : decoded.text;
+            const lines = text.split(/\r?\n/);
             const offset = params.offset ?? 1;
             const limit = params.limit ?? 400;
             const selected = lines.slice(offset - 1, offset - 1 + limit);

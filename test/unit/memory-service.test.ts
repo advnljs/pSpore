@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 
+import { PinnedContextLoader } from "../../src/memory/context-loader.js";
+import { filterMemoryText } from "../../src/memory/memory-privacy.js";
 import { MemoryService } from "../../src/memory/memory-service.js";
 import { createMemoryTools } from "../../src/memory/memory-tools.js";
 
@@ -49,6 +51,191 @@ describe("memory service", () => {
     await assert.rejects(memory.curate(expected, [{ fact: "new fact", sources: ["session:main"] }]), /Memory conflict/);
   });
 
+  test("corrects and removes one managed entry after a hand edit while preserving other Markdown and provenance", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    const initial = "# Memory\r\n\r\n## Entries\r\n\r\n- A handwritten preference.  \r\n\r\n## Elsewhere\r\nKeep this paragraph.  \r\n";
+    const originalBytes = utf16(initial);
+    await writeFile(path, originalBytes);
+    const memory = new MemoryService({ workspaceRoot: root });
+    const original = await memory.curate(digest(originalBytes), [
+      { fact: "Use the alpha profile.", sources: ["session:original"] },
+    ]);
+    const first = await readFile(path);
+    const firstText = first.subarray(2).toString("utf16le");
+    assert.ok(firstText.indexOf("Use the alpha profile.") < firstText.indexOf("## Elsewhere"));
+    const id = firstText.match(/pSpore-memory-entry:([a-f0-9]{64})/)?.[1];
+    assert.ok(id);
+    const handEdited = utf16(firstText.replace("Use the alpha profile.", "The alpha profile was renamed by hand."));
+    await writeFile(path, handEdited);
+    await assert.rejects(memory.curate(original.sha256, [{ operation: "remove", entryId: id }]), /Memory conflict/);
+    const update = await memory.curate(digest(handEdited), [
+      { operation: "replace", entryId: id, fact: "Use the beta profile.", sources: ["run:correction"] },
+      { fact: "Use the alpha profile.", sources: ["session:separate-workspace"] },
+    ]);
+    assert.equal(update.replaced, 1);
+    assert.equal(update.added, 1);
+    const current = (await readFile(path)).subarray(2).toString("utf16le");
+    assert.match(current, /Use the beta profile\. _\(sources: `run:correction`, `session:original`\)_/);
+    const ids = [...current.matchAll(/pSpore-memory-entry:([a-f0-9]{64})/g)].map((match) => match[1]);
+    assert.equal(ids.length, 2);
+    assert.equal(ids[0], id);
+    assert.notEqual(ids[0], ids[1]);
+    assert.ok(current.includes("A handwritten preference.  \r\n"));
+    assert.ok(current.endsWith("## Elsewhere\r\nKeep this paragraph.  \r\n"));
+
+    const repeat = await memory.curate(update.sha256, [
+      { operation: "replace", entryId: id, fact: "Use the beta profile.", sources: ["run:correction"] },
+    ]);
+    assert.equal(repeat.replaced, 0);
+    assert.equal(repeat.sha256, update.sha256);
+    const remove = await memory.curate(repeat.sha256, [{ operation: "remove", entryId: id }]);
+    assert.equal(remove.removed, 1);
+    const after = await readFile(path);
+    assert.equal(after.subarray(0, 2).toString("hex"), "fffe");
+    assert.doesNotMatch(after.subarray(2).toString("utf16le"), /beta profile/);
+    assert.match(after.subarray(2).toString("utf16le"), /Use the alpha profile/);
+    await assert.rejects(memory.curate(remove.sha256, [{ operation: "remove", entryId: id }]), /Memory conflict/);
+  });
+
+  test("protects handmade or ambiguous entries and limits merged sources", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    let current = "# Memory\n\n- Keep the handwritten fact.\n";
+    await writeFile(path, current);
+    const memory = new MemoryService({ workspaceRoot: root });
+    const added = await memory.curate(digest(current), [
+      { fact: "Use the next profile.", sources: Array.from({ length: 20 }, (_, index) => `session:old-${index}`) },
+    ]);
+    current = await readFile(path, "utf8");
+    const id = current.match(/pSpore-memory-entry:([a-f0-9]{64})/)?.[1];
+    assert.ok(id);
+    const replacement = { operation: "replace", entryId: id, fact: "Use the corrected profile.", sources: ["session:new"] } as const;
+    await assert.rejects(memory.curate(added.sha256, [replacement]), /Memory source limit/);
+    assert.equal(await readFile(path, "utf8"), current);
+    const replaced = await memory.curate(added.sha256, [{ ...replacement, replaceSources: true }]);
+    const duplicateMarker = (await readFile(path, "utf8")) + `\n<!-- pSpore-memory-entry:${id} -->\n`;
+    await writeFile(path, duplicateMarker);
+    await assert.rejects(memory.curate(digest(duplicateMarker), [{ operation: "remove", entryId: id }]), /Memory conflict/);
+    assert.equal(await readFile(path, "utf8"), duplicateMarker);
+    assert.notEqual(added.sha256, replaced.sha256);
+  });
+
+  test("serializes competing changes and rejects a disk edit during budget validation", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    const initial = "# Memory\n";
+    await writeFile(path, initial);
+    const memory = new MemoryService({ workspaceRoot: root });
+    const outcomes = await Promise.allSettled([
+      memory.curate(digest(initial), [{ fact: "First preference.", sources: ["session:first"] }]),
+      memory.curate(digest(initial), [{ fact: "Second preference.", sources: ["session:second"] }]),
+    ]);
+    assert.equal(outcomes[0]?.status, "fulfilled");
+    assert.equal(outcomes[1]?.status, "rejected");
+    const current = await readFile(path, "utf8");
+    assert.doesNotMatch(current, /Second preference/);
+    const userEdit = current + "\nA concurrent editor added this.\n";
+    class EditingLoader extends PinnedContextLoader {
+      override async validateMemoryUpdate(current: Buffer, proposed: Buffer): Promise<void> {
+        await super.validateMemoryUpdate(current, proposed);
+        await writeFile(path, userEdit);
+      }
+    }
+    const second = new MemoryService({
+      workspaceRoot: root,
+      pinnedContext: new EditingLoader({ workspaceRoot: root, pinnedFiles: ["MEMORY.md"], maxPinnedTokens: 500 }),
+    });
+    await assert.rejects(second.curate(digest(current), [{ fact: "A new preference.", sources: ["session:third"] }]), /Memory conflict/);
+    assert.equal(await readFile(path, "utf8"), userEdit);
+  });
+
+  test("checks the aggregate pin budget, permits shrinkage of old excess, and bounds unpinned memory", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    await writeFile(path, "# Memory\n");
+    await writeFile(join(root, "AGENTS.md"), "界".repeat(55));
+    const loader = new PinnedContextLoader({ workspaceRoot: root, pinnedFiles: ["AGENTS.md", "MEMORY.md"], maxPinnedTokens: 74 });
+    const memory = new MemoryService({ workspaceRoot: root, pinnedContext: loader });
+    const initial = await loader.load();
+    await assert.rejects(memory.curate(digest("# Memory\n"), [
+      { fact: "A lasting fact.", sources: ["session:here"] },
+    ]), /pinned context token budget/);
+    assert.equal((await loader.load()).prefixSha256, initial.prefixSha256);
+
+    const provisional = new MemoryService({ workspaceRoot: root });
+    await provisional.curate(digest("# Memory\n"), [
+      { fact: "Old lengthy preference.".repeat(8), sources: ["session:old"] },
+    ]);
+    const large = await readFile(path, "utf8");
+    const id = large.match(/pSpore-memory-entry:([a-f0-9]{64})/)?.[1];
+    assert.ok(id);
+    await assert.rejects(loader.load(), /maxPinnedTokens/);
+    await assert.rejects(memory.curate(digest(large), [
+      { fact: "Increase the already excessive size.", sources: ["session:new"] },
+    ]), /token budget/);
+    await memory.curate(digest(large), [{ operation: "remove", entryId: id }]);
+    await loader.load();
+
+    const unpinned = new MemoryService({
+      workspaceRoot: root,
+      pinnedContext: new PinnedContextLoader({ workspaceRoot: root, pinnedFiles: [], maxPinnedTokens: 100, maxFileBytes: 130 }),
+    });
+    const current = await readFile(path, "utf8");
+    await assert.rejects(unpinned.curate(digest(current), [
+      { fact: "A fact well beyond the test byte quota.", sources: ["session:new"] },
+    ]), /file limit/);
+  });
+
+  test("does not append through linked daily paths or overwrite linked global memory", async () => {
+    const root = await workspace();
+    const original = join(root, "outside.md");
+    const memory = new MemoryService({
+      workspaceRoot: root,
+      clock: () => new Date("2026-08-09T12:00:00.000Z"),
+      timeZone: "UTC",
+    });
+    await writeFile(original, "Original bytes.\n");
+    await link(original, join(root, "MEMORY.md"));
+    await assert.rejects(memory.curate(digest("Original bytes.\n"), [
+      { fact: "Keep a new fact.", sources: ["session:here"] },
+    ]), /unlinked file/);
+    const directory = join(root, "memory", "2026", "08");
+    await mkdir(directory, { recursive: true });
+    await link(original, join(directory, "09.md"));
+    await assert.rejects(memory.append("Remember this.", { sessionId: "main" }), /unlinked file/);
+    assert.equal(await readFile(original, "utf8"), "Original bytes.\n");
+  });
+
+  test("blocks private references and uses a safe pinned view of legacy files", async (t) => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    const credential = "ghp_demo0000000000000000000000";
+    const initial = `# Memory\n\n- Use Linux.\n- Legacy fixture ${credential}\n`;
+    await writeFile(path, initial);
+    const loader = new PinnedContextLoader({ workspaceRoot: root, pinnedFiles: ["MEMORY.md"], maxPinnedTokens: 500 });
+    const snapshot = await loader.load();
+    assert.equal(snapshot.diagnostics[0]?.sha256, digest(initial));
+    assert.equal(snapshot.files[0]?.content, "# Memory\n\n- Use Linux.\n");
+    const memory = new MemoryService({ workspaceRoot: root, pinnedContext: loader });
+    await assert.rejects(memory.curate(digest(initial), [{ fact: "New fact.", sources: [`session:${credential}`] }]),
+      (error: Error) => /Sensitive/.test(error.message) && !error.message.includes(credential));
+    await assert.rejects(memory.curate(digest(initial), [{ fact: "New fact.", sources: ["file:configs/.env"] }]), /Sensitive/);
+    await assert.rejects(memory.curate(credential, [{ fact: "New fact.", sources: ["session:here"] }]),
+      (error: Error) => /exact SHA-256/.test(error.message) && !error.message.includes(credential));
+    assert.equal(await readFile(path, "utf8"), initial);
+
+    if (process.platform === "win32") {
+      t.diagnostic("Alias coverage uses a symbolic link, which may require Windows developer mode.");
+      return;
+    }
+    const original = join(root, "linked-notes.md");
+    await writeFile(original, initial);
+    await rm(path);
+    await symlink(original, path);
+    assert.equal((await loader.load()).files[0]?.content, "# Memory\n\n- Use Linux.\n");
+  });
+
   test("publishes the strict source-reference contract in the model-facing tool schema", () => {
     const memory = new MemoryService({ workspaceRoot: "/workspace" });
     const curate = createMemoryTools("main", memory).find((tool) => tool.name === "memory_curate");
@@ -64,3 +251,51 @@ describe("memory service", () => {
     assert.match(contract, /\^\(\?:session\|run\|file\)/);
   });
 });
+
+describe("memory privacy filter", () => {
+  test("omits common signed tokens, short passwords, inline auth, and multiline credential values before truncation", () => {
+    const text = [
+      "The token budget is 4,000. Keep the Basic authentication docs.",
+      "Only use Linux for this workflow.",
+      "password = abc",
+      "api_key =",
+      "  demo-first-piece",
+      "  demo-second-piece",
+      "cookie: |",
+      "  cookie-part",
+      "  another-cookie-part",
+      "Authorization: Bearer demo",
+      "Authorization: Bearer",
+      "  demo-folded-value",
+      "Connection: postgres://demo:abc@fixture.invalid/postgres",
+      "ghp_demo0000000000000000000000",
+      "-----BEGIN CERTIFICATE-----",
+      "demo-certificate-fragment",
+      "-----END CERTIFICATE-----",
+      'refresh_token = "first-part',
+      'second-part"',
+      "A session ID is retained.",
+      "",
+    ].join("\r\n");
+    const filtered = filterMemoryText(text);
+    assert.equal(filtered, "The token budget is 4,000. Keep the Basic authentication docs.\r\nOnly use Linux for this workflow.\r\nA session ID is retained.\r\n");
+    const withRows = filterMemoryText(text, { preserveLineNumbers: true });
+    assert.equal(withRows.split("\r\n").length, text.split("\r\n").length);
+    assert.ok(withRows.includes("[Credential-like memory omitted]"));
+    assert.doesNotMatch(withRows, /demo|cookie-part|second-part/);
+  });
+});
+
+async function workspace(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "pspore-curate-"));
+  roots.push(root);
+  return root;
+}
+
+function digest(value: Buffer | string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function utf16(text: string): Buffer {
+  return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]);
+}
