@@ -11,10 +11,11 @@ export function renderCuratedMemory(content) {
     parts.push(content.slice(offset));
     return parts.join("");
 }
-export function inspectMemory(content) {
+export function inspectMemory(content, exactFact) {
     const lines = content.match(/[^\n]*\n|[^\n]+$/g) ?? [];
     const managed = [];
     const facts = new Map();
+    let hasExactFact = false;
     let offset = 0;
     let fence = "";
     let inEntries = false;
@@ -54,8 +55,11 @@ export function inspectMemory(content) {
         facts.set(key, (facts.get(key) ?? 0) + 1);
         const markerLine = lines[index + 1] ?? "";
         const id = /^[ \t]+<!-- pSpore-memory-entry:([a-f0-9]{64}) -->[ \t]*(?:\r?\n)?$/.exec(markerLine)?.[1];
-        if (id && body.startsWith("- ") && annotated?.[2]) {
-            const sources = annotated[2].slice(1, -1).split("`, `");
+        const sourceText = id && body.startsWith("- ") ? annotated?.[2] : undefined;
+        if (exactFact !== undefined && (sourceText ? fact : bullet).trim() === exactFact)
+            hasExactFact = true;
+        if (id && sourceText) {
+            const sources = sourceText.slice(1, -1).split("`, `");
             managed.push({
                 id,
                 fact,
@@ -69,7 +73,7 @@ export function inspectMemory(content) {
     }
     if (!fence && inEntries)
         insertionPoint = content.length;
-    return { managed, facts, insertionPoint, openFence: Boolean(fence) };
+    return { managed, facts, hasExactFact, insertionPoint, openFence: Boolean(fence) };
 }
 export function normalizeFactForDedup(value) {
     return value.normalize("NFKC").toLocaleLowerCase("und").replace(/\s+/g, " ").trim().replace(/[。.!！?？]+$/g, "").trimEnd();

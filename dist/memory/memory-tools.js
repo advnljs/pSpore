@@ -6,7 +6,7 @@ const appendParameters = Type.Object({
     fact: Type.String({ minLength: 1, maxLength: 2_000 }),
     runId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
 }, { additionalProperties: false });
-const curateParameters = Type.Object({
+const revisionParameters = Type.Object({
     expectedSha256: Type.String({ pattern: ENTRY_ID_PATTERN }),
     entries: Type.Array(Type.Object({
         operation: Type.Optional(Type.Enum(["add", "replace", "remove"], { type: "string" })),
@@ -15,6 +15,12 @@ const curateParameters = Type.Object({
         sources: Type.Optional(Type.Array(Type.String({ pattern: SOURCE_REFERENCE_PATTERN }), { minItems: 1, maxItems: 20 })),
         replaceSources: Type.Optional(Type.Boolean()),
     }, { additionalProperties: false }), { minItems: 1, maxItems: 50 }),
+}, { additionalProperties: false });
+const factParameters = Type.Object({ fact: Type.String({ minLength: 1, maxLength: 2_000 }) }, { additionalProperties: false });
+const curateParameters = Type.Object({
+    fact: Type.Optional(factParameters.properties.fact),
+    expectedSha256: Type.Optional(revisionParameters.properties.expectedSha256),
+    entries: Type.Optional(revisionParameters.properties.entries),
 }, { additionalProperties: false });
 export function createMemoryTools(sessionId, memory) {
     const append = defineTool({
@@ -39,8 +45,9 @@ export function createMemoryTools(sessionId, memory) {
         name: "memory_curate",
         label: "Curate Memory",
         description: [
-            "Curate durable cross-session facts and preferences in MEMORY.md on the turn the user asks to remember them. Keep one-off details in the session. Read MEMORY.md for the exact current SHA-256. Use replace for corrections to an existing entry. entryId is the pSpore-memory-entry hash.",
-            "Default add takes fact and sources. Replace also needs entryId. Remove takes entryId only.",
+            "Curate durable cross-session facts and preferences in MEMORY.md. Keep one-off details in the session.",
+            "Send only fact for one new fact sourced to this session. For entries, read MEMORY.md for the exact expectedSha256.",
+            "Default add takes fact and sources. Replace also takes entryId, the pSpore-memory-entry hash. Remove takes entryId only.",
             "Sources are session:ID, run:ID or file:workspace/path.md. On replace, merge sources by default or set replaceSources.",
         ].join(" "),
         parameters: curateParameters,
@@ -48,16 +55,16 @@ export function createMemoryTools(sessionId, memory) {
         executionMode: "sequential",
         execute: async (_toolCallId, params, signal) => {
             throwIfAborted(signal);
-            const { expectedSha256, entries } = parseCurateParameters(params);
-            const result = await memory.curate(expectedSha256, entries);
+            const prepared = prepareCurateParameters(params);
+            const result = "fact" in prepared ? await memory.rememberFact(prepared.fact, sessionId, signal)
+                : await memory.curate(prepared.expectedSha256, parseCurateEntries(prepared.entries));
             return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }], details: result };
         },
     });
     return [append, curate];
 }
-function parseCurateParameters(input) {
-    const prepared = prepareCurateParameters(input);
-    const entries = prepared.entries.map((entry, index) => {
+function parseCurateEntries(entries) {
+    return entries.map((entry, index) => {
         const { operation = "add", entryId, fact, sources, replaceSources } = entry;
         const invalid = (message) => new Error(`memory_curate entries[${index}]: ${message}`);
         if (operation === "remove") {
@@ -73,17 +80,21 @@ function parseCurateParameters(input) {
             throw invalid("replace requires entryId");
         return { operation, entryId, fact, sources, ...(replaceSources === undefined ? {} : { replaceSources }) };
     });
-    return { expectedSha256: prepared.expectedSha256, entries };
 }
 function prepareCurateParameters(input) {
-    // The published schema lets providers see every operation's fields. Only the
-    // selected operation decides which of those fields are meaningful.
-    const prepared = isRecord(input) && Array.isArray(input["entries"]) && input["entries"].length <= 50
-        ? { ...input, entries: input["entries"].map(projectCurateEntry) } : input;
-    if (!Value.Check(curateParameters, prepared)) {
-        throw new Error("Invalid memory_curate parameters. Use the exact expectedSha256 from reading MEMORY.md and 1 to 50 entry objects with the documented fields and types.");
+    // A filled top-level fact cannot turn a requested entry change into an add.
+    if (isRecord(input) && ("expectedSha256" in input || "entries" in input)) {
+        const { fact: _unused, ...revision } = input;
+        const entries = revision["entries"];
+        if (Array.isArray(entries) && entries.length <= 50)
+            revision["entries"] = entries.map(projectCurateEntry);
+        if (Value.Check(revisionParameters, revision))
+            return revision;
     }
-    return prepared;
+    else if (Value.Check(factParameters, input)) {
+        return input;
+    }
+    throw new Error("Invalid memory_curate parameters. Send only fact for a new fact. For entry changes, read MEMORY.md and use its exact expectedSha256 with 1 to 50 entry objects.");
 }
 function projectCurateEntry(entry) {
     if (!isRecord(entry))

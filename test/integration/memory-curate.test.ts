@@ -34,12 +34,12 @@ test("Pi curates operation-specific entries from model arguments and new session
         return state?.status === "idle" && state.messages.at(-1)?.text === text;
       }, text);
     };
-    const curate = async (id: string, bytes: Buffer, entries: Record<string, unknown>[], expectedError?: RegExp) => {
-      await protocol.command("session.prompt", { text: `Maintain the fixture's durable memory (${id}).` }, { sessionId: "main" });
-      callCurate(await api.next(), id, { expectedSha256: sha256(bytes), entries });
+    const submit = async (id: string, input: Record<string, unknown>, expectedError?: RegExp, sessionId = "main") => {
+      await protocol.command("session.prompt", { text: `Maintain the fixture's durable memory (${id}).` }, { sessionId });
+      callCurate(await api.next(), id, input);
       const response = await api.next();
-      await finish(response, `Curation request ${id} completed.`);
-      const session = await protocol.command<SessionView>("session.snapshot", {}, { sessionId: "main" });
+      await finish(response, `Curation request ${id} completed.`, sessionId);
+      const session = await protocol.command<SessionView>("session.snapshot", {}, { sessionId });
       const result = session.messages.findLast((message) => message.toolCallId === id && message.role === "toolResult");
       assert.ok(result);
       assert.equal(result.isError === true, expectedError !== undefined, result.text);
@@ -49,6 +49,9 @@ test("Pi curates operation-specific entries from model arguments and new session
       }
       return JSON.parse(result.text) as { added: number; replaced: number; removed: number; sha256: string };
     };
+
+    const curate = (id: string, bytes: Buffer, entries: Record<string, unknown>[], expectedError?: RegExp) =>
+      submit(id, { expectedSha256: sha256(bytes), entries }, expectedError);
 
     const original = "Use the northern review schedule for durable reports.";
     const supplemental = "Keep approved summaries in plain text.";
@@ -76,9 +79,9 @@ test("Pi curates operation-specific entries from model arguments and new session
     const both = await rawMemory();
     assert.ok(both.includes(original) && both.includes(supplemental));
 
-    const replaced = await curate("correct", both, [
+    const replaced = await submit("correct", { expectedSha256: sha256(both), fact: "Unused extra fact.", entries: [
       { operation: "replace", fact: corrected, sources: ["run:correction"], entryId: marker, replaceSources: true },
-    ]);
+    ] });
     assert.equal(replaced?.replaced, 1);
     const current = await rawMemory();
     assert.ok(current.includes(corrected) && current.includes("run:correction") && current.includes(supplemental));
@@ -89,24 +92,30 @@ test("Pi curates operation-specific entries from model arguments and new session
       { operation: "remove", entryId: unusedId, fact: false, sources: 17, replaceSources: null },
     ], /target marker does not identify one editable entry/);
     assert.deepEqual(await rawMemory(), current);
-    await curate("stale-hash", both, [
+    await submit("stale-hash", { expectedSha256: sha256(both), fact: "Unused extra fact.", entries: [
       { operation: "remove", entryId: marker, fact: false, sources: 17, replaceSources: null },
-    ], /Memory conflict: current SHA-256/);
+    ] }, /Memory conflict: current SHA-256/);
     assert.deepEqual(await rawMemory(), current);
 
     const removed = await curate("remove", current, [
       { operation: "remove", entryId: marker, fact: false, sources: 17, replaceSources: null },
     ]);
     assert.equal(removed?.removed, 1);
+    const oneFact = "Use the established consent checklist before publication.";
+    const quick = await submit("one-fact", { fact: oneFact }, undefined, second.sessionId);
+    assert.equal(quick?.added, 1);
+    const repeat = await submit("one-fact-repeat", { fact: oneFact }, undefined, second.sessionId);
+    assert.equal(repeat?.added, 0);
     const final = await rawMemory();
-    assert.ok(final.includes(supplemental));
-    assert.ok(!final.includes(original) && !final.includes(corrected) && !final.includes(mistaken));
+    assert.ok(final.includes(supplemental) && final.includes(oneFact));
+    assert.ok(final.includes(`${oneFact} _(sources: \`session:${second.sessionId}\`)_`));
+    assert.ok(!final.includes(original) && !final.includes(corrected) && !final.includes(mistaken) && !final.includes("Unused extra fact."));
 
     const third = await protocol.command<SessionView>("session.create", { title: "Read the remaining durable entry" });
     await protocol.command("session.prompt", { text: "Read the current file format preference." }, { sessionId: third.sessionId });
     const finalInheritance = await api.next();
     const request = JSON.stringify(api.requests.at(-1));
-    assert.ok(request.includes(supplemental));
+    assert.ok(request.includes(supplemental) && request.includes(oneFact));
     assert.ok(!request.includes(original) && !request.includes(corrected));
     await finish(finalInheritance, "Inherited the remaining format preference.", third.sessionId);
     assert.deepEqual(api.errors, []);

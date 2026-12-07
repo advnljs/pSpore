@@ -57,6 +57,68 @@ describe("memory service", () => {
     await assert.rejects(memory.curate(expected, [{ fact: "new fact", sources: ["session:main"] }]), /Memory conflict/);
   });
 
+  test("adds one sourced fact idempotently without relaxing revisioned changes", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    const initial = "# Memory\n\n- Keep this handwritten entry.\n";
+    await writeFile(path, initial);
+    const memory = new MemoryService({ workspaceRoot: root });
+    const curate = createMemoryTools("actual-session", memory).find((tool) => tool.name === "memory_curate");
+    assert.ok(curate);
+    const invoke = async (input: unknown) => {
+      const result = await curate.execute("add-test", input, undefined, undefined, {} as never);
+      return result.details as { added: number; replaced: number; sha256: string };
+    };
+    const fact = "Use amber headings.";
+    const [first, repeat] = await Promise.all([invoke({ fact }), invoke({ fact: "  Use amber headings. " })]);
+    assert.equal(first.added, 1);
+    assert.equal(repeat.added, 0);
+    assert.equal(first.sha256, repeat.sha256);
+    const current = await readFile(path, "utf8");
+    const id = current.match(/pSpore-memory-entry:([a-f0-9]{64})/)?.[1];
+    assert.ok(id);
+    assert.ok(current.startsWith(initial));
+    assert.match(current, /sources: `session:actual-session`/);
+    assert.equal(current.split(fact).length, 2);
+
+    const foreign = "Do not save this separate sentence.";
+    await assert.rejects(invoke({ fact: foreign, sources: ["session:invented"] }), /Send only fact/);
+    await assert.rejects(invoke({ fact: "First line.\nSecond line." }), /single line/);
+    await assert.rejects(invoke({ fact: "password = synthetic-only-fixture" }), /Credential-like/);
+    const entries = [{ operation: "replace", entryId: id, fact: "Use gray headings.", sources: ["session:actual-session"] }];
+    await assert.rejects(invoke({ fact: foreign, entries }), /exact expectedSha256/);
+    await assert.rejects(invoke({ fact: foreign, expectedSha256: digest(initial), entries }), /Memory conflict/);
+    assert.equal(await readFile(path, "utf8"), current);
+    const corrected = await invoke({ fact: foreign, expectedSha256: digest(current), entries });
+    assert.equal(corrected.replaced, 1);
+    assert.match(await readFile(path, "utf8"), /Use gray headings/);
+    assert.doesNotMatch(await readFile(path, "utf8"), /Do not save this separate sentence|Use amber headings/);
+  });
+
+  test("preserves literal text and reports different wording as a conflict", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    const manualFact = "Keep final reports in the shared folder.";
+    await writeFile(path, `# Memory\n\n- ${manualFact}\n`);
+    const memory = new MemoryService({ workspaceRoot: root });
+    assert.equal((await memory.rememberFact(manualFact, "thread")).added, 0);
+
+    const pairs = [
+      ["Save drafts under `DEPLOY/QA`.", "Save drafts under `deploy/qa`."],
+      ["The status dashboard is enabled.", "The status dashboard is enabled?"],
+      ["Use the path `Drafts/Final  Report.txt`.", "Use the path `Drafts/Final Report.txt`."],
+      ['The sample command is `echo "ready  to publish"`.', 'The sample command is `echo "ready to publish"`.'],
+    ] as const;
+    for (const [fact, different] of pairs) {
+      assert.equal((await memory.rememberFact(fact, "thread")).added, 1);
+      const saved = await readFile(path, "utf8");
+      assert.ok(saved.includes(fact));
+      assert.equal((await memory.rememberFact(`  ${fact} `, "second-thread")).added, 0);
+      await assert.rejects(memory.rememberFact(different, "second-thread"), /similar fact has different text.*Read MEMORY\.md/);
+      assert.equal(await readFile(path, "utf8"), saved);
+    }
+  });
+
   test("corrects and removes one managed entry after a hand edit while preserving other Markdown and provenance", async () => {
     const root = await workspace();
     const path = join(root, "MEMORY.md");
@@ -153,6 +215,8 @@ describe("memory service", () => {
       pinnedContext: new EditingLoader({ workspaceRoot: root, pinnedFiles: ["MEMORY.md"], maxPinnedTokens: 500 }),
     });
     await assert.rejects(second.curate(digest(current), [{ fact: "A new preference.", sources: ["session:third"] }]), /Memory conflict/);
+    await writeFile(path, current);
+    await assert.rejects(second.rememberFact("A new standalone preference.", "third"), /Memory conflict/);
     assert.equal(await readFile(path, "utf8"), userEdit);
   });
 
@@ -167,6 +231,7 @@ describe("memory service", () => {
     await assert.rejects(memory.curate(digest("# Memory\n"), [
       { fact: "A lasting fact.", sources: ["session:here"] },
     ]), /pinned context token budget/);
+    await assert.rejects(memory.rememberFact("A lasting standalone fact.", "here"), /pinned context token budget/);
     assert.equal((await loader.load()).prefixSha256, initial.prefixSha256);
 
     const provisional = new MemoryService({ workspaceRoot: root });
@@ -312,7 +377,8 @@ describe("memory service", () => {
     assert.match(curate.description, /pSpore-memory-entry hash/);
     assert.match(curate.description, /merge sources by default or set replaceSources/);
     const schema = JSON.stringify(curate.parameters);
-    for (const name of ["fact", "sources", "entryId"]) {
+    assert.equal(schema.split('"fact":').length, 3);
+    for (const name of ["sources", "entryId"]) {
       assert.equal(schema.split(`"${name}":`).length, 2);
     }
   });

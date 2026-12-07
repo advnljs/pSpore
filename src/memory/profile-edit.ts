@@ -5,8 +5,8 @@ import { atomicWriteTarget, localPathKey } from "../platform/local-filesystem.js
 import { existingRealPath, USER_MEMORY_FILE } from "./memory-paths.js";
 
 export function profileEditGuidance(sessionId: string): string {
-  return "A request to remember across sessions already selects MEMORY.md. Read MEMORY.md and call memory_curate in this turn. "
-    + `For facts from this conversation, use source session:${sessionId}. Replace the existing entry for a correction. `
+  return "A request to remember across sessions already selects MEMORY.md. For a new durable fact, call memory_curate with fact in this turn. "
+    + `For a correction, read MEMORY.md and use memory_curate to replace the existing entry. For facts from this conversation, use source session:${sessionId}. `
     + "For a new fact needed only in this session, call session_checkpoint with action append.";
 }
 

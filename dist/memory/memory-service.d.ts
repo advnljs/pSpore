@@ -42,6 +42,14 @@ export declare class MemoryService {
         replaced: number;
         removed: number;
     }>;
+    rememberFact(fact: string, sessionId: string, signal?: AbortSignal): Promise<{
+        path: string;
+        previousSha256: string;
+        sha256: string;
+        added: number;
+        replaced: number;
+        removed: number;
+    }>;
 }
 export {};
 //# sourceMappingURL=memory-service.d.ts.map

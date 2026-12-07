@@ -8,9 +8,10 @@ export interface ManagedEntry {
     finalEol: string;
 }
 export declare function renderCuratedMemory(content: string): string;
-export declare function inspectMemory(content: string): {
+export declare function inspectMemory(content: string, exactFact?: string): {
     managed: ManagedEntry[];
     facts: Map<string, number>;
+    hasExactFact: boolean;
     insertionPoint: number | undefined;
     openFence: boolean;
 };

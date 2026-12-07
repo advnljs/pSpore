@@ -87,7 +87,7 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
 
     const blocked = await askToEdit("generic-memory", "请记住长期偏好：报告用纯文本。", "USER.md", approvedText, "no-approval");
     assert.equal(blocked.isError, true);
-    assert.match(blocked.text, /Read MEMORY\.md and call memory_curate in this turn.*session:main.*session_checkpoint with action append/);
+    assert.match(blocked.text, /call memory_curate with fact in this turn.*read MEMORY\.md.*session:main.*session_checkpoint with action append/);
     assert.doesNotMatch(blocked.text, /ask|confirm|USER\.md/i);
     assert.equal(await readFile(profile, "utf8"), initial);
 
@@ -97,7 +97,7 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
       const correction = "Use Markdown in weekly summaries.";
       const curateAfterRejection = (id: string, operation: "add" | "replace", fact: string) => async (response: ServerResponse) => {
         const request = api.requests.at(-1);
-        assert.match(JSON.stringify(request), /A request to remember a fact or preference across sessions selects MEMORY\.md\. Read it and use memory_curate in this turn/);
+        assert.match(JSON.stringify(request), /A request to remember a fact or preference across sessions selects MEMORY\.md\. Use memory_curate with fact for a new fact in this turn/);
         const source = lastToolText(request).match(/use source (session:[^. ]+)\./)?.[1];
         assert.equal(source, "session:main");
 

@@ -90,27 +90,36 @@ export class MemoryService {
     });
   }
 
-  curate(
-    expectedSha256: string,
-    entries: readonly CuratedEntry[],
-  ): Promise<{ path: string; previousSha256: string; sha256: string; added: number; replaced: number; removed: number }> {
+  async curate(expectedSha256: string, entries: readonly CuratedEntry[]) {
+    if (!ENTRY_ID.test(expectedSha256)) throw new Error("Read MEMORY.md and use its exact SHA-256");
+    return this.#writeCurated(entries, expectedSha256);
+  }
+
+  async rememberFact(fact: string, sessionId: string, signal?: AbortSignal) {
+    validateSourceId(sessionId, "sessionId");
+    if (/[\r\n\u0085\u2028\u2029]/u.test(fact)) throw new Error("Supply one concise fact on a single line.");
+    return this.#writeCurated([{ fact, sources: [`session:${sessionId}`] }], undefined, signal);
+  }
+
+  #writeCurated(entries: readonly CuratedEntry[], expectedSha256?: string, signal?: AbortSignal) {
     return this.#serialize(async () => {
+      signal?.throwIfAborted();
       if (entries.length === 0 || entries.length > 50) throw new Error("memory_curate requires 1 to 50 entries");
-      if (!ENTRY_ID.test(expectedSha256)) throw new Error("Read MEMORY.md and use its exact SHA-256");
       const path = join(this.#workspaceRoot, GLOBAL_MEMORY_FILE);
       const current = await readMemoryFile(path);
       const previousSha256 = sha256(current);
-      checkExpectedHash(expectedSha256, previousSha256);
+      if (expectedSha256 !== undefined) checkExpectedHash(expectedSha256, previousSha256);
       const decoded = decodeUnicodeText(current);
       if (!decoded) throw new Error("MEMORY.md must be valid Unicode text");
 
-      const update = curateEntries(decoded.text, entries);
+      const update = curateEntries(decoded.text, entries, expectedSha256 === undefined);
       const content = encodeUnicodeText(update.content, decoded);
       if (!content.equals(current)) {
         await this.#pinnedContext.validateMemoryUpdate(current, content);
         // Recheck after the temporary file is synced in case an editor saved while validating the proposal.
         await atomicWriteFile(path, content, 0o600, async () => {
-          checkExpectedHash(expectedSha256, sha256(await readMemoryFile(path)));
+          checkExpectedHash(previousSha256, sha256(await readMemoryFile(path)));
+          signal?.throwIfAborted();
         });
       }
       return { path, previousSha256, sha256: sha256(content), added: update.added, replaced: update.replaced, removed: update.removed };
@@ -127,8 +136,10 @@ export class MemoryService {
   }
 }
 
-function curateEntries(current: string, entries: readonly CuratedEntry[]) {
-  const existing = inspectMemory(current);
+function curateEntries(current: string, entries: readonly CuratedEntry[], singleAddition: boolean) {
+  const proposed = singleAddition ? entries[0] : undefined;
+  const exactFact = proposed && "fact" in proposed ? proposed.fact.trim() : undefined;
+  const existing = inspectMemory(current, exactFact);
   const eol = /\r?\n/.exec(current)?.[0] ?? "\n";
   const markerCounts = new Map<string, number>();
   for (const [, id] of current.matchAll(MANAGED_MARKER)) {
@@ -141,7 +152,7 @@ function curateEntries(current: string, entries: readonly CuratedEntry[]) {
   let removed = 0;
   for (const entry of entries) {
     if (entry.operation === undefined || entry.operation === "add") {
-      additions.push({ fact: validateFact(entry.fact), sources: validateSources(entry.sources) });
+      additions.push({ fact: validateFact(entry.fact, singleAddition), sources: validateSources(entry.sources) });
       continue;
     }
     if (entry.operation !== "replace" && entry.operation !== "remove") throw new Error("Unknown memory curation operation");
@@ -178,15 +189,20 @@ function curateEntries(current: string, entries: readonly CuratedEntry[]) {
   for (const fact of changedFacts) {
     if ((updated.facts.get(normalizeFactForDedup(fact)) ?? 0) > 1) throw duplicateFact();
   }
-  const additionsText = additions.map(({ fact, sources }) => {
+  const additionsText: string[] = [];
+  for (const { fact, sources } of additions) {
+    if (singleAddition && updated.hasExactFact) continue;
     const key = normalizeFactForDedup(fact);
-    if (updated.facts.has(key)) throw duplicateFact();
+    if (updated.facts.has(key)) {
+      if (!singleAddition) throw duplicateFact();
+      throw new Error("Memory conflict: a similar fact has different text. Read MEMORY.md to verify the existing wording. Use that exact text to retry, or make an explicit correction to the existing entry.");
+    }
     updated.facts.set(key, 1);
     let id = sha256(key);
     for (let suffix = 1; markerCounts.has(id); suffix += 1) id = sha256(`${key}\0${suffix}`);
     markerCounts.set(id, 1);
-    return formatEntry(fact, sources, id, eol);
-  });
+    additionsText.push(formatEntry(fact, sources, id, eol));
+  }
   if (additionsText.length) {
     if (updated.insertionPoint === undefined && updated.openFence) {
       throw new Error("Close the unfinished code block in MEMORY.md before adding a curated entry");
@@ -198,15 +214,15 @@ function curateEntries(current: string, entries: readonly CuratedEntry[]) {
     const heading = updated.insertionPoint === undefined ? `## Entries${eol}${eol}` : "";
     content = prefix + spacing + heading + additionsText.join(eol) + eol + (suffix ? eol + suffix : "");
   }
-  return { content, added: additions.length, replaced, removed };
+  return { content, added: additionsText.length, replaced, removed };
 }
 
 function formatEntry(fact: string, sources: readonly string[], id: string, eol: string): string {
   return `- ${fact} _(sources: ${sources.map((source) => `\`${source}\``).join(", ")})_${eol}  <!-- pSpore-memory-entry:${id} -->`;
 }
 
-function validateFact(value: string): string {
-  const fact = value.replace(/\s+/g, " ").trim();
+function validateFact(value: string, preserveInternalSpacing = false): string {
+  const fact = (preserveInternalSpacing ? value : value.replace(/\s+/g, " ")).trim();
   if (filterMemoryText(value) !== value || filterMemoryText(fact) !== fact) {
     throw new Error("Credential-like values cannot be stored in memory");
   }
