@@ -308,6 +308,7 @@ export class PsporeDaemon {
           toolGate,
           createTools: toolsFor,
           validateToolCall: validateCoreToolCall,
+          onWarning: logWarning,
           createSkillPaths: () => extensions?.skillPaths() ?? [],
           createSkills: () => extensions?.sessionSkills() ?? [],
           autoCompaction: config.context.autoCompaction,

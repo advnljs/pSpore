@@ -2,6 +2,7 @@ export interface WorkingMemorySnapshot {
     checkpoint: string;
     checkpointId: string | undefined;
     notes: string;
+    readIssues: readonly ("directory" | "checkpoint.md" | "notes.md")[];
 }
 export declare class SessionWorkingMemory {
     #private;

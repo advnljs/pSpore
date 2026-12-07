@@ -87,6 +87,7 @@ export interface PiRuntimeAdapterOptions {
   toolGate?: ToolGate;
   clock?: Clock;
   idFactory?: IdFactory;
+  onWarning?: (message: string) => void;
   autoCompaction?: AutoCompactionConfig;
   sessionNaming?: {
     fields(sessionId: SessionId): "summary" | "title-and-summary" | undefined;
@@ -162,6 +163,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   readonly #toolGate: ToolGate | undefined;
   readonly #clock: Clock;
   readonly #idFactory: IdFactory;
+  readonly #onWarning: NonNullable<PiRuntimeAdapterOptions["onWarning"]>;
   readonly #autoCompaction: AutoCompactionConfig | undefined;
   readonly #sessionNaming: PiRuntimeAdapterOptions["sessionNaming"];
   readonly #articlePreviews = new ArticlePreviewBus((draft) => this.#publishArticleDraft(draft), () => this.#clock().getTime());
@@ -181,6 +183,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     this.#toolGate = options.toolGate;
     this.#clock = options.clock ?? (() => new Date());
     this.#idFactory = options.idFactory ?? randomUUID;
+    this.#onWarning = options.onWarning ?? ((message) => process.emitWarning(message));
     this.#autoCompaction = options.autoCompaction ? { ...options.autoCompaction } : undefined;
     this.#sessionNaming = options.sessionNaming;
   }
@@ -780,11 +783,24 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
           && typeof entry.data === "string" && entry.data.startsWith(markerPrefix));
         let savedCompactionId = marker?.type === "custom" && typeof marker.data === "string" ? marker.data.slice(markerPrefix.length) : undefined;
         let carryCheckpoint = false;
+        let previousReadIssue = "";
+        const loadWorkingMemory = async (workingMemory: SessionWorkingMemory): Promise<WorkingMemorySnapshot> => {
+          const snapshot = await workingMemory.load().catch((): WorkingMemorySnapshot => ({
+            checkpoint: "", checkpointId: undefined, notes: "", readIssues: ["directory"],
+          }));
+          const issue = snapshot.readIssues.join(", ");
+          if (issue && issue !== previousReadIssue) {
+            const message = `Session ${JSON.stringify(sessionId)} could not read working memory: ${issue}`;
+            try { this.#onWarning(message); } catch { process.emitWarning(message); }
+          }
+          previousReadIssue = issue;
+          return snapshot;
+        };
         if (memory) {
           pi.on("context", async ({ messages }) => {
             const index = messages.findLastIndex((message) => message.role === "compactionSummary");
             const summary = messages[index];
-            const snapshot = await memory.load();
+            const snapshot = await loadWorkingMemory(memory);
             const automatic = checkpointForCompaction(snapshot, currentCompaction, savedCompactionId);
             const workingState = sessionWorkingContext(automatic, snapshot.notes);
             if (summary?.role === "compactionSummary") {
@@ -796,7 +812,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
               timestamp: messages[0]?.timestamp ?? this.#clock().getTime() }, ...messages] };
           });
           pi.on("session_before_compact", async ({ preparation }) => {
-            const previous = checkpointForCompaction(await memory.load(), currentCompaction, savedCompactionId);
+            const previous = checkpointForCompaction(await loadWorkingMemory(memory), currentCompaction, savedCompactionId);
             if (previous) preparation.previousSummary = escapeMemoryBoundary(previous);
             else delete preparation.previousSummary;
 
@@ -830,7 +846,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             record.compactionSummary = summaryFromCompaction(latest.summary) ?? record.compactionSummary;
             if (memory) {
               const previous = carryCheckpoint
-                ? checkpointForCompaction(await memory.load(), previousCompaction, savedCompactionId) : "";
+                ? checkpointForCompaction(await loadWorkingMemory(memory), previousCompaction, savedCompactionId) : "";
               await memory.saveCheckpoint(latest.id, latest.summary, previous);
               // Publish a text-free marker only after the checkpoint is durable. On later
               // deletion it distinguishes a cleared file from an unfinished checkpoint.
@@ -1481,8 +1497,10 @@ function sessionWorkingContext(checkpoint: string, notes: string): string {
 function checkpointForCompaction(memory: WorkingMemorySnapshot, compaction: CompactionEntry | null | undefined,
   savedCompactionId: string | undefined): string {
   if (!compaction) return "";
-  if (memory.checkpointId === encodeURIComponent(compaction.id)
-    || (memory.checkpointId === undefined && savedCompactionId === compaction.id)) return memory.checkpoint;
+  if (!memory.readIssues.includes("directory") && !memory.readIssues.includes("checkpoint.md")) {
+    if (memory.checkpointId === encodeURIComponent(compaction.id)
+      || (memory.checkpointId === undefined && savedCompactionId === compaction.id)) return memory.checkpoint;
+  }
   return boundCheckpoint(compaction.summary);
 }
 

@@ -26,6 +26,7 @@ export interface PiRuntimeAdapterOptions {
     toolGate?: ToolGate;
     clock?: Clock;
     idFactory?: IdFactory;
+    onWarning?: (message: string) => void;
     autoCompaction?: AutoCompactionConfig;
     sessionNaming?: {
         fields(sessionId: SessionId): "summary" | "title-and-summary" | undefined;

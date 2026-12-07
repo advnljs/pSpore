@@ -20,6 +20,7 @@ export interface WorkingMemorySnapshot {
   checkpoint: string;
   checkpointId: string | undefined;
   notes: string;
+  readIssues: readonly ("directory" | "checkpoint.md" | "notes.md")[];
 }
 
 export class SessionWorkingMemory {
@@ -42,16 +43,24 @@ export class SessionWorkingMemory {
   }
 
   async load(): Promise<WorkingMemorySnapshot> {
-    if (!await this.#directoryReady(false).catch(() => false)) return { checkpoint: "", checkpointId: undefined, notes: "" };
-    const [rawCheckpoint, rawNotes] = await Promise.all([
-      this.#read(CHECKPOINT).catch(() => ""),
-      this.#read(NOTES).catch(() => ""),
+    const empty = { checkpoint: "", checkpointId: undefined, notes: "" };
+    const ready = await this.#directoryReady(false).catch(() => undefined);
+    if (!ready) return { ...empty, readIssues: ready === undefined ? ["directory"] : [] };
+    const [checkpoint, notes] = await Promise.allSettled([
+      this.#read(CHECKPOINT),
+      this.#read(NOTES),
     ]);
+    const rawCheckpoint = checkpoint.status === "fulfilled" ? checkpoint.value : "";
+    const rawNotes = notes.status === "fulfilled" ? notes.value : "";
     const header = CHECKPOINT_HEADER.exec(rawCheckpoint);
+    const readIssues: WorkingMemorySnapshot["readIssues"][number][] = [];
+    if (checkpoint.status === "rejected") readIssues.push(CHECKPOINT);
+    if (notes.status === "rejected") readIssues.push(NOTES);
     return {
       checkpoint: boundCheckpoint(header ? rawCheckpoint.slice(header[0].length) : rawCheckpoint),
       checkpointId: header?.[1],
       notes: boundMemory(rawNotes, NOTES_BUDGET),
+      readIssues,
     };
   }
 
@@ -83,14 +92,15 @@ export class SessionWorkingMemory {
   async #read(name: string): Promise<string> {
     const path = join(this.directory, name);
     const before = await lstat(path).catch(onMissing);
-    if (!before?.isFile() || before.nlink !== 1 || before.size > MAX_FILE_BYTES) return "";
+    if (!before) return "";
+    if (!before.isFile() || before.nlink !== 1 || before.size > MAX_FILE_BYTES) throw new Error("Session memory file is not readable within its limits");
     const nonblocking = process.platform === "win32" ? 0 : constants.O_NONBLOCK;
     const file = await open(path, readOnlyOpenFlags("no-follow") | nonblocking).catch(onMissing);
     if (!file) return "";
     try {
       const current = await file.stat();
       if (!current.isFile() || current.nlink !== 1 || current.dev !== before.dev || current.ino !== before.ino
-        || current.size > MAX_FILE_BYTES) return "";
+        || current.size > MAX_FILE_BYTES) throw new Error("Session memory file changed before reading");
       const buffer = Buffer.alloc(current.size + 1);
       let offset = 0;
       while (offset < buffer.length) {
@@ -98,8 +108,8 @@ export class SessionWorkingMemory {
         if (bytesRead === 0) break;
         offset += bytesRead;
       }
-      // Sanitize complete files. A partial read could lose the start of a credential block.
-      if (offset !== current.size) return "";
+      // Sanitize complete files. A partial read could lose part of a credential block.
+      if (offset !== current.size) throw new Error("Session memory file changed during reading");
       return new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, offset));
     } finally {
       await file.close();
@@ -145,11 +155,13 @@ async function privateDirectory(path: string, create: boolean): Promise<boolean>
     });
   }
   const info = await lstat(path).catch(onMissing);
-  return !!info?.isDirectory() && localPathKey(await realpath(path)) === localPathKey(path);
+  if (!info) return false;
+  if (!info.isDirectory() || localPathKey(await realpath(path)) !== localPathKey(path)) throw new Error("Session memory directory is unsafe");
+  return true;
 }
 
 function onMissing(error: unknown): undefined {
-  if (errorCode(error) === "ENOENT" || errorCode(error) === "ENOTDIR" || errorCode(error) === "ELOOP") return undefined;
+  if (errorCode(error) === "ENOENT") return undefined;
   throw error;
 }
 

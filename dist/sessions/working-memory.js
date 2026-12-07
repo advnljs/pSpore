@@ -29,17 +29,27 @@ export class SessionWorkingMemory {
         return new SessionWorkingMemory(join(dirname(root), "session-memory"), identity);
     }
     async load() {
-        if (!await this.#directoryReady(false).catch(() => false))
-            return { checkpoint: "", checkpointId: undefined, notes: "" };
-        const [rawCheckpoint, rawNotes] = await Promise.all([
-            this.#read(CHECKPOINT).catch(() => ""),
-            this.#read(NOTES).catch(() => ""),
+        const empty = { checkpoint: "", checkpointId: undefined, notes: "" };
+        const ready = await this.#directoryReady(false).catch(() => undefined);
+        if (!ready)
+            return { ...empty, readIssues: ready === undefined ? ["directory"] : [] };
+        const [checkpoint, notes] = await Promise.allSettled([
+            this.#read(CHECKPOINT),
+            this.#read(NOTES),
         ]);
+        const rawCheckpoint = checkpoint.status === "fulfilled" ? checkpoint.value : "";
+        const rawNotes = notes.status === "fulfilled" ? notes.value : "";
         const header = CHECKPOINT_HEADER.exec(rawCheckpoint);
+        const readIssues = [];
+        if (checkpoint.status === "rejected")
+            readIssues.push(CHECKPOINT);
+        if (notes.status === "rejected")
+            readIssues.push(NOTES);
         return {
             checkpoint: boundCheckpoint(header ? rawCheckpoint.slice(header[0].length) : rawCheckpoint),
             checkpointId: header?.[1],
             notes: boundMemory(rawNotes, NOTES_BUDGET),
+            readIssues,
         };
     }
     async saveCheckpoint(compactionId, summary, previous) {
@@ -72,8 +82,10 @@ export class SessionWorkingMemory {
     async #read(name) {
         const path = join(this.directory, name);
         const before = await lstat(path).catch(onMissing);
-        if (!before?.isFile() || before.nlink !== 1 || before.size > MAX_FILE_BYTES)
+        if (!before)
             return "";
+        if (!before.isFile() || before.nlink !== 1 || before.size > MAX_FILE_BYTES)
+            throw new Error("Session memory file is not readable within its limits");
         const nonblocking = process.platform === "win32" ? 0 : constants.O_NONBLOCK;
         const file = await open(path, readOnlyOpenFlags("no-follow") | nonblocking).catch(onMissing);
         if (!file)
@@ -82,7 +94,7 @@ export class SessionWorkingMemory {
             const current = await file.stat();
             if (!current.isFile() || current.nlink !== 1 || current.dev !== before.dev || current.ino !== before.ino
                 || current.size > MAX_FILE_BYTES)
-                return "";
+                throw new Error("Session memory file changed before reading");
             const buffer = Buffer.alloc(current.size + 1);
             let offset = 0;
             while (offset < buffer.length) {
@@ -91,9 +103,9 @@ export class SessionWorkingMemory {
                     break;
                 offset += bytesRead;
             }
-            // Sanitize complete files. A partial read could lose the start of a credential block.
+            // Sanitize complete files. A partial read could lose part of a credential block.
             if (offset !== current.size)
-                return "";
+                throw new Error("Session memory file changed during reading");
             return new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, offset));
         }
         finally {
@@ -138,10 +150,14 @@ async function privateDirectory(path, create) {
         });
     }
     const info = await lstat(path).catch(onMissing);
-    return !!info?.isDirectory() && localPathKey(await realpath(path)) === localPathKey(path);
+    if (!info)
+        return false;
+    if (!info.isDirectory() || localPathKey(await realpath(path)) !== localPathKey(path))
+        throw new Error("Session memory directory is unsafe");
+    return true;
 }
 function onMissing(error) {
-    if (errorCode(error) === "ENOENT" || errorCode(error) === "ENOTDIR" || errorCode(error) === "ELOOP")
+    if (errorCode(error) === "ENOENT")
         return undefined;
     throw error;
 }

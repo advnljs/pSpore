@@ -349,6 +349,10 @@ p-spore resource disable <skill|host-plugin> <name> <sha256>
 | `state/` | Sessions and their transcripts, runs, approvals, notifications and audit records |
 | `run/` | The local socket that clients use to talk to the service |
 
+### View or correct memory
+
+Run `p-spore sessions` to find a root session ID, then `p-spore session memory ID` while the service is running. It prints the paths for that conversation and for the shared `MEMORY.md`. After the first successful compaction, open `checkpoint.md` to see the working summary. Use `notes.md` for corrections you want the next turn to pick up. Each session has its own notes. Edit `workspace/MEMORY.md` for facts that should carry into future sessions.
+
 ## Security model
 
 - **Single user, local only.** pSpore opens no network ports. Clients reach the service through a Unix

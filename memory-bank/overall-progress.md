@@ -1,5 +1,11 @@
 # Overall Progress
 
+## 2026-12-07 13:41 CST — 长程记忆候选 004
+
+- CLI 新增 `session memory ID`，返回实际会话文件与全局文件的路径。Daemon 对读取失败和合法清空分别处理，检查点不可读时记录脱敏诊断，并从当前 Pi 摘要恢复可用内容。入口位于 `src/cli/main.ts`、`src/sessions/working-memory.ts` 和 `src/pi/pi-runtime-adapter.ts`。
+- Linux 的 `npm run check` 共 497 项，484 通过、13 平台跳过，构建通过。构建后 CLI 连接正在运行的独立 Linux Daemon，用第二个真实根会话的 ID 查询，返回的目录、检查点、笔记和全局记忆路径均符合当前 home。
+- 已收到评测方在交换目录的接手回执。其 gpt-6-luna 长程质量评测正在进行，首份报告计划比较基线、001 与 002。评测方使用 macOS 垫片，开发方已说明 Linux 验证要求并请求分别标注。尚未收到独立分数。
+
 ## 2026-12-07 13:38 CST — 长程记忆候选 003
 
 - 新增工具管理条目的精确更正和撤回，保留来源及手写内容、兼容现有条目与编码，限制全局记忆总量。工作区读工具及固定上下文均对常见凭据进行过滤。改动在 `src/memory/`、`src/tools/core-tools.ts`、`src/storage/atomic.ts` 和 Daemon 工具配置。

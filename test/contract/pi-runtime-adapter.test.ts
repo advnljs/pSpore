@@ -725,8 +725,10 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.match(await readFile(notes, "utf8"), /corrected-role-one/);
 
     await adapter.disposeAll();
+    const warnings: string[] = [];
     const resumed = await PiRuntimeAdapter.create({
       agentDir: join(root, "agent"), sessionRoot: sessionsRoot, modelRuntime, autoCompaction, resolveModel: () => faux.getModel(),
+      onWarning: (message) => warnings.push(message),
     });
     cleanups.push(() => resumed.disposeAll());
     await resumed.resume({ ...spec(root), sessionFile });
@@ -738,6 +740,19 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.match(afterRestart, /corrected-role-two/);
     assert.doesNotMatch(afterRestart, /pending-verification-one|corrected-role-one/);
 
+    await writeFile(checkpoint, Buffer.from([0xc3, 0x28]));
+    const corrupted = await observation(resumed, "main");
+    assert.match(corrupted, /pending-verification-two/, "an unreadable checkpoint falls back to the public Pi summary");
+    assert.match(corrupted, /corrected-role-two/, "an unreadable checkpoint does not hide valid notes");
+    assert.deepEqual(warnings, ['Session "main" could not read working memory: checkpoint.md']);
+    await writeFile(checkpoint, "- reviewed-fixture-update\n");
+    const repaired = await observation(resumed, "main");
+    assert.match(repaired, /reviewed-fixture-update/);
+    assert.doesNotMatch(repaired, /pending-verification-two/);
+    await writeFile(checkpoint, "");
+    const cleared = await observation(resumed, "main");
+    assert.match(cleared, /corrected-role-two/);
+    assert.doesNotMatch(cleared, /pending-verification|reviewed-fixture-update/);
     await rm(memory.directory, { recursive: true });
     assert.doesNotMatch(await observation(resumed, "main"), /pending-verification|corrected-role/);
   });

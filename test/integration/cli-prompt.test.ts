@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +15,7 @@ import { platformAgentToolCapabilities, requiresAgentToolUpgrade } from "../../s
 import { listenLocalTransport } from "../../src/platform/local-transport.js";
 import { ProtocolClient } from "../../src/protocol/client.js";
 import { decodeClientFrame, encodeFrame, type EventEnvelope } from "../../src/protocol/schema.js";
+import { SessionWorkingMemory } from "../../src/sessions/working-memory.js";
 import { atomicWriteJson } from "../../src/storage/atomic.js";
 import { writeEndpoint } from "../../src/storage/daemon-lock.js";
 import { initializePsporeHome, loadConfig, type PsporePaths } from "../../src/storage/home.js";
@@ -102,6 +103,49 @@ test("CLI ignores replay still arriving after hello and accepts a reply before t
   t.after(close);
   await writeEndpoint(paths.endpoint, { instanceId: "fixture", socket: paths.socket, pid: process.pid, startedAt, state: "ready" });
   assert.deepEqual(await startPrompt(t, home, "new question").done, { code: 0, stdout: "new answer\n", stderr: "" });
+});
+
+test("CLI locates the selected root session's memory files without creating them", { timeout: 30_000 }, async (t) => {
+  const home = await temporaryHome(t);
+  const { paths } = await initializePsporeHome(home);
+  const workspaceSessions = join(paths.sessions, "workspace-fixture");
+  await mkdir(workspaceSessions);
+  const sessionFile = join(workspaceSessions, "demo.jsonl");
+  const memory = await SessionWorkingMemory.forTranscript(sessionFile, paths.sessions);
+  const startedAt = new Date().toISOString();
+  const close = await listenLocalTransport(paths.socket, (socket) => {
+    createInterface({ input: socket }).on("line", (line) => {
+      const frame = decodeClientFrame(Buffer.from(line));
+      if (frame.kind === "hello") {
+        socket.write(encodeFrame({
+          v: 1, kind: "hello_ack", id: "hello", protocolVersion: 1, instanceId: "fixture",
+          streamId: "stream", latestSeq: 0, replayFromSeq: 1, snapshot: initialKernelState(),
+        }));
+      } else {
+        assert.equal(frame.type, "status.get");
+        socket.write(encodeFrame({ v: 1, kind: "response", id: "status", commandId: frame.id, ok: true,
+          payload: { sessions: { demo: { sessionFile, rootSession: { title: "Fixture session" } } } } }));
+      }
+    });
+  });
+  t.after(close);
+  await writeEndpoint(paths.endpoint, { instanceId: "fixture", socket: paths.socket, pid: process.pid, startedAt, state: "ready" });
+
+  const found = await startCli(t, home, ["session", "memory", "demo"]).done;
+  assert.equal(found.code, 0);
+  assert.equal(found.stderr, "");
+  assert.deepEqual(JSON.parse(found.stdout), {
+    sessionId: "demo",
+    directory: memory.directory,
+    checkpoint: join(memory.directory, "checkpoint.md"),
+    notes: join(memory.directory, "notes.md"),
+    globalMemory: join(paths.workspace, "MEMORY.md"),
+  });
+  await assert.rejects(access(memory.directory), { code: "ENOENT" });
+  const missing = await startCli(t, home, ["session", "memory", "unknown"]).done;
+  assert.equal(missing.code, 1);
+  assert.equal(missing.stdout, "");
+  assert.match(missing.stderr, /No persistent root session found with ID "unknown"/);
 });
 
 test("a new CLI requires an upgraded daemon before it submits the prompt", { timeout: 30_000 }, async (t) => {
@@ -554,7 +598,11 @@ function reply(response: ServerResponse, text: string): void {
 }
 
 function startPrompt(t: TestContext, home: string, text: string, sessionId = "main") {
-  const child = spawn(process.execPath, ["--import", tsx, cli, "--home", home, "prompt", "--session", sessionId, text], {
+  return startCli(t, home, ["prompt", "--session", sessionId, text]);
+}
+
+function startCli(t: TestContext, home: string, args: string[]) {
+  const child = spawn(process.execPath, ["--import", tsx, cli, "--home", home, ...args], {
     stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
   });
   let stdout = "";
