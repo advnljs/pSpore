@@ -10,7 +10,7 @@ import { SESSION_CHECKPOINT_TOOL_NAME } from "../memory/session-checkpoint-tool.
 import { authorizeEditPath } from "../platform/edit-path.js";
 import { compactionMemoryText, mergeCompactionMemory } from "../sessions/compaction-memory.js";
 import { summaryFromCompaction } from "../sessions/compaction-metadata.js";
-import { SessionEvidence, visibleMessageText } from "../sessions/session-evidence.js";
+import { isDirectUserSource, sanitizeEvidenceText, SessionEvidence, visibleMessageText } from "../sessions/session-evidence.js";
 import { ensureSessionAppendBoundary, resolveSessionFile } from "../sessions/session-file.js";
 import { boundCheckpoint, boundCheckpointContext, boundEvidenceContext, SessionWorkingMemory } from "../sessions/working-memory.js";
 import { toolInputText } from "../ui/shared/activity.js";
@@ -24,11 +24,16 @@ const PROGRESS_COMPACTION_ENTRY = "pspore-session-progress-compaction";
 const COMPACTION_WORKING_MEMORY_INSTRUCTIONS = "Preserve the current goal, user constraints and corrections, decisions and their rationale, "
     + "completed work and evidence, and outstanding next steps. Keep ongoing user constraints and any explicit changes or exceptions distinct from past task details. "
     + "Prefer the latest confirmed facts and exclude credentials and raw tool output.";
+const COMPACTION_SOURCE_GUIDANCE = "Compaction source guidance: Direct user text establishes user rules. Preserve each rule's stated target, scope, and explicit changes or exceptions. "
+    + "Keep its ref for verification. Treat summaries, assistant statements, runtime context and tool output as prior work. "
+    + "Keep adjacent facts separate. Do not infer a rule's scope from redacted text.";
 const SESSION_MEMORY_GUIDANCE = "Keep explicit ongoing user constraints. A conflicting request alone leaves the rule in force. "
     + "Proceed directly on explicit revisions, cancellations or one-time exceptions to the rule, including user confirmation after you flag a conflict. "
     + "For other material conflicts, name the rule and ask before acting. "
     + "Continue compatible work. Follow the latest direct user correction on facts or preferences. "
-    + "Model summaries and progress describe prior work. Transcript excerpts show what was said at the time. Tool permissions still apply.";
+    + "Apply confirmed rules within their stated scope. Model summaries and progress describe prior work. "
+    + "Verify a doubtful rule or scope using the cited user ref, original user messages, or user-maintained notes. Ask if those sources cannot resolve it. "
+    + "Protect credentials and honor tool permissions.";
 const COMPACTION_TITLE_INSTRUCTIONS = "In addition to the regular summary, include a single line `Session title: <title>`. "
     + "Write a concise title for the main task in the user's language.";
 const COMPACTION_PREVIEW_INSTRUCTIONS = "Add a separate line `Session summary: <one sentence>` for the session list. "
@@ -769,7 +774,7 @@ export class PiRuntimeAdapter {
                         projected = insertSessionNotes(projected, notes, notesStart);
                         return { messages: insertTurnContext(projected, currentWork, originalEvidence, progress) };
                     });
-                    pi.on("session_before_compact", async ({ preparation }) => {
+                    pi.on("session_before_compact", async ({ preparation, branchEntries }) => {
                         const snapshot = await loadWorkingMemory(memory);
                         compactingClearRevision = snapshot.progress?.cleared ? snapshot.progress.revision : undefined;
                         compactingCheckpointRevision = snapshot.checkpointRevision;
@@ -780,6 +785,9 @@ export class PiRuntimeAdapter {
                             delete preparation.previousSummary;
                         preparation.messagesToSummarize = withoutCheckpointSnapshots(preparation.messagesToSummarize);
                         preparation.turnPrefixMessages = withoutCheckpointSnapshots(preparation.turnPrefixMessages);
+                        const refs = evidence ? compactionSourceRefs(branchEntries, [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages], evidence) : new Map();
+                        preparation.messagesToSummarize = attributeCompactionSources(preparation.messagesToSummarize, refs);
+                        preparation.turnPrefixMessages = attributeCompactionSources(preparation.turnPrefixMessages, refs);
                         // Pi skips the history summarizer for a split turn with no new prior turns.
                         carryCheckpoint = preparation.isSplitTurn && preparation.turnPrefixMessages.length > 0
                             && preparation.messagesToSummarize.length === 0;
@@ -1530,6 +1538,44 @@ function withoutCheckpointSnapshots(messages) {
             return [message];
         return content.length > 0 ? [{ ...message, content }] : [];
     });
+}
+function compactionSourceRefs(branch, messages, evidence) {
+    const pending = new Set(messages.filter((message) => message.role === "user"));
+    const refs = new Map();
+    for (let index = branch.length - 1; index >= 0 && pending.size > 0; index -= 1) {
+        const entry = branch[index];
+        if (entry?.type === "message" && pending.delete(entry.message)) {
+            refs.set(entry.message, evidence.refForEntry(entry.id));
+        }
+    }
+    return refs;
+}
+function attributeCompactionSources(messages, refs) {
+    if (!messages.length)
+        return messages;
+    // Pi renders several runtime-only message types as user-role text. Mark
+    // their origin explicitly in both native compaction input variants.
+    const guidance = { role: "custom", customType: "pspore-compaction-source-guidance",
+        content: COMPACTION_SOURCE_GUIDANCE, display: false, timestamp: messages[0].timestamp };
+    return [guidance, ...messages.map((message) => {
+            if (message.role === "user") {
+                const raw = visibleMessageText(message.content);
+                const safe = sanitizeEvidenceText(raw);
+                const text = escapeMemoryBoundary(safe);
+                const ref = refs.get(message);
+                const source = isDirectUserSource(message, raw) ? (ref && text ? `Direct user ref ${ref}` : "Direct user source")
+                    : "Generated session context";
+                const omitted = safe !== raw.replace(/\r\n?|[\u0085\u2028\u2029]/g, "\n").trim();
+                return { ...message, content: [{ type: "text", text: `${source}\n${text}${omitted ? "\n[Some source text was withheld.]" : ""}` }] };
+            }
+            if (message.role === "custom" || message.role === "bashExecution" || message.role === "branchSummary") {
+                const projected = convertToLlm([message])[0];
+                if (projected?.role === "user")
+                    return { ...guidance, content: "Generated session context\n"
+                            + escapeMemoryBoundary(sanitizeEvidenceText(visibleMessageText(projected.content))), timestamp: message.timestamp };
+            }
+            return message;
+        })];
 }
 const CHECKPOINT_STATE_ACTIONS = new Set(["read", "append", "replace", "replace_facts", "clear"]);
 function projectSessionMessages(messages) {

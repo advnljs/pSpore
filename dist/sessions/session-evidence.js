@@ -29,6 +29,9 @@ export class SessionEvidence {
         this.#branch = branch;
         this.#refPrefix = `${identity.slice(0, 16)}:`;
     }
+    refForEntry(entryId) {
+        return `${this.#refPrefix}${entryId}`;
+    }
     recall({ query, ref, offset }) {
         if (!this.#refresh())
             return { status: "unavailable" };
@@ -185,7 +188,7 @@ export class SessionEvidence {
     #passageQuote(source, text, { start, end, partial, omittedThrough }) {
         const next = omittedThrough ?? end;
         return {
-            ref: `${this.#refPrefix}${source.document.id}`, role: source.role, position: source.position + 1,
+            ref: this.refForEntry(source.document.id), role: source.role, position: source.position + 1,
             text: text.slice(start, end), offset: start, nextOffset: next < text.length ? next : null,
             ...(source.timestamp ? { timestamp: source.timestamp } : {}), ...(partial ? { partial: true } : {}),
             ...(omittedThrough === undefined ? {} : { omitted: "oversized_grapheme" }),
@@ -195,7 +198,7 @@ export class SessionEvidence {
         const start = safeBoundary(text, offset);
         const end = safeBoundary(text, Math.min(start + length, text.length));
         return {
-            ref: `${this.#refPrefix}${source.document.id}`, role: source.role, position: source.position + 1,
+            ref: this.refForEntry(source.document.id), role: source.role, position: source.position + 1,
             text: text.slice(start, end), offset: start, nextOffset: end < text.length ? end : null,
         };
     }
@@ -213,15 +216,16 @@ function visibleEvidence(entry) {
     const { message } = entry;
     if (message.role !== "user" && (message.role !== "assistant" || message.stopReason !== "stop"))
         return undefined;
-    const provenance = message.role === "user" && "psporeUserSource" in message ? message.psporeUserSource : undefined;
-    if (provenance === false)
-        return undefined;
     const content = visibleMessageText(message.content);
-    // The original arguments of an expanded skill are not recoverable in legacy transcripts.
-    if (message.role === "user" && provenance === undefined && /^<skill name="[^"\n]+" location="/.test(content))
+    if (message.role === "user" && !isDirectUserSource(message, content))
         return undefined;
     const text = sanitizeEvidenceText(content);
     return text ? { role: message.role, text } : undefined;
+}
+export function isDirectUserSource(message, content) {
+    const provenance = "psporeUserSource" in message ? message.psporeUserSource : undefined;
+    // Older transcripts do not carry original user arguments for expanded skills.
+    return provenance === true || (provenance === undefined && !/^<skill name="[^"\n]+" location="/.test(content));
 }
 export function visibleMessageText(content) {
     return typeof content === "string" ? content : Array.isArray(content) ? content.flatMap((block) => typeof block === "object" && block !== null && "type" in block && block.type === "text"

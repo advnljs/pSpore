@@ -37,9 +37,11 @@ type RecallResult = {
 export declare class SessionEvidence {
     #private;
     constructor(branch: Branch, identity: string);
+    refForEntry(entryId: string): string;
     recall({ query, ref, offset }: RecallRequest): RecallResult;
     forPrompt(query: string, firstKeptEntryId: string, currentMemory: string): string;
 }
+export declare function isDirectUserSource(message: object, content: string): boolean;
 export declare function visibleMessageText(content: unknown): string;
 export declare function sanitizeEvidenceText(text: string): string;
 export {};
