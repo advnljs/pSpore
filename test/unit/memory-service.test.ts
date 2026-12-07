@@ -57,6 +57,23 @@ describe("memory service", () => {
     await assert.rejects(memory.curate(expected, [{ fact: "new fact", sources: ["session:main"] }]), /Memory conflict/);
   });
 
+  test("rejects labeled credentials in global writes while retaining ordinary credential guidance", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    const initial = "# Curated Memory\n";
+    await writeFile(path, initial);
+    const memory = new MemoryService({ workspaceRoot: root });
+    const revision = createHash("sha256").update(initial).digest("hex");
+    const sources = ["session:fictional"];
+    await assert.rejects(memory.curate(revision, [{ fact: '"Client_Credentials" = "imaginary-teal-value"', sources }]), /Credential-like/i);
+    await assert.rejects(memory.rememberFact("Credential: imaginary-teal-value", "fictional"), /Credential-like/i);
+    assert.equal(await readFile(path, "utf8"), initial);
+    const guidance = "Credential review belongs on the release checklist.";
+    const saved = await memory.curate(revision, [{ fact: guidance, sources }]);
+    assert.equal(saved.added, 1);
+    assert.ok((await readFile(path, "utf8")).includes(guidance));
+  });
+
   test("adds one sourced fact idempotently without relaxing revisioned changes", async () => {
     const root = await workspace();
     const path = join(root, "MEMORY.md");
@@ -416,6 +433,21 @@ describe("memory service", () => {
 });
 
 describe("memory privacy filter", () => {
+  test("handles credential labels with equivalent case, punctuation, quotes, and line endings", () => {
+    const cases = [
+      "Credential: imaginary-aspen-value", "'cReDeNtIaLs' = imaginary-aspen-value", '"client_credentials": "imaginary-aspen-value"',
+      "“Credential” ＝ “imaginary-aspen-value”", "credential：\r  imaginary-aspen-value",
+      "credentials:\u2028  imaginary-aspen-value\n  imaginary-continuation",
+      "credentials = “imaginary-aspen-value\r\nimaginary-continuation”",
+    ];
+    for (const input of cases) {
+      assert.equal(filterMemoryText(input), "");
+      assert.ok(!filterMemoryText(input, { preserveLineNumbers: true }).includes("imaginary-"));
+    }
+    const prose = "Credential review completed. Document how credentials are handled. Keep the crate label N7.";
+    assert.equal(filterMemoryText(prose), prose);
+  });
+
   test("uses original CR and Unicode line boundaries for multiline credentials and line preservation", () => {
     const text = "Keep the opening.\rpassword =\r  synthetic-cr-value\u2028Keep this line.\u2029"
       + "-----BEGIN PRIVATE KEY-----\u0085synthetic-pem-value\u2028-----END PRIVATE KEY-----\r"

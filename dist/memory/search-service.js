@@ -9,7 +9,8 @@ import { rankBm25 } from "./bm25.js";
 import { memoryFileKind, memoryPathMatcher } from "./memory-paths.js";
 import { filterMemoryText, MEMORY_REDACTION, splitMemoryLines } from "./memory-privacy.js";
 import { estimateTokens, tokenize } from "./tokenizer.js";
-const SEARCH_CACHE_VERSION = 3;
+// Cached chunks must be rebuilt when their text filtering policy changes.
+const SEARCH_CACHE_VERSION = 4;
 const SKIP_DIRECTORIES = new Set([
     ".git",
     "node_modules",

@@ -75,7 +75,8 @@ interface IndexedFile {
   chunks: IndexedChunk[];
 }
 
-const SEARCH_CACHE_VERSION = 3;
+// Cached chunks must be rebuilt when their text filtering policy changes.
+const SEARCH_CACHE_VERSION = 4;
 
 interface SearchCache {
   version: typeof SEARCH_CACHE_VERSION;

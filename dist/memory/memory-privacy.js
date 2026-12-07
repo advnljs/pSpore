@@ -1,8 +1,8 @@
 // Scan original lines before callers compact whitespace or truncate to a token budget.
 const PEM_START = /-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|PUBLIC KEY|CERTIFICATE|PGP (?:PRIVATE KEY|MESSAGE)|OPENSSH KEY)[A-Z0-9 ]*-----/i;
 const PEM_END = /-----END [A-Z0-9 ]*(?:PRIVATE KEY|PUBLIC KEY|CERTIFICATE|PGP (?:PRIVATE KEY|MESSAGE)|OPENSSH KEY)[A-Z0-9 ]*-----/i;
-const SECRET_ASSIGNMENT = /(?:^|[^\p{L}\p{N}_-])(?:[\p{L}\p{N}_-]*(?:api[ _-]?key|(?:private|signing|ssh|encryption)[ _-]?key|password|passwd|passphrase|client[ _-]?secret|secret[ _-]?(?:key|token)|access[ _-]?(?:key(?:[ _-]?id)?|token)|(?:refresh|auth|session|bot|github|gitlab|discord|slack|npm)[ _-]?token|webhook[ _-]?secret)|secret|authorization|proxy[ _-]?authorization|x[ _-]?auth[ _-]?token|(?:set[ _-]?)?cookie|sessionid|密码|口令|令牌|密钥|凭据)["'`]*[ \t]*(?:[:=：])[^\S\r\n]*/iu;
-const BARE_TOKEN_ASSIGNMENT = /(?:^|[^\p{L}\p{N}_-])token["'`]*[ \t]*[:=：][^\S\r\n]*/iu;
+const SECRET_ASSIGNMENT = /(?:^|[^\p{L}\p{N}_-])(?:[\p{L}\p{N}_-]*(?:api[ _-]?key|(?:private|signing|ssh|encryption)[ _-]?key|password|passwd|passphrase|credentials?|client[ _-]?secret|secret[ _-]?(?:key|token)|access[ _-]?(?:key(?:[ _-]?id)?|token)|(?:refresh|auth|session|bot|github|gitlab|discord|slack|npm)[ _-]?token|webhook[ _-]?secret)|secret|authorization|proxy[ _-]?authorization|x[ _-]?auth[ _-]?token|(?:set[ _-]?)?cookie|sessionid|密码|口令|令牌|密钥|凭据)["'`”’」』»›]*[ \t]*(?:[:=：＝])[^\S\r\n]*/iu;
+const BARE_TOKEN_ASSIGNMENT = /(?:^|[^\p{L}\p{N}_-])token["'`”’」』»›]*[ \t]*[:=：＝][^\S\r\n]*/iu;
 const SECRET_SIGNATURES = [
     /\b(?:password|passphrase|api key|access token)\s+(?:is|was)\s+["'`][^"'\s`]+["'`]/i,
     /\b(?:sk-(?:proj-|svcacct-|ant-api\d+-)?[A-Za-z0-9_-]{16,}|rk_(?:live|test)_[A-Za-z0-9]{16,}|sk_(?:live|test)_[A-Za-z0-9]{16,})\b/,
@@ -61,7 +61,7 @@ function filterLines(text, preserveLineNumbers, recoverEvidence) {
             pendingIndent = !value || value.endsWith("\\") || /^(?:Bearer|Basic|Digest)$/i.test(value) ? indent : undefined;
             const fence = /^(?:`{3,}|~{3,})/.exec(value)?.[0];
             const multiline = /^[|>][0-9+-]*(?:\s.*)?$/.test(value);
-            const quote = /^["']/.exec(value)?.[0];
+            const quote = QUOTE_PAIRS[value[0] ?? ""];
             if (fence)
                 terminator = fence;
             else if (quote && !hasClosingQuote(value.slice(1), quote))
@@ -92,7 +92,7 @@ function filterLines(text, preserveLineNumbers, recoverEvidence) {
 function separatedEvidence(body) {
     const assignment = [SECRET_ASSIGNMENT.exec(body), BARE_TOKEN_ASSIGNMENT.exec(body)]
         .filter((hit) => hit !== null).sort((left, right) => left.index - right.index)[0];
-    const assignmentStart = assignment ? assignment.index + (/^[^\p{L}\p{N}_-]/u.exec(assignment[0])?.[0].length ?? 0) : Infinity;
+    const assignmentStart = assignment ? assignment.index + assignmentBoundary(assignment[0]) : Infinity;
     const signatureStart = Math.min(...SECRET_SIGNATURES.map((pattern) => pattern.exec(body)?.index ?? Infinity));
     const start = Math.min(assignmentStart, signatureStart);
     if (!Number.isFinite(start))
@@ -105,8 +105,8 @@ function separatedEvidence(body) {
     // of the same credential. A balanced quoted assignment supplies an end boundary.
     if (assignment && assignmentStart <= signatureStart && leading.balanced) {
         const value = body.slice(assignment.index + assignment[0].length);
-        const quote = value[0];
-        if (quote === '"' || quote === "'") {
+        const quote = QUOTE_PAIRS[value[0] ?? ""];
+        if (quote) {
             const end = closingQuoteIndex(value, quote, 1);
             if (end >= 0) {
                 const tail = value.slice(end + 1);
@@ -120,6 +120,14 @@ function separatedEvidence(body) {
     }
     // A second credential may be mentioned in prose instead of assigned a value.
     return [before, after].filter((part) => part && !INLINE_CREDENTIAL_CONTEXT.test(part) && filterMemoryText(part) === part).join("\n");
+}
+function assignmentBoundary(assignment) {
+    const leading = /^[^\p{L}\p{N}_-]/u.exec(assignment)?.[0];
+    if (!leading)
+        return 0;
+    const closing = QUOTE_PAIRS[leading];
+    const label = assignment.replace(/[ \t]*[:=：＝][^\S\r\n]*$/u, "").trimEnd();
+    return closing && label.length > 1 && label.endsWith(closing) ? 0 : leading.length;
 }
 const QUOTE_PAIRS = {
     '"': '"', "'": "'", "`": "`", "“": "”", "‘": "’", "「": "」", "『": "』", "«": "»", "‹": "›", "„": "“",

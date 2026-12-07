@@ -69,7 +69,7 @@ describe("pinned context loader", () => {
     const alias = join(root, "profile-alias.md");
     const agents = join(root, "AGENTS.md");
     const bytes = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(
-      "Use Markdown.\r\npassword =\r\n  synthetic-pinned-private\r\n", "utf16le",
+      "Use Markdown.\r\npassword =\r\n  synthetic-pinned-private\r\n‘Credentials’ ：\r\n  imaginary-legacy-value\r\nCredential review is due.\r\n", "utf16le",
     )]);
     await mkdir(join(root, "memory", "2026", "01"), { recursive: true });
     await Promise.all([writeFile(user, bytes), writeFile(log, bytes), writeFile(agents, "password: ordinary-policy-example\n")]);
@@ -79,7 +79,7 @@ describe("pinned context loader", () => {
     }).load();
     assert.equal(snapshot.files[0]?.content, "password: ordinary-policy-example\n");
     for (const file of snapshot.files.slice(1)) {
-      assert.equal(file.content, "Use Markdown.\r\n");
+      assert.equal(file.content, "Use Markdown.\r\nCredential review is due.\r\n");
       assert.equal(snapshot.diagnostics.find((item) => item.path === file.path)?.sha256,
         createHash("sha256").update(bytes).digest("hex"));
     }

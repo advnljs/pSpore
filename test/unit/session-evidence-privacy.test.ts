@@ -20,6 +20,9 @@ test("session evidence retains independent facts across paragraphs, lines, and e
     `${before}\nPassword: fixtureprivate\n${after}`,
     `${before} Password: "fixtureprivate generated phrase. Still part of the password.". ${after}`,
     `${before} Password: "fixtureprivate \\". Hidden inside the value.". ${after}`,
+    `${before} 'Credentials' = "fixtureprivate". ${after}`,
+    `${before} “Credential” ＝ “fixtureprivate”。${after}`,
+    `${before}\r\ncredential:\r\n  fixtureprivate\r\n${after}`,
   ];
   for (const message of cases) {
     const evidence = fromUserMessage(message);
@@ -46,6 +49,7 @@ test("session evidence retains independent facts across paragraphs, lines, and e
   const bareSignature = fromUserMessage(`${before} sk-${"f".repeat(22)}. ${after}`);
   assert.equal(bareSignature.recall({ query: "spectrometer" }).status, "matched");
   assert.deepEqual(bareSignature.recall({ query: "Tuesday" }), { status: "no_match" });
+  assert.equal(fromUserMessage("The credential review is scheduled for Friday.").recall({ query: "Friday" }).status, "matched");
 });
 
 test("evidence fails closed for ambiguous continuations, open literals, and multiline secret blocks", () => {

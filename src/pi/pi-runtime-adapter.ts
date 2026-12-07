@@ -65,6 +65,7 @@ import { recordingSessionId } from "../sessions/memory-source.js";
 import { ensureSessionAppendBoundary, resolveSessionFile } from "../sessions/session-file.js";
 import { boundCheckpoint, boundCheckpointContext, boundEvidenceContext, SessionWorkingMemory, type WorkingMemorySnapshot } from "../sessions/working-memory.js";
 import { toolInputText } from "../ui/shared/activity.js";
+import { filterCompactionOutput } from "./compaction-privacy.js";
 import { boundToolResult, estimateTextTokens, withoutDuplicateToolPreview } from "./context-budget.js";
 
 type Clock = () => Date;
@@ -1711,11 +1712,11 @@ function insertSessionNotes(messages: ContextMessage[], notes: ReturnType<typeof
 
 function withoutCheckpointSnapshots(messages: readonly ContextMessage[]): ContextMessage[] {
   return messages.flatMap((message): ContextMessage[] => {
-    if (message.role === "toolResult" && message.toolName === SESSION_CHECKPOINT_TOOL_NAME) return [];
+    if (message.role === "toolResult") return message.toolName === SESSION_CHECKPOINT_TOOL_NAME ? [] : [filterCompactionOutput(message)];
     if (message.role !== "assistant") return [message];
     const content = message.content.filter((part) => part.type !== "toolCall" || part.name !== SESSION_CHECKPOINT_TOOL_NAME);
-    if (content.length === message.content.length) return [message];
-    return content.length > 0 ? [{ ...message, content }] : [];
+    if (content.length === message.content.length) return [filterCompactionOutput(message)];
+    return content.length > 0 ? [filterCompactionOutput({ ...message, content })] : [];
   });
 }
 

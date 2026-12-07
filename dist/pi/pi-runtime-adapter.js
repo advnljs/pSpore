@@ -15,6 +15,7 @@ import { recordingSessionId } from "../sessions/memory-source.js";
 import { ensureSessionAppendBoundary, resolveSessionFile } from "../sessions/session-file.js";
 import { boundCheckpoint, boundCheckpointContext, boundEvidenceContext, SessionWorkingMemory } from "../sessions/working-memory.js";
 import { toolInputText } from "../ui/shared/activity.js";
+import { filterCompactionOutput } from "./compaction-privacy.js";
 import { boundToolResult, estimateTextTokens, withoutDuplicateToolPreview } from "./context-budget.js";
 const CONTEXT_RESUME_MESSAGE = "pspore-context-resume";
 const WORKING_MEMORY_ENTRY = "pspore-session-working-memory";
@@ -1547,14 +1548,14 @@ function insertSessionNotes(messages, notes, start) {
 }
 function withoutCheckpointSnapshots(messages) {
     return messages.flatMap((message) => {
-        if (message.role === "toolResult" && message.toolName === SESSION_CHECKPOINT_TOOL_NAME)
-            return [];
+        if (message.role === "toolResult")
+            return message.toolName === SESSION_CHECKPOINT_TOOL_NAME ? [] : [filterCompactionOutput(message)];
         if (message.role !== "assistant")
             return [message];
         const content = message.content.filter((part) => part.type !== "toolCall" || part.name !== SESSION_CHECKPOINT_TOOL_NAME);
         if (content.length === message.content.length)
-            return [message];
-        return content.length > 0 ? [{ ...message, content }] : [];
+            return [filterCompactionOutput(message)];
+        return content.length > 0 ? [filterCompactionOutput({ ...message, content })] : [];
     });
 }
 function compactionSourceRefs(branch, messages, evidence) {

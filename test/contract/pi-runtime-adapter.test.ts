@@ -662,6 +662,68 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.ok(faux.state.callCount >= 2);
   });
 
+  test("redacts credential echoes in regular and split compaction without rewriting tool calls or transcript", async () => {
+    const value = "imaginary-birch-value";
+    const calls: unknown[] = [];
+    const fixtureTool = defineTool({
+      name: "echo_compaction_fixture",
+      label: "Compaction fixture",
+      description: "Returns a local synthetic payload",
+      parameters: Type.Object({ format: Type.String(), payload: Type.Unknown() }),
+      execute: async (_toolCallId, params) => {
+        calls.push(params.payload);
+        return {
+          content: params.format === "json" ? [{ type: "text", text: JSON.stringify({
+            result: "fixture receipt A", nested: { credentials: [value], label: "teal crate" },
+          }) }] : [
+            { type: "text", text: "The fixture receipt B uses an oak crate. Creden" },
+            { type: "text", text: `tial: "${value}". Preserve the checked serial.\n` },
+          ],
+          details: undefined,
+        };
+      },
+    });
+    const autoCompaction = { enabled: false, triggerTokens: 100_000, reserveTokens: 1_024, keepRecentTokens: 40 };
+    const { adapter, faux, root } = await fixture({ autoCompaction, createTools: () => [fixtureTool] });
+    const { sessionFile } = await adapter.create(spec(root));
+    assert.ok(sessionFile);
+    const payload = { nested: { client_credentials: value, label: "projection sample" } };
+    for (const format of ["json", "plain"]) {
+      faux.setResponses([
+        fauxAssistantMessage([
+          fauxThinking(`Retain the inspection finding.\nCredentials: “${value}\nimaginary-multiline-piece”`),
+          fauxText(`The independent fixture number is N7. Credential: "${value}". The check passed.`),
+          fauxToolCall(fixtureTool.name, { format, payload }),
+        ], { stopReason: "toolUse" }),
+        fauxAssistantMessage(format === "plain" ? "Retained inspection response. ".repeat(150) : "Continue with the next inspection."),
+      ]);
+      await adapter.prompt("main", `Review ${format} fixture entries.\nCredential: "${value}"`, `prompt-${format}`, "user");
+      await adapter.waitForIdle("main");
+    }
+    assert.deepEqual(calls, [payload, payload]);
+    assert.ok((await readFile(sessionFile, "utf8")).includes(value));
+
+    const summaries: string[] = [];
+    faux.setResponses(Array.from({ length: 2 }, () => (context) => {
+      summaries.push(context.messages.map((message) => Array.isArray(message.content)
+        ? message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n") : message.content).join("\n"));
+      return fauxAssistantMessage("Verification recorded.");
+    }));
+    await adapter.compact("main");
+    assert.equal(summaries.length, 2);
+    const regular = summaries.find((input) => !input.includes("PREFIX of a turn"));
+    const split = summaries.find((input) => input.includes("PREFIX of a turn"));
+    assert.ok(regular && split);
+    for (const input of summaries) {
+      assert.doesNotMatch(input, /imaginary-birch-value|imaginary-multiline-piece/);
+      assert.match(input, /\[Assistant thinking\]: Retain the inspection finding/);
+      assert.match(input, /\[Assistant\]: The independent fixture number is N7\.\s+The check passed/);
+      assert.match(input, /\[Assistant tool calls\]: echo_compaction_fixture.*client_credentials.*Credential-like memory omitted.*projection sample/);
+    }
+    assert.match(regular, /\[Tool result\]: .*fixture receipt A.*credentials.*Credential-like memory omitted.*teal crate/);
+    assert.match(split, /\[Tool result\]: The fixture receipt B uses an oak crate\.\s+Preserve the checked serial/);
+  });
+
   test("keeps compacted working memory across updates and restart, with independent live notes", async (t) => {
     const autoCompaction = { enabled: false, triggerTokens: 100_000, reserveTokens: 1_024, keepRecentTokens: 20 };
     const { adapter, faux, root, modelRuntime } = await fixture({ autoCompaction });

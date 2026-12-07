@@ -84,6 +84,21 @@ test("fact append shares the progress lock across writers and preserves an expli
   assert.equal((await memory.readProgress()).text, "");
 });
 
+test("checkpoint append refuses credential assignments and reads safe parts of a legacy file", async (t) => {
+  const { memory } = await workingMemory(t);
+  const tool = createSessionCheckpointTool(memory);
+  const append = (text: string) => tool.execute("append-secret", { action: "append", text }, undefined, undefined, {} as never);
+  await assert.rejects(append("Credentials：'imaginary-zebra-value'"), /credential-like/);
+  await assert.rejects(access(memory.directory), { code: "ENOENT" });
+  await append("Credential review completed.");
+  const path = join(memory.directory, "progress.md");
+  const original = "Confirm the crate label N7.\r\nCredential:\r\n  imaginary-zebra-value\r\nUse the south entrance.\r\n";
+  await writeFile(path, original);
+  const snapshot = await memory.load();
+  assert.equal(snapshot.progress?.text, "Confirm the crate label N7.\nUse the south entrance.");
+  assert.equal(await readFile(path, "utf8"), original);
+});
+
 test("fact append keeps distinct case, punctuation and spacing while replaying exact text once", async (t) => {
   const { memory, forSession } = await workingMemory(t);
   const facts = [

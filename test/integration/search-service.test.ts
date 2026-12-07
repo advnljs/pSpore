@@ -53,7 +53,7 @@ describe("incremental exact and BM25 search", () => {
     assert.equal(session[0]?.scope, "sessions");
     const excluded = await search.search({ query: "SEARCH_SECRET_NEVER", maxResults: 5, maxReturnedTokens: 500 });
     assert.deepEqual(excluded, []);
-    assert.equal(JSON.parse(await readFile(cache, "utf8")).version, 3);
+    assert.equal(JSON.parse(await readFile(cache, "utf8")).version, 4);
 
     await new Promise((resolve) => setTimeout(resolve, 5));
     await writeFile(notes, "# Runtime\n\nCrash recovery uses an unknown state marker.\n", { mode: 0o600 });
@@ -106,11 +106,67 @@ describe("incremental exact and BM25 search", () => {
     assert.equal(hits.find((hit) => hit.path === transcript)?.line, 1);
     assert.doesNotMatch(JSON.stringify(hits), new RegExp(demo));
     const persisted = await readFile(cachePath, "utf8");
-    assert.equal(JSON.parse(persisted).version, 3);
+    assert.equal(JSON.parse(persisted).version, 4);
     assert.doesNotMatch(persisted, new RegExp(demo));
     assert.match(persisted, /synthetic-unrelated-value/);
     assert.equal(await readFile(daily, "utf8"), protectedText);
     assert.deepEqual(await readFile(userPath), unicodeBytes);
+  });
+
+  test("rebuilds a v3 cache containing newly recognized credential text on its first search", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "pspore-search-credential-upgrade-")));
+    roots.push(root);
+    const workspaceRoot = join(root, "workspace");
+    const sessionsRoot = join(root, "sessions");
+    const projectRoot = join(root, "project");
+    await Promise.all([workspaceRoot, sessionsRoot, projectRoot].map((path) => mkdir(path)));
+    const cachePath = join(root, "search.json");
+    const untouchedCache = join(root, "other-search.json");
+    const value = "imaginary-lichen-value";
+    const body = `Credential: "${value}"\nThe regulator uses an amber dial.\n`;
+    const sources = [
+      { path: join(workspaceRoot, "USER.md"), scope: "workspace", text: body },
+      { path: join(sessionsRoot, "source.jsonl"), scope: "sessions",
+        text: JSON.stringify({ type: "message", message: { role: "user", content: body } }) + "\n" },
+    ];
+    const projectNote = join(projectRoot, "notes.md");
+    const ordinary = "Record the inspection count for the neighboring project.\n";
+    await writeFile(projectNote, ordinary);
+    const oldEntries = await Promise.all(sources.map(async ({ path, scope, text }) => {
+      await writeFile(path, text);
+      const { size, mtimeMs } = await stat(path);
+      const contentSha256 = createHash("sha256").update(text).digest("hex");
+      return [path, {
+        path, scope, size, mtimeMs, contentSha256, filtered: true,
+        chunks: [{ id: `${scope}-v3`, path, scope, contentSha256, mtimeMs, line: 1, text: body }],
+      }] as const;
+    }));
+    const oldCache = JSON.stringify({ version: 3, files: Object.fromEntries(oldEntries) });
+    await Promise.all([cachePath, untouchedCache].map((path) => writeFile(path, oldCache)));
+    const [originalProjectNote, originalUntouchedCache] = await Promise.all([stat(projectNote), stat(untouchedCache)]);
+
+    const search = new SearchService({ workspaceRoot, sessionsRoot, projectRoot, cachePath });
+    const options = { maxResults: 10, maxReturnedTokens: 500 };
+    assert.deepEqual(await search.search({ ...options, query: value, mode: "exact" }), []);
+    const rebuilt = await readFile(cachePath, "utf8");
+    assert.equal(JSON.parse(rebuilt).version, 4);
+    assert.ok(!rebuilt.includes(value));
+    assert.deepEqual(await search.search({ ...options, query: value, mode: "bm25" }), []);
+    const safeHits = await search.search({ ...options, query: "amber dial", mode: "exact" });
+    assert.deepEqual(safeHits.map(({ path }) => path).sort(), sources.map(({ path }) => path).sort());
+    assert.ok(safeHits.every(({ snippet }) => !snippet.includes(value)));
+
+    for (const { path, text } of sources) {
+      assert.equal(await readFile(path, "utf8"), text);
+      const original = oldEntries.find(([entryPath]) => entryPath === path)![1];
+      const current = await stat(path);
+      assert.equal(current.size, original.size);
+      assert.equal(current.mtimeMs, original.mtimeMs);
+    }
+    assert.equal(await readFile(projectNote, "utf8"), ordinary);
+    assert.equal(await readFile(untouchedCache, "utf8"), oldCache);
+    assert.equal((await stat(projectNote)).mtimeMs, originalProjectNote.mtimeMs);
+    assert.equal((await stat(untouchedCache)).mtimeMs, originalUntouchedCache.mtimeMs);
   });
 
   test("ignores a malformed trailing JSONL record but fails closed on a malformed middle record", async () => {
@@ -186,6 +242,6 @@ test("searches PowerShell UTF-16 output with exact lines and raw-byte source has
   assert.match(hit?.snippet ?? "", /项目 配置/);
   assert.equal(hit?.contentSha256, createHash("sha256").update(source).digest("hex"));
   const persisted = JSON.parse(await readFile(cachePath, "utf8")) as { version: number; files: Record<string, unknown> };
-  assert.equal(persisted.version, 3);
+  assert.equal(persisted.version, 4);
   assert.deepEqual(Object.keys(persisted.files), [path]);
 });
