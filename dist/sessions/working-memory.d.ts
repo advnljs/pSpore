@@ -1,8 +1,18 @@
+export declare const SESSION_PROGRESS_MAX_CHARS = 3000;
+export interface SessionProgress {
+    revision: string;
+    text: string;
+    cleared?: true;
+    updatedAt?: string;
+}
 export interface WorkingMemorySnapshot {
     checkpoint: string;
     checkpointId: string | undefined;
+    checkpointUpdatedAt?: string;
     notes: string;
-    readIssues: readonly ("directory" | "checkpoint.md" | "notes.md")[];
+    notesUpdatedAt?: string;
+    progress?: SessionProgress;
+    readIssues: readonly ("directory" | "checkpoint.md" | "notes.md" | "progress.md")[];
 }
 export declare class SessionWorkingMemory {
     #private;
@@ -12,6 +22,8 @@ export declare class SessionWorkingMemory {
     /** Tie memory to the canonical transcript, including each incarnation of main. */
     static forTranscript(sessionFile: string, sessionsRoot: string): Promise<SessionWorkingMemory>;
     load(): Promise<WorkingMemorySnapshot>;
+    readProgress(): Promise<SessionProgress>;
+    replaceProgress(expectedRevision: string, text: string, signal?: AbortSignal): Promise<SessionProgress>;
     saveCheckpoint(compactionId: string, summary: string, previous: string): Promise<void>;
     remove(): Promise<void>;
 }

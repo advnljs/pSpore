@@ -4,17 +4,20 @@ import type { Accepted, AgentHandle, AgentRuntimePort, AgentSessionSpec, ModelRe
 import type { ArticleWriterModels } from "../articles/writer.js";
 import type { AutoCompactionConfig } from "../config/config.js";
 import type { SessionSkill } from "../plugins/types.js";
+import { SessionWorkingMemory } from "../sessions/working-memory.js";
 type Clock = () => Date;
 type IdFactory = () => string;
+export interface PiSessionToolContext {
+    currentUserCommand: () => string | undefined;
+    authorization: AgentSessionSpec["authorization"];
+    workingMemory: SessionWorkingMemory | undefined;
+}
 export interface PiRuntimeAdapterOptions {
     agentDir: string;
     sessionRoot: string;
     modelRuntime?: ModelRuntime;
     resolveModel?: (ref: ModelRef | undefined, runtime: ModelRuntime) => Model<string> | undefined;
-    createTools?: (sessionId: SessionId, models: ArticleWriterModels, currentUserInput: () => string | undefined, context: {
-        currentUserCommand: () => string | undefined;
-        authorization: AgentSessionSpec["authorization"];
-    }) => readonly ToolDefinition[];
+    createTools?: (sessionId: SessionId, models: ArticleWriterModels, currentUserInput: () => string | undefined, context: PiSessionToolContext) => readonly ToolDefinition[];
     validateToolCall?: (toolName: string, input: Readonly<Record<string, unknown>>, currentUserInput: string | undefined) => string | undefined;
     createSkillPaths?: (sessionId: SessionId) => readonly string[] | Promise<readonly string[]>;
     /**

@@ -81,6 +81,7 @@ describe("daemon vertical slice", () => {
       "article",
       "memory_append",
       "memory_curate",
+      "session_checkpoint",
       "notify",
       "schedule",
       "agent_spawn",

@@ -351,7 +351,7 @@ p-spore resource disable <skill|host-plugin> <name> <sha256>
 
 ### View or correct memory
 
-Run `p-spore sessions` to find a root session ID, then `p-spore session memory ID` while the service is running. It prints the paths for that conversation and for the shared `MEMORY.md`. After the first successful compaction, open `checkpoint.md` to see the working summary. Use `notes.md` for corrections you want the next turn to pick up. Each session has its own notes. Edit `workspace/MEMORY.md` for facts that should carry into future sessions.
+Run `p-spore sessions` to find a root session ID, then `p-spore session memory ID` while the service is running. It prints the paths for that conversation and for the shared `MEMORY.md`. After the first successful compaction, open `checkpoint.md` to see the working summary. Use `notes.md` for corrections you want the next turn to pick up. Each session has its own notes. The same command also locates `progress.md`, where the agent can record a multi-stage task's goal, decisions and remaining work before compaction. Edit `workspace/MEMORY.md` for facts that should carry into future sessions.
 
 ## Security model
 

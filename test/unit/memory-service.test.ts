@@ -236,6 +236,49 @@ describe("memory service", () => {
     assert.equal((await loader.load()).files[0]?.content, "# Memory\n\n- Use Linux.\n");
   });
 
+  test("validates the compact curation tool input before any change reaches storage", async () => {
+    const root = await workspace();
+    const file = join(root, "MEMORY.md");
+    const initial = "# Memory\n";
+    await writeFile(file, initial);
+    const curate = createMemoryTools("main", new MemoryService({ workspaceRoot: root }))
+      .find((tool) => tool.name === "memory_curate");
+    assert.ok(curate);
+    const call = async (params: unknown) => curate.execute("curate-test", params, undefined, undefined, {} as never);
+    const expectedSha256 = digest(initial);
+    const fact = { fact: "Use the alpha profile.", sources: ["session:original"] };
+    const entryId = "a".repeat(64);
+    const malformed = /Invalid memory_curate parameters.*expectedSha256.*1 to 50 entry objects/;
+    await assert.rejects(call(null), malformed);
+    await assert.rejects(call({ expectedSha256, entries: [fact, null] }), malformed);
+    await assert.rejects(call({ expectedSha256, entries: [{ ...fact, operation: "unknown" }] }), malformed);
+    await assert.rejects(call({ expectedSha256, entries: [{ ...fact, sources: [123] }] }), malformed);
+    const untrustedKey = "demo-untrusted-extra-key";
+    await assert.rejects(call({ expectedSha256, entries: [{ ...fact, [untrustedKey]: true }] }),
+      (error: Error) => malformed.test(error.message) && !error.message.includes(untrustedKey));
+    await assert.rejects(call({ expectedSha256, entries: [{ ...fact, entryId }] }), /add takes fact and sources only/);
+    await assert.rejects(call({ expectedSha256, entries: [{ fact: fact.fact }] }), /add requires fact and sources/);
+    await assert.rejects(call({ expectedSha256, entries: [{ ...fact, operation: "replace" }] }), /replace requires entryId/);
+    await assert.rejects(call({ expectedSha256, entries: [{ operation: "replace", entryId, fact: fact.fact }] }), /replace requires fact and sources/);
+    await assert.rejects(call({ expectedSha256, entries: [fact, { ...fact, operation: "remove", entryId }] }), /entries\[1\].*remove requires entryId only/);
+    assert.equal(await readFile(file, "utf8"), initial);
+
+    await call({ expectedSha256, entries: [fact] });
+    const added = await readFile(file, "utf8");
+    const marker = added.match(/pSpore-memory-entry:([a-f0-9]{64})/)?.[1];
+    assert.ok(marker);
+    const replacement = { fact: "Use the beta profile.", sources: ["run:correction"] };
+    await call({
+      expectedSha256: digest(added),
+      entries: [{ ...replacement, operation: "replace", entryId: marker, replaceSources: true }],
+    });
+    const corrected = await readFile(file, "utf8");
+    assert.match(corrected, /Use the beta profile.*run:correction/);
+    assert.doesNotMatch(corrected, /session:original/);
+    await call({ expectedSha256: digest(corrected), entries: [{ operation: "remove", entryId: marker }] });
+    assert.doesNotMatch(await readFile(file, "utf8"), /profile/);
+  });
+
   test("publishes the strict source-reference contract in the model-facing tool schema", () => {
     const memory = new MemoryService({ workspaceRoot: "/workspace" });
     const curate = createMemoryTools("main", memory).find((tool) => tool.name === "memory_curate");
@@ -249,6 +292,12 @@ describe("memory service", () => {
     assert.match(contract, /run:ID/);
     assert.match(contract, /file:workspace\/path\.md/);
     assert.match(contract, /\^\(\?:session\|run\|file\)/);
+    assert.match(curate.description, /durable cross-session facts/);
+    assert.match(curate.description, /one-off details and temporary progress in the session/);
+    const schema = JSON.stringify(curate.parameters);
+    for (const name of ["fact", "sources", "entryId"]) {
+      assert.equal(schema.split(`"${name}":`).length, 2);
+    }
   });
 });
 

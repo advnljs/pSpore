@@ -1,7 +1,8 @@
-import { defineTool, type ToolDefinition } from "../pi/define-tool.js";
 import { Type } from "typebox";
+import { Value } from "typebox/value";
 
-import { ENTRY_ID_PATTERN, type MemoryService, SOURCE_REFERENCE_PATTERN } from "./memory-service.js";
+import { defineTool, type ToolDefinition } from "../pi/define-tool.js";
+import { type CuratedEntry, ENTRY_ID_PATTERN, type MemoryService, SOURCE_REFERENCE_PATTERN } from "./memory-service.js";
 
 const appendParameters = Type.Object(
   {
@@ -15,39 +16,31 @@ const appendParameters = Type.Object(
   { additionalProperties: false },
 );
 
-const entryId = Type.String({
-  pattern: ENTRY_ID_PATTERN,
-  description: "The exact 64-character pSpore-memory-entry marker on the line below the entry to change.",
-});
-const sourcedFact = {
-  fact: Type.String({ minLength: 1, maxLength: 2_000 }),
-  sources: Type.Array(
-    Type.String({
-      minLength: 1,
-      maxLength: 255,
-      pattern: SOURCE_REFERENCE_PATTERN,
-      description: "Source reference as session:ID, run:ID, or file:path/from/workspace.md.",
-    }),
-    { minItems: 1, maxItems: 20 },
-  ),
-};
 const curateParameters = Type.Object(
   {
     expectedSha256: Type.String({
       pattern: ENTRY_ID_PATTERN,
-      description: "Exact SHA-256 returned by reading MEMORY.md immediately before this call.",
+      description: "SHA-256 from reading MEMORY.md immediately before this call.",
     }),
     entries: Type.Array(
-      Type.Union([
-        Type.Object({ operation: Type.Optional(Type.Literal("add")), ...sourcedFact }, { additionalProperties: false }),
-        Type.Object({
-          operation: Type.Literal("replace"),
-          entryId,
-          ...sourcedFact,
-          replaceSources: Type.Optional(Type.Boolean({ description: "Use only the supplied sources. Defaults to preserving prior sources." })),
-        }, { additionalProperties: false }),
-        Type.Object({ operation: Type.Literal("remove"), entryId }, { additionalProperties: false }),
-      ]),
+      Type.Object({
+        operation: Type.Optional(Type.Enum(["add", "replace", "remove"], {
+          type: "string",
+          description: "Default add. Add requires fact and sources. Replace also requires entryId. Remove requires entryId only.",
+        })),
+        entryId: Type.Optional(Type.String({
+          pattern: ENTRY_ID_PATTERN,
+          description: "Exact 64-character hash in pSpore-memory-entry below the fact.",
+        })),
+        fact: Type.Optional(Type.String({ minLength: 1, maxLength: 2_000 })),
+        sources: Type.Optional(Type.Array(
+          Type.String({ pattern: SOURCE_REFERENCE_PATTERN }),
+          { minItems: 1, maxItems: 20 },
+        )),
+        replaceSources: Type.Optional(Type.Boolean({
+          description: "On replace, true uses only supplied sources. Default merges prior sources.",
+        })),
+      }, { additionalProperties: false }),
       { minItems: 1, maxItems: 50 },
     ),
   },
@@ -76,7 +69,7 @@ export function createMemoryTools(sessionId: string, memory: MemoryService): rea
     name: "memory_curate",
     label: "Curate Memory",
     description:
-      "Maintain durable cross-session facts in MEMORY.md. Read it for the SHA-256 and use the entry marker to correct or withdraw outdated facts. Sources are session:ID, run:ID, or file:workspace/path.md.",
+      "Keep only durable cross-session facts in MEMORY.md. Leave one-off details and temporary progress in the session. Correct outdated facts with replace or remove. Sources are session:ID, run:ID, or file:workspace/path.md.",
     promptSnippet: "Curate high-value sourced facts into MEMORY.md",
     promptGuidelines: [
       "Read MEMORY.md immediately before calling memory_curate and use its exact SHA-256.",
@@ -87,11 +80,36 @@ export function createMemoryTools(sessionId: string, memory: MemoryService): rea
     executionMode: "sequential",
     execute: async (_toolCallId, params, signal) => {
       throwIfAborted(signal);
-      const result = await memory.curate(params.expectedSha256, params.entries);
+      const { expectedSha256, entries } = parseCurateParameters(params);
+      const result = await memory.curate(expectedSha256, entries);
       return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }], details: result };
     },
   });
   return [append, curate];
+}
+
+function parseCurateParameters(input: unknown): { expectedSha256: string; entries: CuratedEntry[] } {
+  if (!Value.Check(curateParameters, input)) {
+    throw new Error("Invalid memory_curate parameters. Use the exact expectedSha256 from reading MEMORY.md and 1 to 50 entry objects with the documented fields and types.");
+  }
+  const entries = input.entries.map((entry, index): CuratedEntry => {
+    const { operation = "add", entryId, fact, sources, replaceSources } = entry;
+    const invalid = (message: string) => new Error(`memory_curate entries[${index}]: ${message}`);
+    if (operation === "remove") {
+      if (entryId === undefined || fact !== undefined || sources !== undefined || replaceSources !== undefined) {
+        throw invalid("remove requires entryId only");
+      }
+      return { operation, entryId };
+    }
+    if (fact === undefined || sources === undefined) throw invalid(`${operation} requires fact and sources`);
+    if (operation === "add") {
+      if (entryId !== undefined || replaceSources !== undefined) throw invalid("add takes fact and sources only");
+      return { operation, fact, sources };
+    }
+    if (entryId === undefined) throw invalid("replace requires entryId");
+    return { operation, entryId, fact, sources, ...(replaceSources === undefined ? {} : { replaceSources }) };
+  });
+  return { expectedSha256: input.expectedSha256, entries };
 }
 
 function throwIfAborted(signal: AbortSignal | undefined): void {

@@ -1130,6 +1130,7 @@ async function printSessionMemory(home, sessionId) {
             sessionId,
             directory,
             checkpoint: join(directory, "checkpoint.md"),
+            progress: join(directory, "progress.md"),
             notes: join(directory, "notes.md"),
             globalMemory: join(paths.workspace, "MEMORY.md"),
         }, null, 2)}\n`);

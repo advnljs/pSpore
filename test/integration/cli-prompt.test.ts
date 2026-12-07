@@ -138,6 +138,7 @@ test("CLI locates the selected root session's memory files without creating them
     sessionId: "demo",
     directory: memory.directory,
     checkpoint: join(memory.directory, "checkpoint.md"),
+    progress: join(memory.directory, "progress.md"),
     notes: join(memory.directory, "notes.md"),
     globalMemory: join(paths.workspace, "MEMORY.md"),
   });

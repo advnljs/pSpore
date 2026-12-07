@@ -95,6 +95,15 @@ export class PolicyEngine {
                     // on every revision of a draft.
                     riskReasons: [],
                 };
+            case "session_checkpoint": {
+                const reading = input["action"] === "read";
+                return {
+                    capability: reading ? "memory.read" : "memory.write",
+                    canonicalTarget: `session:${request.sessionId}`,
+                    summary: reading ? "Read the current session checkpoint" : "Replace the current session checkpoint",
+                    riskReasons: [],
+                };
+            }
             case "edit":
             case "memory_append":
             case "memory_curate": {

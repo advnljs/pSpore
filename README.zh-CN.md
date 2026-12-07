@@ -287,7 +287,7 @@ p-spore resource disable <skill|host-plugin> <name> <sha256>
 
 ### 查看和修正记忆
 
-后台运行时，用 `p-spore sessions` 找到根会话 ID，再执行 `p-spore session memory ID` 查看该会话和全局记忆的实际路径。首次成功压缩后，打开 `checkpoint.md` 可查看工作摘要。在 `notes.md` 中添加或修正内容，下一轮工作就能读到。希望未来的其他会话也继承的事实，写入 `workspace/MEMORY.md`。
+后台运行时，用 `p-spore sessions` 找到根会话 ID，再执行 `p-spore session memory ID` 查看该会话和全局记忆的实际路径。首次成功压缩后，打开 `checkpoint.md` 可查看工作摘要。在 `notes.md` 中添加或修正内容，下一轮工作就能读到。命令也会列出 `progress.md` 的路径，Agent 可在首次压缩前把多阶段任务的目标、决定和待办记在这里。希望未来的其他会话也继承的事实，写入 `workspace/MEMORY.md`。
 
 ## 安全边界
 

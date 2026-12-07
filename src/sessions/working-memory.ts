@@ -10,17 +10,32 @@ import { resolveSessionFile } from "./session-file.js";
 
 const CHECKPOINT = "checkpoint.md";
 const NOTES = "notes.md";
+const PROGRESS = "progress.md";
+export const SESSION_PROGRESS_MAX_CHARS = 3_000;
 const MAX_FILE_BYTES = 32 * 1024;
 const CHECKPOINT_BUDGET = { bytes: 6_000, tokens: 1_500 };
 const NOTES_BUDGET = { bytes: 2_400, tokens: 600 };
+const PROGRESS_BUDGET = { bytes: 4_000, tokens: 850 };
 type Budget = typeof CHECKPOINT_BUDGET;
 const CHECKPOINT_HEADER = /^<!-- pSpore checkpoint: ([a-zA-Z0-9_.%-]+) -->\n/;
+type MemoryFile = { text: string; updatedAt: string; generation: string };
+const progressWrites = new Map<string, Promise<void>>();
+
+export interface SessionProgress {
+  revision: string;
+  text: string;
+  cleared?: true;
+  updatedAt?: string;
+}
 
 export interface WorkingMemorySnapshot {
   checkpoint: string;
   checkpointId: string | undefined;
+  checkpointUpdatedAt?: string;
   notes: string;
-  readIssues: readonly ("directory" | "checkpoint.md" | "notes.md")[];
+  notesUpdatedAt?: string;
+  progress?: SessionProgress;
+  readIssues: readonly ("directory" | "checkpoint.md" | "notes.md" | "progress.md")[];
 }
 
 export class SessionWorkingMemory {
@@ -46,22 +61,62 @@ export class SessionWorkingMemory {
     const empty = { checkpoint: "", checkpointId: undefined, notes: "" };
     const ready = await this.#directoryReady(false).catch(() => undefined);
     if (!ready) return { ...empty, readIssues: ready === undefined ? ["directory"] : [] };
-    const [checkpoint, notes] = await Promise.allSettled([
+    const [checkpoint, notes, progress] = await Promise.allSettled([
       this.#read(CHECKPOINT),
       this.#read(NOTES),
+      this.#read(PROGRESS),
     ]);
-    const rawCheckpoint = checkpoint.status === "fulfilled" ? checkpoint.value : "";
-    const rawNotes = notes.status === "fulfilled" ? notes.value : "";
+    const checkpointFile = checkpoint.status === "fulfilled" ? checkpoint.value : undefined;
+    const notesFile = notes.status === "fulfilled" ? notes.value : undefined;
+    const rawCheckpoint = checkpointFile?.text ?? "";
     const header = CHECKPOINT_HEADER.exec(rawCheckpoint);
     const readIssues: WorkingMemorySnapshot["readIssues"][number][] = [];
     if (checkpoint.status === "rejected") readIssues.push(CHECKPOINT);
     if (notes.status === "rejected") readIssues.push(NOTES);
+    if (progress.status === "rejected") readIssues.push(PROGRESS);
     return {
       checkpoint: boundCheckpoint(header ? rawCheckpoint.slice(header[0].length) : rawCheckpoint),
       checkpointId: header?.[1],
-      notes: boundMemory(rawNotes, NOTES_BUDGET),
+      ...(checkpointFile ? { checkpointUpdatedAt: checkpointFile.updatedAt } : {}),
+      notes: boundMemory(notesFile?.text ?? "", NOTES_BUDGET),
+      ...(notesFile ? { notesUpdatedAt: notesFile.updatedAt } : {}),
+      ...(progress.status === "fulfilled" && progress.value ? { progress: viewProgress(progress.value) } : {}),
       readIssues,
     };
+  }
+
+  async readProgress(): Promise<SessionProgress> {
+    return viewProgress(await this.#directoryReady(false) ? await this.#read(PROGRESS) : undefined);
+  }
+
+  replaceProgress(expectedRevision: string, text: string, signal?: AbortSignal): Promise<SessionProgress> {
+    const previous = progressWrites.get(this.directory) ?? Promise.resolve();
+    const write = previous.then(async () => {
+      signal?.throwIfAborted();
+      const normalized = normalizeMemory(text);
+      if (filterMemoryText(normalized) !== normalized) throw new Error("Session progress contains credential-like content");
+      const trimmed = normalized.trim();
+      const characters = [...trimmed];
+      if (text.length > SESSION_PROGRESS_MAX_CHARS || boundedLength(characters, PROGRESS_BUDGET, 1) !== characters.length) {
+        throw new Error("Session progress is too long; shorten the checkpoint and try again");
+      }
+      if (!await this.#directoryReady(true)) throw new Error("Session working memory directory is unavailable");
+      const file = await this.#read(PROGRESS);
+      const current = viewProgress(file);
+      assertProgressRevision(expectedRevision, current.revision);
+      const content = trimmed ? `${trimmed}\n` : "";
+      if (file?.text === content) return current;
+      await atomicWriteFile(join(this.directory, PROGRESS), content, 0o600, async () => {
+        assertProgressRevision(expectedRevision, (await this.readProgress()).revision);
+        signal?.throwIfAborted();
+      });
+      return this.readProgress();
+    });
+    const tail = write.then(() => undefined, () => undefined).finally(() => {
+      if (progressWrites.get(this.directory) === tail) progressWrites.delete(this.directory);
+    });
+    progressWrites.set(this.directory, tail);
+    return write;
   }
 
   async saveCheckpoint(compactionId: string, summary: string, previous: string): Promise<void> {
@@ -80,6 +135,7 @@ export class SessionWorkingMemory {
     if (!await this.#directoryReady(false)) return;
     await rm(join(this.directory, CHECKPOINT), { force: true });
     await rm(join(this.directory, NOTES), { force: true });
+    await rm(join(this.directory, PROGRESS), { force: true });
     await rmdir(this.directory).catch((error: unknown) => {
       if (errorCode(error) !== "ENOTEMPTY" && errorCode(error) !== "EEXIST") onMissing(error);
     });
@@ -89,14 +145,14 @@ export class SessionWorkingMemory {
     return await privateDirectory(this.#root, create) && await privateDirectory(this.directory, create);
   }
 
-  async #read(name: string): Promise<string> {
+  async #read(name: string): Promise<MemoryFile | undefined> {
     const path = join(this.directory, name);
     const before = await lstat(path).catch(onMissing);
-    if (!before) return "";
+    if (!before) return undefined;
     if (!before.isFile() || before.nlink !== 1 || before.size > MAX_FILE_BYTES) throw new Error("Session memory file is not readable within its limits");
     const nonblocking = process.platform === "win32" ? 0 : constants.O_NONBLOCK;
     const file = await open(path, readOnlyOpenFlags("no-follow") | nonblocking).catch(onMissing);
-    if (!file) return "";
+    if (!file) return undefined;
     try {
       const current = await file.stat();
       if (!current.isFile() || current.nlink !== 1 || current.dev !== before.dev || current.ino !== before.ino
@@ -109,8 +165,15 @@ export class SessionWorkingMemory {
         offset += bytesRead;
       }
       // Sanitize complete files. A partial read could lose part of a credential block.
-      if (offset !== current.size) throw new Error("Session memory file changed during reading");
-      return new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, offset));
+      const after = await file.stat();
+      if (offset !== current.size || after.mtimeMs !== current.mtimeMs || after.ctimeMs !== current.ctimeMs) {
+        throw new Error("Session memory file changed during reading");
+      }
+      return {
+        text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, offset)),
+        updatedAt: current.mtime.toISOString(),
+        generation: `${current.dev}:${current.ino}:${current.ctimeMs}`,
+      };
     } finally {
       await file.close();
     }
@@ -121,8 +184,23 @@ export function boundCheckpoint(text: string): string {
   return boundMemory(text, CHECKPOINT_BUDGET);
 }
 
+function viewProgress(file: MemoryFile | undefined): SessionProgress {
+  if (!file) return { revision: "new", text: "" };
+  const revision = createHash("sha256").update(`${file.generation}\0`).update(file.text).digest("hex");
+  return { revision, updatedAt: file.updatedAt, text: boundMemory(file.text, PROGRESS_BUDGET),
+    ...(!file.text.trim() ? { cleared: true } : {}) };
+}
+
+function assertProgressRevision(expected: string, current: string): void {
+  if (expected !== current) throw new Error(`Session progress changed (revision ${current}); read it before replacing it`);
+}
+
+function normalizeMemory(text: string): string {
+  return text.replace(/\r\n?|[\u0085\u2028\u2029]/g, "\n");
+}
+
 function boundMemory(text: string, budget: Budget): string {
-  const sanitized = filterMemoryText(text.replace(/\r\n?|[\u0085\u2028\u2029]/g, "\n")).trim();
+  const sanitized = filterMemoryText(normalizeMemory(text)).trim();
   const characters = [...sanitized];
   if (boundedLength(characters, budget, 1) === characters.length) return sanitized;
 

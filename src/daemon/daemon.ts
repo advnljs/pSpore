@@ -15,13 +15,14 @@ import { RunLedger } from "../automation/run-ledger.js";
 import { Scheduler } from "../automation/scheduler.js";
 import type { RunTriggerSpec } from "../automation/types.js";
 import type { PsporeConfig } from "../config/config.js";
-import type { AgentRuntimePort, AgentSessionSpec, ToolGate } from "../domain/runtime.js";
+import type { AgentRuntimePort, ToolGate } from "../domain/runtime.js";
 import { LocalGateway } from "../gateway/local-gateway.js";
 import { KernelLoop } from "../kernel/loop.js";
 import type { KernelEvent } from "../kernel/state.js";
 import { PinnedContextLoader } from "../memory/context-loader.js";
 import { MemoryService } from "../memory/memory-service.js";
 import { createMemoryTools } from "../memory/memory-tools.js";
+import { createSessionCheckpointTool } from "../memory/session-checkpoint-tool.js";
 import { SearchService } from "../memory/search-service.js";
 import { McpManager } from "../mcp/mcp-manager.js";
 import { createMcpTools } from "../mcp/mcp-tools.js";
@@ -40,6 +41,7 @@ import { SessionCatalog } from "../sessions/session-catalog.js";
 import { ArticleStore } from "../articles/store.js";
 import { createArticleTools } from "../articles/tool.js";
 import type { ArticleWriterModels } from "../articles/writer.js";
+import type { PiSessionToolContext } from "../pi/pi-runtime-adapter.js";
 import { coreToolSystemPrompt, createCoreShellTool, createCoreTools, validateCoreToolCall } from "../tools/core-tools.js";
 import { createProcessDetails } from "../tools/process-details.js";
 
@@ -280,7 +282,7 @@ export class PsporeDaemon {
         return mcp;
       };
       const toolsFor = (sessionId: string, models?: ArticleWriterModels, currentUserInput?: () => string | undefined,
-        context?: { currentUserCommand: () => string | undefined; authorization: AgentSessionSpec["authorization"] }): readonly ToolDefinition[] => [
+        context?: PiSessionToolContext): readonly ToolDefinition[] => [
         ...(currentUserInput ? coreTools.map((tool) => tool.name === "shell" ? createCoreShellTool(coreToolOptions, currentUserInput) : tool) : coreTools),
         ...(process.platform === "win32" || process.platform === "linux" ? [createProcessDetails(process.platform, {
           currentUserCommand: () => context?.currentUserCommand(),
@@ -290,6 +292,7 @@ export class PsporeDaemon {
         })] : []),
         ...createArticleTools(sessionId, articles, models),
         ...createMemoryTools(sessionId, memory),
+        ...(!context || context.workingMemory ? [createSessionCheckpointTool(context?.workingMemory)] : []),
         ...createNotificationTools(sessionId, notifications),
         ...createAutomationTools(automationControl),
         ...createAgentTools(sessionId, agentControl),

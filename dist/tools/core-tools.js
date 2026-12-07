@@ -76,6 +76,7 @@ const posixShellParameters = Type.Object(shellFields, { additionalProperties: fa
 export function coreToolSystemPrompt(platform = process.platform) {
     return [
         "You are pSpore, a careful local agent. Explain side effects. Start directory analysis with list, including external directories. Pass paths as tool arguments. Use read for text, document for Office/PDF, search for indexed content and edit for files.",
+        "For multi-stage work, use session_checkpoint when available at milestones and corrections. Skip routine checkpoints and exclude credentials.",
         ...(platform === "linux" ? ["Use process_details with no arguments for the largest resident-memory processes. Rank the actual results and label units. Set requireImagePaths only when the task needs protected executable paths. If sudo authentication is needed it is handled by the host, and the user's password must stay out of the conversation."] : []),
         ...pipeShellSyntaxGuidelines(platform),
     ].join(" ");

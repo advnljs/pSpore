@@ -1,5 +1,13 @@
 # Overall Progress
 
+## 2026-12-07 13:47 CST — 长程记忆候选 005
+
+- `session_checkpoint` 可在重要任务边界按修订号读写当前会话的 `progress.md`，覆盖首次压缩之前；CLI 可返回该路径。保留源对话及独立人工笔记，允许清空或纠正进展。工具、存储和 Pi 恢复路径分别见 `src/memory/session-checkpoint-tool.ts`、`src/sessions/working-memory.ts` 和 `src/pi/pi-runtime-adapter.ts`。
+- 精简全局整理工具参数声明，跨字段约束在执行前校验。Linux 全量 `npm run check` 488 项通过、13 项平台跳过、构建成功。新用例覆盖真实 Daemon/SSE 的首次保存、更正、清空后再压缩、重启，另有并发、政策和无额外普通调用检查。
+- 对 004 和 005 分别用 Linux 回环模型快速跑同一根会话 101 轮。两者均发生 16 次自动压缩、4 次后台重启和 7 次仅重连，在普通工作请求中逐一核对初始目标、约束及加入后的人工更正。
+- 005 的三组 21 轮普通提示仍各有 21 次请求，首请求为 15,778 个 JSON 字节（003 为 15,846，开发起点为 14,721）。测量的是回环请求体，不换算为真实计费 token 或实际模型时延。
+- 已启动 004 的 Linux 两小时隔离接续检查，并已交接 004。尚未收到独立质量报告；跨模型质量和长程实时时长结果待回写。
+
 ## 2026-12-07 13:41 CST — 长程记忆候选 004
 
 - CLI 新增 `session memory ID`，返回实际会话文件与全局文件的路径。Daemon 对读取失败和合法清空分别处理，检查点不可读时记录脱敏诊断，并从当前 Pi 摘要恢复可用内容。入口位于 `src/cli/main.ts`、`src/sessions/working-memory.ts` 和 `src/pi/pi-runtime-adapter.ts`。

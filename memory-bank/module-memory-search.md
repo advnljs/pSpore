@@ -1,5 +1,9 @@
 # Module: Memory and Search
 
+## 2026-12-07 首次压缩前的工作进展
+
+模型可用 `session_checkpoint` 在当前会话的 `progress.md` 保存简洁的里程碑。替换前检查文件修订号，人工笔记保持独立，工具读写分别走会话作用域的 memory.read / memory.write。旧的工具快照不会送给压缩器充当新的进展；清空后继续产生的真实会话事实可以生成后续检查点。详见 `docs/long-run-memory.md`。
+
 ## 2026-12-07 全局事实整理
 
 `memory_curate` 按读取时的原始文件 SHA-256 和稳定条目标识更正或撤回已有工具条目，按当前可见正文去重。变更预算使用与新会话相同的 pinned loader，收缩旧的超额文件可分步进行。加载全局文件的模型上下文和普通 read 工具都会处理常见凭据，read 行号及原始字节哈希保留。

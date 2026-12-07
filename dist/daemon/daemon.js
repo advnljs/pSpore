@@ -15,6 +15,7 @@ import { KernelLoop } from "../kernel/loop.js";
 import { PinnedContextLoader } from "../memory/context-loader.js";
 import { MemoryService } from "../memory/memory-service.js";
 import { createMemoryTools } from "../memory/memory-tools.js";
+import { createSessionCheckpointTool } from "../memory/session-checkpoint-tool.js";
 import { SearchService } from "../memory/search-service.js";
 import { McpManager } from "../mcp/mcp-manager.js";
 import { createMcpTools } from "../mcp/mcp-tools.js";
@@ -235,6 +236,7 @@ export class PsporeDaemon {
                     })] : []),
                 ...createArticleTools(sessionId, articles, models),
                 ...createMemoryTools(sessionId, memory),
+                ...(!context || context.workingMemory ? [createSessionCheckpointTool(context?.workingMemory)] : []),
                 ...createNotificationTools(sessionId, notifications),
                 ...createAutomationTools(automationControl),
                 ...createAgentTools(sessionId, agentControl),
