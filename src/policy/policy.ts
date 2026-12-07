@@ -146,11 +146,13 @@ export class PolicyEngine {
           riskReasons: [],
         };
       case "session_checkpoint": {
-        const reading = input["action"] === "read";
+        const recalling = input["action"] === "recall";
+        const reading = input["action"] === "read" || recalling;
         return {
           capability: reading ? "memory.read" : "memory.write",
           canonicalTarget: `session:${request.sessionId}`,
-          summary: reading ? "Read the current session checkpoint" : "Replace the current session checkpoint",
+          summary: recalling ? "Read original messages in the current session"
+            : reading ? "Read the current session checkpoint" : "Replace the current session checkpoint",
           riskReasons: [],
         };
       }

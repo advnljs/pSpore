@@ -292,7 +292,7 @@ export class PsporeDaemon {
         })] : []),
         ...createArticleTools(sessionId, articles, models),
         ...createMemoryTools(sessionId, memory),
-        ...(!context || context.workingMemory ? [createSessionCheckpointTool(context?.workingMemory)] : []),
+        ...(!context || context.workingMemory ? [createSessionCheckpointTool(context?.workingMemory, context?.evidence)] : []),
         ...createNotificationTools(sessionId, notifications),
         ...createAutomationTools(automationControl),
         ...createAgentTools(sessionId, agentControl),
@@ -311,6 +311,9 @@ export class PsporeDaemon {
           toolGate,
           createTools: toolsFor,
           validateToolCall: validateCoreToolCall,
+          canRecallHistory: async (sessionId) => (await policy.evaluate({
+            sessionId, toolCallId: "session-checkpoint-evidence", toolName: "session_checkpoint", input: { action: "recall" },
+          })).decision === "allow",
           onWarning: logWarning,
           createSkillPaths: () => extensions?.skillPaths() ?? [],
           createSkills: () => extensions?.sessionSkills() ?? [],

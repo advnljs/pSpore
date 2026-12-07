@@ -4,6 +4,7 @@ import type { Accepted, AgentHandle, AgentRuntimePort, AgentSessionSpec, ModelRe
 import type { ArticleWriterModels } from "../articles/writer.js";
 import type { AutoCompactionConfig } from "../config/config.js";
 import type { SessionSkill } from "../plugins/types.js";
+import { SessionEvidence } from "../sessions/session-evidence.js";
 import { SessionWorkingMemory } from "../sessions/working-memory.js";
 type Clock = () => Date;
 type IdFactory = () => string;
@@ -11,6 +12,7 @@ export interface PiSessionToolContext {
     currentUserCommand: () => string | undefined;
     authorization: AgentSessionSpec["authorization"];
     workingMemory: SessionWorkingMemory | undefined;
+    evidence: SessionEvidence | undefined;
 }
 export interface PiRuntimeAdapterOptions {
     agentDir: string;
@@ -19,6 +21,7 @@ export interface PiRuntimeAdapterOptions {
     resolveModel?: (ref: ModelRef | undefined, runtime: ModelRuntime) => Model<string> | undefined;
     createTools?: (sessionId: SessionId, models: ArticleWriterModels, currentUserInput: () => string | undefined, context: PiSessionToolContext) => readonly ToolDefinition[];
     validateToolCall?: (toolName: string, input: Readonly<Record<string, unknown>>, currentUserInput: string | undefined) => string | undefined;
+    canRecallHistory?: (sessionId: SessionId) => boolean | Promise<boolean>;
     createSkillPaths?: (sessionId: SessionId) => readonly string[] | Promise<readonly string[]>;
     /**
      * Skills already resolved outside Pi — the user's own workspace skills, which

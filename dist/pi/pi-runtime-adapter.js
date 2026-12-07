@@ -8,6 +8,7 @@ import { publishedArticleValue } from "../articles/publish.js";
 import { SESSION_CHECKPOINT_TOOL_NAME } from "../memory/session-checkpoint-tool.js";
 import { compactionMemoryText, mergeCompactionMemory } from "../sessions/compaction-memory.js";
 import { summaryFromCompaction } from "../sessions/compaction-metadata.js";
+import { SessionEvidence, visibleMessageText } from "../sessions/session-evidence.js";
 import { ensureSessionAppendBoundary, resolveSessionFile } from "../sessions/session-file.js";
 import { boundCheckpoint, fitCheckpointContext, SessionWorkingMemory } from "../sessions/working-memory.js";
 import { toolInputText } from "../ui/shared/activity.js";
@@ -27,6 +28,7 @@ export class PiRuntimeAdapter {
     #modelRuntime;
     #resolveModel;
     #validateToolCall;
+    #canRecallHistory;
     #createTools;
     #createSkillPaths;
     #createSkills;
@@ -47,6 +49,7 @@ export class PiRuntimeAdapter {
             options.resolveModel ??
                 ((ref, runtime) => (ref ? runtime.getModel(ref.provider, ref.model) : undefined));
         this.#validateToolCall = options.validateToolCall;
+        this.#canRecallHistory = options.canRecallHistory ?? (() => options.toolGate === undefined);
         this.#createTools = options.createTools ?? (() => []);
         this.#createSkillPaths = options.createSkillPaths ?? (() => []);
         this.#createSkills = options.createSkills ?? (() => []);
@@ -549,6 +552,7 @@ export class PiRuntimeAdapter {
             const workingMemory = sessionFile
                 ? await SessionWorkingMemory.forTranscript(sessionFile, this.#sessionRoot).catch(() => undefined)
                 : undefined;
+            const evidence = workingMemory ? new SessionEvidence(sessionManager, workingMemory.identity) : undefined;
             const currentUserInput = () => {
                 const record = this.#sessions.get(spec.sessionId);
                 return record?.runtime.session.sessionManager === sessionManager ? record.userInput : undefined;
@@ -557,7 +561,7 @@ export class PiRuntimeAdapter {
             const contextFiles = spec.contextFiles ? [...spec.contextFiles] : [];
             const skillPaths = [...await this.#createSkillPaths(spec.sessionId)].sort();
             const resolvedSkills = [...await this.#createSkills(spec.sessionId)];
-            const extensionFactories = [this.#transcriptExtension(spec.sessionId, sessionManager, workingMemory)];
+            const extensionFactories = [this.#transcriptExtension(spec.sessionId, sessionManager, workingMemory, evidence)];
             if (policyExtension)
                 extensionFactories.push(policyExtension);
             const services = await createAgentSessionServices({
@@ -602,7 +606,7 @@ export class PiRuntimeAdapter {
             }
             const currentUserCommand = () => currentUserInput() ? this.#sessions.get(spec.sessionId)?.activePromptIds.at(-1) : undefined;
             const customTools = this.#createTools(spec.sessionId, this.#modelRuntime, currentUserInput, {
-                currentUserCommand, authorization: spec.authorization, workingMemory,
+                currentUserCommand, authorization: spec.authorization, workingMemory, evidence,
             }).map((tool) => ({
                 ...tool,
                 execute: async (...args) => {
@@ -623,7 +627,7 @@ export class PiRuntimeAdapter {
             return { ...result, services, diagnostics: services.diagnostics };
         };
     }
-    #transcriptExtension(sessionId, sessionManager, memory) {
+    #transcriptExtension(sessionId, sessionManager, memory, evidence) {
         const boundRecord = () => {
             const record = this.#sessions.get(sessionId);
             return record?.runtime.session.sessionManager === sessionManager ? record : undefined;
@@ -643,6 +647,7 @@ export class PiRuntimeAdapter {
                 let savedProgressCompaction = progressMarker?.type === "custom" && typeof progressMarker.data === "string" ? progressMarker.data : undefined;
                 let compactingClearRevision;
                 let carryCheckpoint = false;
+                let lastEvidencePrompt;
                 let previousReadIssue = "";
                 const loadWorkingMemory = async (workingMemory) => {
                     const snapshot = await workingMemory.load().catch(() => ({
@@ -691,7 +696,21 @@ export class PiRuntimeAdapter {
                         const snapshot = await loadWorkingMemory(memory);
                         const automatic = checkpointForProgress(snapshot);
                         const automaticUpdatedAt = checkpointTimestamp(snapshot);
-                        const workingState = sessionWorkingContext(snapshot, automatic, automaticUpdatedAt);
+                        let originalEvidence = "";
+                        const clearedCheckpoint = savedCompactionId !== undefined && savedCompactionId === currentCompaction?.id && !snapshot.checkpoint;
+                        if (currentCompaction && evidence && !clearedCheckpoint && !snapshot.progress?.cleared && !snapshot.readIssues.includes("directory")
+                            && !snapshot.readIssues.includes("progress.md")) {
+                            const leaf = sessionManager.getLeafEntry();
+                            const record = boundRecord();
+                            if (leaf?.type === "message" && leaf.message.role === "user" && leaf.id !== lastEvidencePrompt && record?.userInput) {
+                                lastEvidencePrompt = leaf.id;
+                                if (record.spec.enabledTools?.includes(SESSION_CHECKPOINT_TOOL_NAME) !== false
+                                    && !record.spec.authorization?.deniedCapabilities?.includes("memory.read") && await this.#canRecallHistory(sessionId)) {
+                                    originalEvidence = evidence.forPrompt(record.userInput, currentCompaction.firstKeptEntryId, [automatic, snapshot.notes, snapshot.progress?.text].join("\n\n"));
+                                }
+                            }
+                        }
+                        const workingState = sessionWorkingContext(snapshot, automatic, automaticUpdatedAt, originalEvidence);
                         cacheWorkingMemoryEstimate(workingState);
                         if (summary?.role === "compactionSummary") {
                             if (!workingState)
@@ -730,6 +749,13 @@ export class PiRuntimeAdapter {
                     catch (error) {
                         this.#emit(record, "runtime.error", { message: toError(error).message }, false, record.activePromptIds);
                     }
+                });
+                pi.on("message_end", ({ message }) => {
+                    if (message.role !== "user" || !evidence)
+                        return;
+                    const input = boundRecord()?.userInput;
+                    const psporeUserSource = input !== undefined && input === visibleMessageText(message.content);
+                    return { message: { ...message, psporeUserSource } };
                 });
                 pi.on("session_compact", async ({ compactionEntry }) => {
                     const record = boundRecord();

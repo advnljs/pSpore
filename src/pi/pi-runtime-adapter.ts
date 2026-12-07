@@ -57,6 +57,7 @@ import { SESSION_CHECKPOINT_TOOL_NAME } from "../memory/session-checkpoint-tool.
 import type { SessionSkill } from "../plugins/types.js";
 import { compactionMemoryText, mergeCompactionMemory } from "../sessions/compaction-memory.js";
 import { summaryFromCompaction } from "../sessions/compaction-metadata.js";
+import { SessionEvidence, visibleMessageText } from "../sessions/session-evidence.js";
 import { ensureSessionAppendBoundary, resolveSessionFile } from "../sessions/session-file.js";
 import { boundCheckpoint, fitCheckpointContext, SessionWorkingMemory, type WorkingMemorySnapshot } from "../sessions/working-memory.js";
 import { toolInputText } from "../ui/shared/activity.js";
@@ -75,6 +76,7 @@ export interface PiSessionToolContext {
   currentUserCommand: () => string | undefined;
   authorization: AgentSessionSpec["authorization"];
   workingMemory: SessionWorkingMemory | undefined;
+  evidence: SessionEvidence | undefined;
 }
 
 export interface PiRuntimeAdapterOptions {
@@ -86,6 +88,7 @@ export interface PiRuntimeAdapterOptions {
     currentUserInput: () => string | undefined,
     context: PiSessionToolContext) => readonly ToolDefinition[];
   validateToolCall?: (toolName: string, input: Readonly<Record<string, unknown>>, currentUserInput: string | undefined) => string | undefined;
+  canRecallHistory?: (sessionId: SessionId) => boolean | Promise<boolean>;
   createSkillPaths?: (sessionId: SessionId) => readonly string[] | Promise<readonly string[]>;
   /**
    * Skills already resolved outside Pi — the user's own workspace skills, which
@@ -168,6 +171,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   readonly #modelRuntime: ModelRuntime;
   readonly #resolveModel: NonNullable<PiRuntimeAdapterOptions["resolveModel"]>;
   readonly #validateToolCall: PiRuntimeAdapterOptions["validateToolCall"];
+  readonly #canRecallHistory: NonNullable<PiRuntimeAdapterOptions["canRecallHistory"]>;
   readonly #createTools: NonNullable<PiRuntimeAdapterOptions["createTools"]>;
   readonly #createSkillPaths: NonNullable<PiRuntimeAdapterOptions["createSkillPaths"]>;
   readonly #createSkills: NonNullable<PiRuntimeAdapterOptions["createSkills"]>;
@@ -189,6 +193,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       options.resolveModel ??
       ((ref, runtime) => (ref ? (runtime.getModel(ref.provider, ref.model) as Model<string> | undefined) : undefined));
     this.#validateToolCall = options.validateToolCall;
+    this.#canRecallHistory = options.canRecallHistory ?? (() => options.toolGate === undefined);
     this.#createTools = options.createTools ?? (() => []);
     this.#createSkillPaths = options.createSkillPaths ?? (() => []);
     this.#createSkills = options.createSkills ?? (() => []);
@@ -705,6 +710,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       const workingMemory = sessionFile
         ? await SessionWorkingMemory.forTranscript(sessionFile, this.#sessionRoot).catch(() => undefined)
         : undefined;
+      const evidence = workingMemory ? new SessionEvidence(sessionManager, workingMemory.identity) : undefined;
       const currentUserInput = () => {
         const record = this.#sessions.get(spec.sessionId);
         return record?.runtime.session.sessionManager === sessionManager ? record.userInput : undefined;
@@ -713,7 +719,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       const contextFiles = spec.contextFiles ? [...spec.contextFiles] : [];
       const skillPaths = [...await this.#createSkillPaths(spec.sessionId)].sort();
       const resolvedSkills = [...await this.#createSkills(spec.sessionId)];
-      const extensionFactories = [this.#transcriptExtension(spec.sessionId, sessionManager, workingMemory)];
+      const extensionFactories = [this.#transcriptExtension(spec.sessionId, sessionManager, workingMemory, evidence)];
       if (policyExtension) extensionFactories.push(policyExtension);
       const services = await createAgentSessionServices({
         cwd,
@@ -757,7 +763,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       }
       const currentUserCommand = () => currentUserInput() ? this.#sessions.get(spec.sessionId)?.activePromptIds.at(-1) : undefined;
       const customTools = this.#createTools(spec.sessionId, this.#modelRuntime, currentUserInput, {
-        currentUserCommand, authorization: spec.authorization, workingMemory,
+        currentUserCommand, authorization: spec.authorization, workingMemory, evidence,
       }).map((tool): ToolDefinition => ({
         ...tool,
         execute: async (...args) => {
@@ -779,7 +785,8 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     };
   }
 
-  #transcriptExtension(sessionId: SessionId, sessionManager: SessionManager, memory: SessionWorkingMemory | undefined): InlineExtension {
+  #transcriptExtension(sessionId: SessionId, sessionManager: SessionManager, memory: SessionWorkingMemory | undefined,
+    evidence: SessionEvidence | undefined): InlineExtension {
     const boundRecord = () => {
       const record = this.#sessions.get(sessionId);
       return record?.runtime.session.sessionManager === sessionManager ? record : undefined;
@@ -799,6 +806,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         let savedProgressCompaction = progressMarker?.type === "custom" && typeof progressMarker.data === "string" ? progressMarker.data : undefined;
         let compactingClearRevision: string | undefined;
         let carryCheckpoint = false;
+        let lastEvidencePrompt: string | undefined;
         let previousReadIssue = "";
         const loadWorkingMemory = async (workingMemory: SessionWorkingMemory): Promise<WorkingMemorySnapshot> => {
           const snapshot = await workingMemory.load().catch((): WorkingMemorySnapshot => ({
@@ -841,7 +849,22 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             const snapshot = await loadWorkingMemory(memory);
             const automatic = checkpointForProgress(snapshot);
             const automaticUpdatedAt = checkpointTimestamp(snapshot);
-            const workingState = sessionWorkingContext(snapshot, automatic, automaticUpdatedAt);
+            let originalEvidence = "";
+            const clearedCheckpoint = savedCompactionId !== undefined && savedCompactionId === currentCompaction?.id && !snapshot.checkpoint;
+            if (currentCompaction && evidence && !clearedCheckpoint && !snapshot.progress?.cleared && !snapshot.readIssues.includes("directory")
+              && !snapshot.readIssues.includes("progress.md")) {
+              const leaf = sessionManager.getLeafEntry();
+              const record = boundRecord();
+              if (leaf?.type === "message" && leaf.message.role === "user" && leaf.id !== lastEvidencePrompt && record?.userInput) {
+                lastEvidencePrompt = leaf.id;
+                if (record.spec.enabledTools?.includes(SESSION_CHECKPOINT_TOOL_NAME) !== false
+                  && !record.spec.authorization?.deniedCapabilities?.includes("memory.read") && await this.#canRecallHistory(sessionId)) {
+                  originalEvidence = evidence.forPrompt(record.userInput, currentCompaction.firstKeptEntryId,
+                    [automatic, snapshot.notes, snapshot.progress?.text].join("\n\n"));
+                }
+              }
+            }
+            const workingState = sessionWorkingContext(snapshot, automatic, automaticUpdatedAt, originalEvidence);
             cacheWorkingMemoryEstimate(workingState);
             if (summary?.role === "compactionSummary") {
               if (!workingState) return { messages: providerMessages.filter((_, position) => position !== index) };
@@ -875,6 +898,12 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
           } catch (error) {
             this.#emit(record, "runtime.error", { message: toError(error).message }, false, record.activePromptIds);
           }
+        });
+        pi.on("message_end", ({ message }) => {
+          if (message.role !== "user" || !evidence) return;
+          const input = boundRecord()?.userInput;
+          const psporeUserSource = input !== undefined && input === visibleMessageText(message.content);
+          return { message: { ...message, psporeUserSource } };
         });
         pi.on("session_compact", async ({ compactionEntry }) => {
           const record = boundRecord();

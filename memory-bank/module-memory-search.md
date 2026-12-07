@@ -1,5 +1,9 @@
 # Module: Memory and Search
 
+## 2026-12-07 按原始会话来源核对
+
+`src/sessions/session-evidence.ts` 按当前 Pi 父链更新词频，使用共享 BM25 对压缩前符合条件的可见消息排序。默认目录显示首条用户来源和近期来源，也可从偏移量分页。按引用取回时再核对会话和分支。近期消息、自动摘要和人工进展已有的相同摘录可跳过。工具入口位于 `src/memory/session-checkpoint-tool.ts`。
+
 ## 2026-12-07 压缩上下文预算
 
 `src/sessions/compaction-memory.ts` 按 Markdown 章节合并相同段落，检查 Pi 结构化文件清单再整理摘要。工作模型和 Pi 摘要器分别由 `src/pi/context-budget.ts` 与适配器提供所需的工具结果视图。保留原始 JSONL 和归档。运行时检查点估算使用实际呈现内容，包含可用的历史摘录。
