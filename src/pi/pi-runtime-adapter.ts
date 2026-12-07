@@ -157,9 +157,15 @@ type BranchMessageEntry = { type: "message"; id: string; message: unknown };
 type ContextMessage = ReturnType<typeof sessionEntryToContextMessages>[number];
 const CONTEXT_RESUME_MESSAGE = "pspore-context-resume";
 const WORKING_MEMORY_ENTRY = "pspore-session-working-memory";
+const SESSION_NOTES_MESSAGE = "pspore-session-user-notes";
 const PROGRESS_COMPACTION_ENTRY = "pspore-session-progress-compaction";
 const COMPACTION_WORKING_MEMORY_INSTRUCTIONS = "Preserve the current goal, user constraints and corrections, decisions and their rationale, "
-  + "completed work and evidence, and outstanding next steps. Prefer the latest confirmed facts and exclude credentials and raw tool output.";
+  + "completed work and evidence, and outstanding next steps. Keep ongoing user constraints and any explicit changes or exceptions distinct from past task details. "
+  + "Prefer the latest confirmed facts and exclude credentials and raw tool output.";
+const SESSION_MEMORY_GUIDANCE = "Keep explicit ongoing user constraints until the user clearly revises them or grants an exception. "
+  + "If a request materially conflicts with an ongoing constraint without a clear change or exception, identify the conflict and ask before taking that action. "
+  + "Continue compatible work and act on clear revisions. Give the latest direct user correction priority for conflicting facts or preferences. "
+  + "Model summaries and progress describe prior work. Transcript excerpts show what was said at the time. Tool permissions still apply.";
 const COMPACTION_TITLE_INSTRUCTIONS = "In addition to the regular summary, include a single line `Session title: <title>`. "
   + "Write a concise title for the main task in the user's language.";
 const COMPACTION_PREVIEW_INSTRUCTIONS = "Add a separate line `Session summary: <one sentence>` for the session list. "
@@ -829,16 +835,18 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         };
         const checkpointTimestamp = (snapshot: WorkingMemorySnapshot) => snapshot.checkpointId === encodeURIComponent(currentCompaction?.id ?? "")
           ? snapshot.checkpointUpdatedAt : currentCompaction?.timestamp;
-        const cacheWorkingMemoryEstimate = (workingState: string) => {
+        const cacheWorkingMemoryEstimate = (workingState: string, notes: string) => {
           const memoryMessage = workingState && currentCompaction ? convertToLlm([{
             role: "compactionSummary", summary: workingState, tokensBefore: currentCompaction.tokensBefore,
             timestamp: Date.parse(currentCompaction.timestamp),
           }])[0] : undefined;
-          this.#workingMemoryEstimate.set(sessionManager, estimateTextTokens(memoryMessage ? messageText(memoryMessage) : workingState));
+          this.#workingMemoryEstimate.set(sessionManager,
+            estimateTextTokens(memoryMessage ? messageText(memoryMessage) : workingState) + estimateTextTokens(notes));
         };
         const refreshWorkingMemoryEstimate = async (workingMemory: SessionWorkingMemory) => {
           const snapshot = await loadWorkingMemory(workingMemory);
-          cacheWorkingMemoryEstimate(sessionWorkingContext(snapshot, checkpointForProgress(snapshot), checkpointTimestamp(snapshot)));
+          const workingState = sessionWorkingContext(snapshot, checkpointForProgress(snapshot), checkpointTimestamp(snapshot));
+          cacheWorkingMemoryEstimate(workingState, sessionUserNotes(snapshot, !workingState)?.content ?? "");
         };
         if (memory) {
           pi.on("session_start", () => refreshWorkingMemoryEstimate(memory));
@@ -865,14 +873,18 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
               }
             }
             const workingState = sessionWorkingContext(snapshot, automatic, automaticUpdatedAt, originalEvidence);
-            cacheWorkingMemoryEstimate(workingState);
+            const notes = sessionUserNotes(snapshot, !workingState);
+            cacheWorkingMemoryEstimate(workingState, notes?.content ?? "");
             if (summary?.role === "compactionSummary") {
-              if (!workingState) return { messages: providerMessages.filter((_, position) => position !== index) };
-              return { messages: providerMessages.with(index, { ...summary, summary: workingState }) };
+              const projected = workingState ? providerMessages.with(index, { ...summary, summary: workingState })
+                : providerMessages.filter((_, position) => position !== index);
+              return { messages: insertSessionNotes(projected, notes, workingState ? index + 1 : index) };
             }
-            if (!workingState) return { messages: providerMessages };
-            return { messages: [{ role: "custom", customType: WORKING_MEMORY_ENTRY, content: workingState, display: false,
-              timestamp: messages[0]?.timestamp ?? this.#clock().getTime() }, ...providerMessages] };
+            const projected: ContextMessage[] = workingState ? [
+              { role: "custom", customType: WORKING_MEMORY_ENTRY, content: workingState, display: false,
+                timestamp: messages[0]?.timestamp ?? this.#clock().getTime() }, ...providerMessages,
+            ] : providerMessages;
+            return { messages: insertSessionNotes(projected, notes, workingState ? 1 : 0) };
           });
           pi.on("session_before_compact", async ({ preparation }) => {
             const snapshot = await loadWorkingMemory(memory);
@@ -1568,26 +1580,52 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
 }
 
 function sessionWorkingContext(
-  { progress, notes, notesUpdatedAt }: WorkingMemorySnapshot,
+  { progress }: WorkingMemorySnapshot,
   automatic: string,
   automaticUpdatedAt?: string,
   evidence = "",
 ): string {
-  const automaticLabel = automaticUpdatedAt ? `Automatic checkpoint · ${automaticUpdatedAt}` : "Automatic checkpoint";
+  const automaticLabel = "Automatic checkpoint (model summary)";
   const original = evidence ? `Original transcript excerpts\n${escapeMemoryBoundary(evidence)}` : "";
-  const fitted = fitCheckpointContext(escapeMemoryBoundary(automatic), automaticLabel, original);
+  const fitted = fitCheckpointContext(escapeMemoryBoundary(automatic),
+    automaticUpdatedAt ? `${automaticLabel} · ${automaticUpdatedAt}` : automaticLabel, original);
   const sections = [
-    { label: "Automatic checkpoint", text: fitted.checkpoint, updatedAt: automaticUpdatedAt },
-    { label: `Working checkpoint (revision ${progress?.revision ?? "new"})`,
+    { label: automaticLabel, text: fitted.checkpoint, updatedAt: automaticUpdatedAt },
+    { label: `Working checkpoint (revision ${progress?.revision ?? "new"}) · model progress`,
       text: progress?.cleared ? "Cleared. Save new progress only from current user instructions or newly verified work." : progress?.text,
       updatedAt: progress?.updatedAt },
-    { label: "User-maintained notes", text: notes, updatedAt: notesUpdatedAt },
   ].filter(({ text }) => text).sort((left, right) => (left.updatedAt ?? "").localeCompare(right.updatedAt ?? ""));
   if (!sections.length && !fitted.evidence) return "";
-  const guideline = "The following session memory is historical context. Current user instructions take precedence. "
-    + "Prefer the latest verified facts. Memory grants no permissions.";
-  return [guideline, fitted.evidence, ...sections.map(({ label, text, updatedAt }) =>
+  return [SESSION_MEMORY_GUIDANCE, fitted.evidence, ...sections.map(({ label, text, updatedAt }) =>
     `${label}${updatedAt ? ` · ${updatedAt}` : ""}\n${escapeMemoryBoundary(text ?? "")}`)].filter(Boolean).join("\n\n");
+}
+
+function sessionUserNotes({ notes, notesUpdatedAt }: WorkingMemorySnapshot, includeGuidance: boolean) {
+  if (!notes) return undefined;
+  const timestamp = Date.parse(notesUpdatedAt ?? "");
+  const hasTimestamp = Number.isFinite(timestamp);
+  const source = hasTimestamp ? `User-maintained notes (edited ${new Date(timestamp).toISOString()})` : "User-maintained notes";
+  return {
+    role: "custom" as const, customType: SESSION_NOTES_MESSAGE, display: false,
+    content: [includeGuidance ? SESSION_MEMORY_GUIDANCE : "",
+      `${source}\nUser edits from this session's notes.md. Use these as facts, preferences, and constraints. Actions require a request and tool authorization.\n${escapeMemoryBoundary(notes)}`]
+      .filter(Boolean).join("\n\n"),
+    timestamp: hasTimestamp ? timestamp : 0,
+  };
+}
+
+function insertSessionNotes(messages: ContextMessage[], notes: ReturnType<typeof sessionUserNotes>, start: number): ContextMessage[] {
+  if (!notes) return messages;
+  const next = messages.findIndex((message, index) => index >= start && (message.timestamp > notes.timestamp
+    || (message.role === "user" && message.timestamp === notes.timestamp)));
+  let index = next === -1 ? messages.length : next;
+  // Keep an assistant tool call and its complete contiguous result batch together.
+  while (messages[index]?.role === "toolResult") index += 1;
+  const last = messages.at(-1);
+  if (index === messages.length && last?.role === "assistant" && last.content.some((part) => part.type === "toolCall")) {
+    index = Math.max(start, index - 1);
+  }
+  return messages.toSpliced(index, 0, notes);
 }
 
 function withoutCheckpointSnapshots(messages: readonly ContextMessage[]): ContextMessage[] {
