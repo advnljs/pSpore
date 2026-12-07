@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { defineTool } from "../pi/define-tool.js";
 import { Type } from "typebox";
 import { DEFAULT_MAX_DOCUMENT_BYTES, extractDocument, UnsupportedDocumentError, } from "../documents/extract.js";
@@ -77,6 +77,7 @@ export function coreToolSystemPrompt(platform = process.platform) {
     return [
         "You are pSpore, a careful local agent. Explain side effects. Start directory analysis with list, including external directories. Pass paths as tool arguments. Use read for text, document for Office/PDF, search for indexed content and edit for files.",
         "For multi-stage work, use session_checkpoint when available at milestones and corrections. Skip routine checkpoints and exclude credentials.",
+        "Store durable facts once via memory_curate, or in user-maintained USER.md on explicit request. If MEMORY.md corrects an older USER.md fact, use the correction and identify both sources. Retrieved past tasks are history unless current evidence shows they apply.",
         ...(platform === "linux" ? ["Use process_details with no arguments for the largest resident-memory processes. Rank the actual results and label units. Set requireImagePaths only when the task needs protected executable paths. If sudo authentication is needed it is handled by the host, and the user's password must stay out of the conversation."] : []),
         ...pipeShellSyntaxGuidelines(platform),
     ].join(" ");
@@ -142,6 +143,8 @@ export function createCoreTools(options) {
             const limit = params.limit ?? 400;
             const selected = lines.slice(offset - 1, offset - 1 + limit);
             const numbered = selected.map((line, index) => `${offset + index}: ${line}`).join("\n");
+            const logDate = dailyMemoryLogDate(options.workspaceRoot, path);
+            const provenance = logDate ? `source: dated memory log (${logDate}), historical record\n` : "";
             const sha256 = hash(content);
             if (params.expectedSha256 !== undefined && params.expectedSha256 !== sha256) {
                 throw new Error(`Read conflict for ${path}: expected ${params.expectedSha256}, current ${sha256}`);
@@ -150,7 +153,7 @@ export function createCoreTools(options) {
                 content: [
                     {
                         type: "text",
-                        text: `path: ${path}\nsha256: ${sha256}\nlines: ${lines.length}\n\n${numbered}`,
+                        text: `path: ${path}\nsha256: ${sha256}\nlines: ${lines.length}\n${provenance}\n${numbered}`,
                     },
                 ],
                 details: { path, sha256, bytes: content.byteLength, offset, returnedLines: selected.length },
@@ -287,8 +290,13 @@ export function createCoreTools(options) {
                     maxResults: params.maxResults ?? options.defaultSearchMaxResults ?? 8,
                     maxReturnedTokens: options.defaultSearchMaxReturnedTokens ?? 3_000,
                 }, signal);
+                const historical = hits.some((hit) => hit.scope === "sessions" ||
+                    (hit.scope === "memory" && dailyMemoryLogDate(options.workspaceRoot, hit.path) !== undefined));
                 return {
-                    content: [{ type: "text", text: hits.length > 0 ? JSON.stringify(hits, null, 2) : "No matches." }],
+                    content: [
+                        { type: "text", text: hits.length > 0 ? JSON.stringify(hits, null, 2) : "No matches." },
+                        ...(historical ? [{ type: "text", text: "Dated memory logs and session transcripts describe past work." }] : []),
+                    ],
                     details: { hits },
                 };
             }
@@ -451,6 +459,10 @@ function usesCrLf(text) {
 }
 function unreadableText(path) {
     return new Error(`Not a supported Unicode text file: ${path}. Use the document tool to read other encodings or Word, Excel, PowerPoint and PDF.`);
+}
+function dailyMemoryLogDate(workspaceRoot, path) {
+    const match = /^memory[/\\](\d{4})[/\\](\d{2})[/\\](\d{2})\.md$/.exec(localPathKey(relative(workspaceRoot, path)));
+    return match ? `${match[1]}-${match[2]}-${match[3]}` : undefined;
 }
 function absolutePath(path, cwd) {
     return resolve(isAbsolute(path) ? path : resolve(cwd, path));

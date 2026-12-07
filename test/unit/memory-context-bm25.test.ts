@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
@@ -58,6 +59,37 @@ describe("pinned context loader", () => {
       new PinnedContextLoader({ workspaceRoot: root, pinnedFiles: ["../secret.md"], maxPinnedTokens: 100 }).load(),
       /without traversal/,
     );
+  });
+
+  test("projects managed facts, keeps handwritten Markdown, and budgets disk metadata", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pspore-context-project-"));
+    roots.push(root);
+    const path = join(root, "MEMORY.md");
+    const marker = "a".repeat(64);
+    const handwritten = "# Memory\r\n\r\nKeep this paragraph.  \r\n\r\n"
+      + `~~~md\r\n- Sample _(sources: \`session:example\`)_\r\n  <!-- pSpore-memory-entry:${marker} -->\r\n~~~\r\n`;
+    const first = handwritten
+      + `- Use the newer export format. _(sources: \`session:original\`, \`run:correction\`)_\r\n  <!-- pSpore-memory-entry:${marker} -->\r\n`
+      + `- Prefer shorter output. _(sources: \`session:current\`)_\r\n  <!-- pSpore-memory-entry:${marker} -->`;
+    const projected = handwritten + "- Use the newer export format.\r\n- Prefer shorter output.";
+    const options = { workspaceRoot: root, pinnedFiles: ["MEMORY.md"], maxPinnedTokens: 500 };
+    const loader = new PinnedContextLoader(options);
+    await writeFile(path, first);
+    const before = await loader.load();
+    assert.equal(before.files[0]?.content, projected);
+    assert.equal(before.diagnostics[0]?.sha256, createHash("sha256").update(first).digest("hex"));
+    assert.equal(before.estimatedTokens, estimateTokens(first));
+    assert.equal(await readFile(path, "utf8"), first);
+    assert.ok(estimateTokens(projected) < before.estimatedTokens);
+    const limit = estimateTokens(projected) + 1;
+    await assert.rejects(new PinnedContextLoader({ ...options, maxPinnedTokens: limit }).load(), /exceeds maxPinnedTokens/);
+    await assert.rejects(new PinnedContextLoader({ ...options, maxPinnedTokens: limit })
+      .validateMemoryUpdate(Buffer.from(handwritten), Buffer.from(first)), /token budget/);
+    const provenanceOnlyEdit = first.replace("session:original", "session:updated-provenance");
+    await writeFile(path, provenanceOnlyEdit);
+    const after = await loader.load();
+    assert.equal(after.prefixSha256, before.prefixSha256);
+    assert.notEqual(after.diagnostics[0]?.sha256, before.diagnostics[0]?.sha256);
   });
 
   test("fails with a per-file budget breakdown instead of truncating", async () => {

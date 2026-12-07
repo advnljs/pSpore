@@ -1,5 +1,9 @@
 # Module: Memory and Search
 
+## 2026-12-07 长期事实的来源与展示
+
+`src/memory/curated-memory.ts` 共享整理条目解析器。固定前缀展示受管事实正文，按原始磁盘内容核对 SHA 和容量；编辑时可以读取来源与标识。默认新增/更正位置为 MEMORY.md，USER.md 由用户维护。日期日志和会话搜索结果会注明历史性质。
+
 ## 2026-12-07 首次压缩前的工作进展
 
 模型可用 `session_checkpoint` 在当前会话的 `progress.md` 保存简洁的里程碑。替换前检查文件修订号，人工笔记保持独立，工具读写分别走会话作用域的 memory.read / memory.write。旧的工具快照不会送给压缩器充当新的进展；清空后继续产生的真实会话事实可以生成后续检查点。详见 `docs/long-run-memory.md`。

@@ -17,11 +17,13 @@ import { Type } from "typebox";
 
 import { validateEventEnvelope } from "../../src/desktop/validation.js";
 import type { RuntimeEvent, ToolGate } from "../../src/domain/runtime.js";
+import { PinnedContextLoader } from "../../src/memory/context-loader.js";
 import type { SessionSkill } from "../../src/plugins/types.js";
 import { PiRuntimeAdapter, type PiRuntimeAdapterOptions } from "../../src/pi/pi-runtime-adapter.js";
 import { toEventEnvelope } from "../../src/protocol/schema.js";
 import { boundCheckpoint, SessionWorkingMemory } from "../../src/sessions/working-memory.js";
 import type { AutoCompactionConfig } from "../../src/settings/compaction-settings.js";
+import { coreToolSystemPrompt } from "../../src/tools/core-tools.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -1040,6 +1042,49 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
       releaseSummary();
       await restored.abort("main", "test cleanup");
     }
+  });
+
+  test("sends current curated facts, their file attribution, and memory scope guidance to the model", async () => {
+    const { adapter, faux, root } = await fixture();
+    const user = "# Background\n\nThe original profile was Cedar.\n";
+    const facts = [
+      "Use the Orchard profile from now on. It supersedes Cedar.",
+      "Use plain text for reports.",
+      "Prefer compact examples.",
+      "Use local timestamps in reports.",
+      "Keep generated reports in the shared folder.",
+    ];
+    const memory = "# Curated Memory\n\n## Entries\n\n" + facts.map((fact, index) =>
+      `- ${fact} _(sources: \`session:decision-${index}\`, \`run:review-${index}\`)_\n  <!-- pSpore-memory-entry:${String(index).repeat(64)} -->\n`,
+    ).join("");
+    const userPath = join(root, "USER.md");
+    const memoryPath = join(root, "MEMORY.md");
+    await Promise.all([writeFile(userPath, user), writeFile(memoryPath, memory)]);
+    const { files } = await new PinnedContextLoader({
+      workspaceRoot: root, pinnedFiles: ["USER.md", "MEMORY.md"], maxPinnedTokens: 500,
+    }).load();
+
+    let systemPrompt = "";
+    faux.setResponses([(context) => {
+      systemPrompt = context.systemPrompt ?? "";
+      return fauxAssistantMessage("received");
+    }]);
+    await adapter.create({ ...spec(root), systemPrompt: coreToolSystemPrompt("linux"), contextFiles: files });
+    await adapter.prompt("main", "Which profile should this report use?");
+    await adapter.waitForIdle("main");
+
+    assert.match(systemPrompt, /Store durable facts once via memory_curate, or in user-maintained USER\.md on explicit request/);
+    assert.match(systemPrompt, /use the correction and identify both sources/);
+    assert.match(systemPrompt, /Retrieved past tasks are history unless current evidence shows they apply/);
+    assert.match(systemPrompt, /USER\.md">\n# Background\n\nThe original profile was Cedar/);
+    assert.match(systemPrompt, /MEMORY\.md">\n# Curated Memory/);
+    for (const fact of facts) assert.ok(systemPrompt.includes(`- ${fact}\n`));
+    assert.doesNotMatch(systemPrompt, /pSpore-memory-entry|session:decision-|run:review-/);
+    const projected = files.at(-1)?.content;
+    assert.ok(projected);
+    assert.ok(Buffer.byteLength(memory) - Buffer.byteLength(projected) > 600);
+    assert.equal(await readFile(memoryPath, "utf8"), memory);
+    assert.equal(await readFile(userPath, "utf8"), user);
   });
 
   test("reloads trusted skill paths only at a session boundary and keeps full instructions out of the prompt", async () => {

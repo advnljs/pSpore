@@ -189,6 +189,40 @@ describe("core tools", () => {
     assert.ok((await readFile(path, "utf8")).startsWith(initial));
   });
 
+  test("marks dated memory and session search results as historical without relabeling current files", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pspore-memory-source-"));
+    roots.push(root);
+    const workspace = join(root, "workspace");
+    const sessions = join(root, "sessions");
+    const daily = join(workspace, "memory", "2026", "03");
+    await Promise.all([mkdir(daily, { recursive: true }), mkdir(sessions)]);
+    await writeFile(join(daily, "01.md"), "The orchard ticket had one pending action.\n");
+    await writeFile(join(workspace, "MEMORY.md"), "Prefer plain text reports.\n");
+    await writeFile(join(sessions, "archived.jsonl"), JSON.stringify({
+      type: "message", message: { role: "user", content: "Prior orchard ticket follow-up." },
+    }) + "\n");
+    const tools = createCoreTools({
+      workspaceRoot: workspace,
+      shell: new ShellService({ artifactRoot: join(root, "artifacts") }),
+      defaultShellTimeoutMs: 1000,
+      maxShellOutputBytes: 8192,
+      retrieval: new SearchService({ workspaceRoot: workspace, sessionsRoot: sessions, cachePath: join(root, "search.json") }),
+    });
+    const read = tools.find((tool) => tool.name === "read");
+    const search = tools.find((tool) => tool.name === "search");
+    assert.ok(read);
+    assert.ok(search);
+    assert.match(text(await execute(read, { path: "memory/2026/03/01.md" })), /dated memory log \(2026-03-01\), historical record/);
+    assert.doesNotMatch(text(await execute(read, { path: "MEMORY.md" })), /historical record/);
+    const old = await execute(search, { query: "orchard", mode: "exact" });
+    assert.match(text(old), /"scope": "memory"/);
+    assert.match(text(old), /"scope": "sessions"/);
+    assert.match(text(old), /describe past work/);
+    const current = await execute(search, { query: "plain text reports", mode: "exact" });
+    assert.match(text(current), /MEMORY\.md/);
+    assert.doesNotMatch(text(current), /past work/);
+  });
+
   test("bounds file reads and rejects concurrent edits based on a stale snapshot", async () => {
     const root = await mkdtemp(join(tmpdir(), "pspore-bounded-file-tools-"));
     roots.push(root);

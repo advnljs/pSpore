@@ -35,7 +35,7 @@ export function createMemoryTools(sessionId, memory) {
     const append = defineTool({
         name: "memory_append",
         label: "Append Memory",
-        description: "Append one brief sourced fact to today's durable memory log. Never store credentials or raw tool output.",
+        description: "Append one sourced observation to today's historical log. Use memory_curate for current cross-session facts. Omit credentials and raw tool output.",
         promptSnippet: "Save a concise fact to today's durable memory log",
         promptGuidelines: ["Use memory_append for a durable fact worth logging with its source. Keep temporary work progress in the session."],
         parameters: appendParameters,

@@ -152,8 +152,10 @@ describe("daemon vertical slice", () => {
     }, undefined, undefined, {} as never);
     const curated = await readFile(memoryPath, "utf8");
     assert.match(curated, /Save reports as plain text\./);
+    assert.match(curated, /pSpore-memory-entry:/);
+    const projected = `${initial.trimEnd()}\n\n## Entries\n\n- Save reports as plain text.\n`;
     const second = await client.command<SessionView>("session.create", { title: "Session B" });
-    assert.equal(runtime.contextFiles.get(second.sessionId)?.at(-1)?.content, curated);
+    assert.equal(runtime.contextFiles.get(second.sessionId)?.at(-1)?.content, projected);
     assert.deepEqual(second.messages, []);
 
     await writeFile(memoryPath, "overlong memory ".repeat(6_000));
@@ -172,7 +174,7 @@ describe("daemon vertical slice", () => {
     const run = await client.command<RunRecord>("job.run", { jobId: "fresh-memory" });
     assert.equal(run.status, "succeeded");
     assert.equal(runtime.contextFiles.get(`run:${run.id}`)?.at(-1)?.content, corrected);
-    assert.equal(runtime.contextFiles.get(second.sessionId)?.at(-1)?.content, curated);
+    assert.equal(runtime.contextFiles.get(second.sessionId)?.at(-1)?.content, projected);
   });
 
   test("validates pinned context at startup with no persisted sessions", async (t) => {

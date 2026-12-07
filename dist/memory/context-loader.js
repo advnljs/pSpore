@@ -3,6 +3,7 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { decodeUnicodeText } from "../documents/plain-text.js";
 import { localPathKey } from "../platform/local-filesystem.js";
+import { renderCuratedMemory } from "./curated-memory.js";
 import { filterMemoryText } from "./memory-privacy.js";
 import { estimateTokens } from "./tokenizer.js";
 const FIRST = ["AGENTS.md", "SOUL.md", "USER.md"];
@@ -22,8 +23,8 @@ export class PinnedContextLoader {
         if (proposed.byteLength > Math.max(maxFileBytes, current.byteLength)) {
             throw new Error(`Curated memory exceeds the file limit of ${maxFileBytes} bytes. Shorten or remove an existing fact.`);
         }
-        const currentTokens = estimateTokens(memoryContextText(current));
-        const proposedTokens = estimateTokens(memoryContextText(proposed));
+        const currentTokens = memorySnapshot(current).budgetTokens;
+        const proposedTokens = memorySnapshot(proposed).budgetTokens;
         if (proposedTokens > Math.max(this.#options.maxPinnedTokens, currentTokens)) {
             throw new Error(`Curated memory exceeds its token budget (${proposedTokens} > ${this.#options.maxPinnedTokens}). Shorten or remove an existing fact.`);
         }
@@ -77,9 +78,10 @@ export class PinnedContextLoader {
             }
             const diskBytes = await readFile(canonical);
             const diskContent = diskBytes.toString("utf8");
-            const content = isMemory ? memoryContextText(diskBytes) : diskContent;
+            const memory = isMemory ? memorySnapshot(diskBytes) : undefined;
+            const content = memory?.content ?? diskContent;
             const sha256 = createHash("sha256").update(isMemory ? diskBytes : diskContent).digest("hex");
-            const fileTokens = estimateTokens(content);
+            const fileTokens = memory?.budgetTokens ?? estimateTokens(content);
             if (isMemory)
                 memoryTokens = fileTokens;
             estimatedTokens += fileTokens;
@@ -113,11 +115,16 @@ export function orderPinnedFiles(files) {
     const middle = unique.filter((name) => !FIRST.includes(name) && name !== GLOBAL_MEMORY_FILE).sort((left, right) => left.localeCompare(right));
     return [...first, ...middle, ...(unique.includes(GLOBAL_MEMORY_FILE) ? [GLOBAL_MEMORY_FILE] : [])];
 }
-function memoryContextText(bytes) {
+function memorySnapshot(bytes) {
     const decoded = decodeUnicodeText(bytes);
     if (!decoded)
         throw new Error("MEMORY.md must be valid Unicode text");
-    return filterMemoryText(decoded.text);
+    const stored = filterMemoryText(decoded.text);
+    const projected = renderCuratedMemory(decoded.text);
+    const content = projected === decoded.text ? stored : filterMemoryText(projected);
+    // Budget the full stored text and the model view. Hiding metadata cannot grow the allowance.
+    const budgetTokens = Math.max(estimateTokens(stored), estimateTokens(content));
+    return { content, budgetTokens };
 }
 function validateConfiguredPath(path) {
     if (!path.trim() || isAbsolute(path) || path.split(/[\\/]/).includes("..")) {

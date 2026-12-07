@@ -6,6 +6,7 @@ import { defaultConfig } from "../config/config.js";
 import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js";
 import { atomicWriteFile } from "../storage/atomic.js";
 import { GLOBAL_MEMORY_FILE, PinnedContextLoader } from "./context-loader.js";
+import { inspectMemory, normalizeFactForDedup } from "./curated-memory.js";
 import { filterMemoryText } from "./memory-privacy.js";
 export const ENTRY_ID_PATTERN = "^[a-f0-9]{64}$";
 export const SOURCE_REFERENCE_PATTERN = "^(?:session|run|file):[A-Za-z0-9._/:@-]{1,240}$";
@@ -115,7 +116,7 @@ function curateEntries(current, entries) {
         if (entry.operation !== "replace" && entry.operation !== "remove")
             throw new Error("Unknown memory curation operation");
         const id = entry.entryId;
-        const target = ENTRY_ID.test(id) ? existing.managed.get(id) : undefined;
+        const target = ENTRY_ID.test(id) ? existing.managed.find((item) => item.id === id) : undefined;
         if (!target || markerCounts.get(id) !== 1) {
             throw new Error("Memory conflict: the target marker does not identify one editable entry. Read MEMORY.md again.");
         }
@@ -174,65 +175,6 @@ function curateEntries(current, entries) {
     }
     return { content, added: additions.length, replaced, removed };
 }
-function inspectMemory(content) {
-    const lines = content.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-    const managed = new Map();
-    const facts = new Map();
-    let offset = 0;
-    let fence = "";
-    let inEntries = false;
-    let insertionPoint;
-    for (const [index, line] of lines.entries()) {
-        const start = offset;
-        offset += line.length;
-        const body = line.replace(/\r?\n$/, "");
-        const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(body);
-        if (fence) {
-            const closing = fenceMatch?.[1];
-            if (closing && closing[0] === fence[0] && closing.length >= fence.length && !fenceMatch[2]?.trim()) {
-                fence = "";
-                if (inEntries)
-                    insertionPoint = offset;
-            }
-            continue;
-        }
-        if (fenceMatch?.[1]) {
-            // Insert above an unfinished fence when it occurs in the Entries section.
-            if (inEntries)
-                insertionPoint = start;
-            fence = fenceMatch[1];
-            continue;
-        }
-        if (/^ {0,3}#{1,2}(?:[ \t]|$)/.test(body)) {
-            inEntries = /^ {0,3}##[ \t]+Entries(?:[ \t]+#+)?[ \t]*$/.test(body);
-        }
-        if (inEntries)
-            insertionPoint = offset;
-        const bullet = /^\s*-\s+(.+)$/.exec(body)?.[1];
-        if (bullet === undefined)
-            continue;
-        const annotated = /^(.*) _\(sources: (`[^`]+`(?:, `[^`]+`)*)\)_[ \t]*$/.exec(bullet);
-        const fact = annotated?.[1] ?? bullet;
-        const key = normalizeFactForDedup(fact);
-        facts.set(key, (facts.get(key) ?? 0) + 1);
-        const markerLine = lines[index + 1] ?? "";
-        const id = /^[ \t]+<!-- pSpore-memory-entry:([a-f0-9]{64}) -->[ \t]*(?:\r?\n)?$/.exec(markerLine)?.[1];
-        if (id && body.startsWith("- ") && annotated?.[2]) {
-            const sources = annotated[2].slice(1, -1).split("`, `");
-            managed.set(id, {
-                fact,
-                sources,
-                start,
-                end: offset + markerLine.length,
-                eol: line.slice(body.length),
-                finalEol: /\r?\n$/.exec(markerLine)?.[0] ?? "",
-            });
-        }
-    }
-    if (!fence && inEntries)
-        insertionPoint = content.length;
-    return { managed, facts, insertionPoint, openFence: Boolean(fence) };
-}
 function formatEntry(fact, sources, id, eol) {
     return `- ${fact} _(sources: ${sources.map((source) => `\`${source}\``).join(", ")})_${eol}  <!-- pSpore-memory-entry:${id} -->`;
 }
@@ -263,9 +205,6 @@ function validateSources(values) {
 function validateSourceId(value, name) {
     if (!/^[A-Za-z0-9._:@-]{1,128}$/.test(value) || filterMemoryText(value) !== value)
         throw new Error(`${name} is invalid`);
-}
-function normalizeFactForDedup(value) {
-    return value.normalize("NFKC").toLocaleLowerCase("und").replace(/\s+/g, " ").trim().replace(/[。.!！?？]+$/g, "").trimEnd();
 }
 function duplicateFact() {
     return new Error("Duplicate curated memory fact. Keep one current entry for each durable fact.");
