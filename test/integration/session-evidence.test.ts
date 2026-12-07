@@ -57,8 +57,8 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
 
     await connect();
     const reason = "For the heliotrope chamber, keep the copper guide because the plastic guide drifts after an extended run at steady temperature, interfering with the final inspection and invalidating the comparison even though its first reading was reliable.";
-    const plan = `1. Verify the calibration log.\n2. ${reason}\n`
-      + "3. Record the inspection result.\npassword: fixture-value\n" + "More measurements follow. ".repeat(120);
+    const plan = `1. Verify the calibration log.\n2. ${reason} Password: "fixture-value". A signed duplicate is at the reception desk.\n`
+      + "3. Record the inspection result.\n" + "More measurements follow. ".repeat(120);
     await prompt(plan);
     const first = await api.next();
     assert.doesNotMatch(requestText(), /Original transcript excerpts/);
@@ -142,6 +142,7 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
     const result = readRecall(api.requests.at(-1));
     assert.equal(result["status"], "source");
     assert.match(JSON.stringify(result), /1\. Verify the calibration log/);
+    assert.match(JSON.stringify(result), /A signed duplicate is at the reception desk/);
     assert.doesNotMatch(JSON.stringify(result), /fixture-value/);
     await replyTo(opened, "Historical source opened.");
     assert.deepEqual(api.errors, []);

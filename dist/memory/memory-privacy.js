@@ -15,37 +15,46 @@ const SECRET_SIGNATURES = [
 export const MEMORY_REDACTION = "[Credential-like memory omitted]";
 const LINE_BREAK = /\r\n|[\r\n\u0085\u2028\u2029]/u;
 const LINE_PARTS = new RegExp(`(${LINE_BREAK.source})`, "u");
+const INLINE_CREDENTIAL_CONTEXT = /\b(?:passwords?|passphrases?|passwd|credentials?|secrets?|tokens?|authorization|cookies?|(?:api|private|signing|ssh|encryption)[ _-]?keys?)\b|密码|口令|令牌|密钥|凭据/iu;
 export function splitMemoryLines(text) {
     return text.split(LINE_BREAK);
 }
 export function filterMemoryText(text, options = {}) {
+    return filterLines(text, options.preserveLineNumbers ?? false, false);
+}
+/** Retain independently delimited prose only in read-only transcript evidence. */
+export function filterEvidenceText(text) {
+    return filterLines(text, false, true);
+}
+function filterLines(text, preserveLineNumbers, recoverEvidence) {
     const parts = text.split(LINE_PARTS);
     let inPem = false;
     let pendingIndent;
     let blockIndent;
     let terminator;
-    const keepLine = (body) => {
+    const classifyLine = (body) => {
         const trimmed = body.trim();
         if (inPem || PEM_START.test(body)) {
             inPem = !PEM_END.test(body);
             pendingIndent = undefined;
-            return false;
+            return "blocked";
         }
         if (terminator !== undefined) {
             if (terminator.length === 1 ? hasClosingQuote(body, terminator) : trimmed.startsWith(terminator))
                 terminator = undefined;
-            return false;
+            return "blocked";
         }
         if (blockIndent !== undefined) {
             if (!trimmed || indentation(body) > blockIndent)
-                return false;
+                return "blocked";
             blockIndent = undefined;
         }
         const assignment = SECRET_ASSIGNMENT.exec(body) ?? BARE_TOKEN_ASSIGNMENT.exec(body);
         const assignmentValue = assignment && body.slice(assignment.index + assignment[0].length).trim();
         if (pendingIndent !== undefined || assignment) {
-            if (pendingIndent !== undefined && !trimmed)
-                return false;
+            const continuation = pendingIndent !== undefined;
+            if (continuation && !trimmed)
+                return "blocked";
             const indent = assignment ? indentation(body) : pendingIndent ?? 0;
             const value = assignmentValue ?? trimmed;
             const isIndentedValue = !assignment && indentation(body) > indent;
@@ -59,31 +68,94 @@ export function filterMemoryText(text, options = {}) {
                 terminator = quote;
             else if (pendingIndent === undefined && (multiline || isIndentedValue))
                 blockIndent = indent;
-            return false;
+            return continuation || pendingIndent !== undefined || terminator !== undefined || blockIndent !== undefined ? "blocked" : "inline";
         }
-        return !SECRET_SIGNATURES.some((pattern) => pattern.test(body));
+        return SECRET_SIGNATURES.some((pattern) => pattern.test(body)) ? "inline" : "keep";
     };
     const filtered = [];
     for (let index = 0; index < parts.length; index += 2) {
         const body = parts[index] ?? "";
         const ending = parts[index + 1] ?? "";
-        if (keepLine(body))
+        const kind = classifyLine(body);
+        if (kind === "keep")
             filtered.push(body, ending);
-        else if (options.preserveLineNumbers)
+        else if (preserveLineNumbers)
             filtered.push(body ? MEMORY_REDACTION : "", ending);
+        else if (recoverEvidence && kind === "inline") {
+            const prose = separatedEvidence(body);
+            if (prose)
+                filtered.push(prose, ending);
+        }
     }
     return filtered.join("");
+}
+function separatedEvidence(body) {
+    const assignment = [SECRET_ASSIGNMENT.exec(body), BARE_TOKEN_ASSIGNMENT.exec(body)]
+        .filter((hit) => hit !== null).sort((left, right) => left.index - right.index)[0];
+    const assignmentStart = assignment ? assignment.index + (/^[^\p{L}\p{N}_-]/u.exec(assignment[0])?.[0].length ?? 0) : Infinity;
+    const signatureStart = Math.min(...SECRET_SIGNATURES.map((pattern) => pattern.exec(body)?.index ?? Infinity));
+    const start = Math.min(assignmentStart, signatureStart);
+    if (!Number.isFinite(start))
+        return "";
+    const preceding = body.slice(0, start);
+    const leading = proseBoundary(preceding);
+    const before = preceding.slice(0, leading.end).trim();
+    let after = "";
+    // Unquoted values and recognizable signatures may be followed by other pieces
+    // of the same credential. A balanced quoted assignment supplies an end boundary.
+    if (assignment && assignmentStart <= signatureStart && leading.balanced) {
+        const value = body.slice(assignment.index + assignment[0].length);
+        const quote = value[0];
+        if (quote === '"' || quote === "'") {
+            const end = closingQuoteIndex(value, quote, 1);
+            if (end >= 0) {
+                const tail = value.slice(end + 1);
+                const separator = /^[ \t]*(?:[.!?][ \t]+|[。！？][ \t]*)/u.exec(tail);
+                if (separator) {
+                    const following = tail.slice(separator[0].length);
+                    after = following.slice(0, proseBoundary(following).end).trim();
+                }
+            }
+        }
+    }
+    // A second credential may be mentioned in prose instead of assigned a value.
+    return [before, after].filter((part) => part && !INLINE_CREDENTIAL_CONTEXT.test(part) && filterMemoryText(part) === part).join("\n");
+}
+const QUOTE_PAIRS = {
+    '"': '"', "'": "'", "`": "`", "“": "”", "‘": "’", "「": "」", "『": "』", "«": "»", "‹": "›", "„": "“",
+};
+function proseBoundary(text) {
+    let end = 0;
+    for (let index = 0; index < text.length; index += 1) {
+        const character = text[index];
+        const quote = QUOTE_PAIRS[character];
+        if (quote && (character !== "'" || index === 0 || /[^\p{L}\p{N}]/u.test(text[index - 1]))) {
+            const close = closingQuoteIndex(text, quote, index + 1);
+            if (close < 0)
+                return { end, balanced: false };
+            index = close;
+            continue;
+        }
+        if (/[。！？]/u.test(character) || (/[.!?]/u.test(character) && (index + 1 === text.length || /[ \t]/u.test(text[index + 1])))) {
+            end = index + 1;
+        }
+    }
+    return { end, balanced: true };
 }
 function indentation(line) {
     return /^[ \t]*/.exec(line)?.[0].length ?? 0;
 }
 function hasClosingQuote(line, quote) {
+    return closingQuoteIndex(line, quote, 0) >= 0;
+}
+function closingQuoteIndex(line, quote, start) {
     let escaped = false;
-    for (const character of line) {
+    for (let index = start; index < line.length; index += 1) {
+        const character = line[index];
         if (character === quote && !escaped)
-            return true;
+            return index;
         escaped = !escaped && character === "\\";
     }
-    return false;
+    return -1;
 }
 //# sourceMappingURL=memory-privacy.js.map

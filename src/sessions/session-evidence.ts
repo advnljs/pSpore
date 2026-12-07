@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import type { SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 
 import { prepareBm25Document, rankPreparedBm25, type PreparedBm25Document } from "../memory/bm25.js";
-import { filterMemoryText } from "../memory/memory-privacy.js";
+import { filterEvidenceText } from "../memory/memory-privacy.js";
 import { estimateTokens, tokenize } from "../memory/tokenizer.js";
 import { comparePassages, findEvidencePassage, fitEvidencePassage, pageEvidence, type EvidencePassage, type EvidenceSpan } from "./evidence-passages.js";
 import { chooseDirectorySources, directoryExcerptOffset } from "./source-directory.js";
@@ -230,7 +230,7 @@ export function visibleMessageText(content: unknown): string {
 }
 
 export function sanitizeEvidenceText(text: string): string {
-  return filterMemoryText(text.replace(/\r\n?|[\u0085\u2028\u2029]/g, "\n")).trim();
+  return filterEvidenceText(text.replace(/\r\n?|[\u0085\u2028\u2029]/g, "\n")).trim();
 }
 
 function normalizeWhitespace(text: string): string {
