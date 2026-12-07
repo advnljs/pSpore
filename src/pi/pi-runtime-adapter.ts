@@ -61,6 +61,7 @@ import type { SessionSkill } from "../plugins/types.js";
 import { compactionMemoryText, mergeCompactionMemory } from "../sessions/compaction-memory.js";
 import { summaryFromCompaction } from "../sessions/compaction-metadata.js";
 import { isDirectUserSource, sanitizeEvidenceText, SessionEvidence, visibleMessageText } from "../sessions/session-evidence.js";
+import { recordingSessionId } from "../sessions/memory-source.js";
 import { ensureSessionAppendBoundary, resolveSessionFile } from "../sessions/session-file.js";
 import { boundCheckpoint, boundCheckpointContext, boundEvidenceContext, SessionWorkingMemory, type WorkingMemorySnapshot } from "../sessions/working-memory.js";
 import { toolInputText } from "../ui/shared/activity.js";
@@ -77,6 +78,7 @@ type LivePromptQueue = Record<QueueMode, (QueuedPrompt & { message: object })[]>
 
 export interface PiSessionToolContext {
   currentUserCommand: () => string | undefined;
+  recordingSession: () => string | undefined;
   authorization: AgentSessionSpec["authorization"];
   workingMemory: SessionWorkingMemory | undefined;
   evidence: SessionEvidence | undefined;
@@ -781,8 +783,9 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         throw new Error(`Configured model is unavailable: ${spec.model.provider}/${spec.model.model}`);
       }
       const currentUserCommand = () => currentUserInput() ? this.#sessions.get(spec.sessionId)?.activePromptIds.at(-1) : undefined;
+      const recordingSession = () => currentRecordingSession(sessionManager, currentUserInput());
       const customTools = this.#createTools(spec.sessionId, this.#modelRuntime, currentUserInput, {
-        currentUserCommand, authorization: spec.authorization, workingMemory, evidence,
+        currentUserCommand, recordingSession, authorization: spec.authorization, workingMemory, evidence,
       }).map((tool): ToolDefinition => ({
         ...tool,
         execute: async (...args) => {
@@ -1632,6 +1635,22 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       ...(sessionFile ? { sessionFile } : {}),
     };
   }
+}
+
+function currentRecordingSession(session: SessionManager, userInput: string | undefined): string | undefined {
+  if (!session.getSessionFile() || !session.isPersisted()) return undefined;
+  let entry = session.getLeafEntry();
+  for (let hops = 0; userInput !== undefined && entry && hops < 64; hops++) {
+    if (entry.type === "message" && entry.message.role === "user") {
+      const message = entry.message;
+      if ("psporeUserSource" in message && message.psporeUserSource === true && visibleMessageText(message.content) === userInput) {
+        return recordingSessionId(session.getSessionId(), entry.id);
+      }
+      break;
+    }
+    entry = entry.parentId ? session.getEntry(entry.parentId) : undefined;
+  }
+  return recordingSessionId(session.getSessionId());
 }
 
 function sessionCheckpointContext(automatic: ActiveCheckpoint, reserveEvidence: boolean): string {

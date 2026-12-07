@@ -2,7 +2,7 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
 import { defineTool, type ToolDefinition } from "../pi/define-tool.js";
-import { type CuratedEntry, ENTRY_ID_PATTERN, type MemoryService, SOURCE_REFERENCE_PATTERN } from "./memory-service.js";
+import { type CuratedEntry, ENTRY_ID_PATTERN, type MemoryService, SOURCE_REFERENCE_PATTERN, validateMemorySources } from "./memory-service.js";
 
 const appendParameters = Type.Object(
   {
@@ -39,7 +39,9 @@ const curateParameters = Type.Object({
   entries: Type.Optional(revisionParameters.properties.entries),
 }, { additionalProperties: false });
 
-export function createMemoryTools(sessionId: string, memory: MemoryService): readonly ToolDefinition[] {
+export function createMemoryTools(
+  sessionId: string, memory: MemoryService, recordingSession?: () => string | undefined,
+): readonly ToolDefinition[] {
   const append = defineTool({
     name: "memory_append",
     label: "Append Memory",
@@ -64,8 +66,8 @@ export function createMemoryTools(sessionId: string, memory: MemoryService): rea
     description: [
       "Curate durable cross-session facts and preferences in MEMORY.md. Keep one-off details in the session. Unspecified requests to remember task facts for later stay in the session.",
       "Send only fact for one new fact sourced to this session. For entries, read MEMORY.md for the exact expectedSha256.",
-      "Default add takes fact and sources. Replace also takes entryId, the pSpore-memory-entry hash. Remove takes entryId only.",
-      "Sources are session:ID, run:ID or file:workspace/path.md. On replace, merge sources by default or set replaceSources.",
+      "Default add takes fact. Replace also takes entryId, the pSpore-memory-entry hash. Remove takes entryId only.",
+      "The runtime records the session. Optional file:workspace/path.md or run:ID sources are declarations. On replace, merge sources by default or set replaceSources.",
     ].join(" "),
     parameters: curateParameters,
     prepareArguments: prepareCurateParameters,
@@ -73,22 +75,29 @@ export function createMemoryTools(sessionId: string, memory: MemoryService): rea
     execute: async (_toolCallId, params, signal) => {
       throwIfAborted(signal);
       const prepared = prepareCurateParameters(params);
-      const result = "fact" in prepared ? await memory.rememberFact(prepared.fact, sessionId, signal)
-        : await memory.curate(prepared.expectedSha256, parseCurateEntries(prepared.entries));
-      return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }], details: result };
+      const writesFact = "fact" in prepared || prepared.entries.some((entry) => entry.operation !== "remove");
+      const recording = writesFact ? recordingSession?.() : undefined;
+      if (writesFact && recordingSession && !recording) throw new Error("Global memory needs a persistent session recording source.");
+      const recordedIn = recording ? `session:${recording}` : undefined;
+      const result = "fact" in prepared ? await memory.rememberFact(prepared.fact, recording ?? sessionId, signal)
+        : await memory.curate(prepared.expectedSha256, parseCurateEntries(prepared.entries, recordedIn), recordedIn);
+      const details = { ...result, ...(recordedIn && (result.added || result.replaced) ? { recordedIn } : {}) };
+      return { content: [{ type: "text", text: JSON.stringify(details, null, 2) }], details };
     },
   });
   return [append, curate];
 }
 
-function parseCurateEntries(entries: Static<typeof revisionParameters>["entries"]): CuratedEntry[] {
+function parseCurateEntries(entries: Static<typeof revisionParameters>["entries"], recordedIn?: string): CuratedEntry[] {
   return entries.map((entry, index): CuratedEntry => {
-    const { operation = "add", entryId, fact, sources, replaceSources } = entry;
+    const { operation = "add", entryId, fact, sources: supplied, replaceSources } = entry;
     const invalid = (message: string) => new Error(`memory_curate entries[${index}]: ${message}`);
     if (operation === "remove") {
       if (entryId === undefined) throw invalid("remove requires entryId");
       return { operation, entryId };
     }
+    const declarations = supplied && recordedIn ? validateMemorySources(supplied) : supplied;
+    const sources = recordedIn ? [recordedIn, ...(declarations ?? []).filter((source) => !source.startsWith("session:"))] : declarations;
     if (fact === undefined || sources === undefined) throw invalid(`${operation} requires fact and sources`);
     if (operation === "add") return { operation, fact, sources };
     if (entryId === undefined) throw invalid("replace requires entryId");

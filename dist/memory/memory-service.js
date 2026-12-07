@@ -65,10 +65,10 @@ export class MemoryService {
             return { path, id, sha256: sha256(line) };
         });
     }
-    async curate(expectedSha256, entries) {
+    async curate(expectedSha256, entries, recordedIn) {
         if (!ENTRY_ID.test(expectedSha256))
             throw new Error("Read MEMORY.md and use its exact SHA-256");
-        return this.#writeCurated(entries, expectedSha256);
+        return this.#writeCurated(entries, expectedSha256, undefined, recordedIn);
     }
     async rememberFact(fact, sessionId, signal) {
         validateSourceId(sessionId, "sessionId");
@@ -76,7 +76,7 @@ export class MemoryService {
             throw new Error("Supply one concise fact on a single line.");
         return this.#writeCurated([{ fact, sources: [`session:${sessionId}`] }], undefined, signal);
     }
-    #writeCurated(entries, expectedSha256, signal) {
+    #writeCurated(entries, expectedSha256, signal, recordedIn) {
         return this.#serialize(async () => {
             signal?.throwIfAborted();
             if (entries.length === 0 || entries.length > 50)
@@ -89,7 +89,7 @@ export class MemoryService {
             const decoded = decodeUnicodeText(current);
             if (!decoded)
                 throw new Error("MEMORY.md must be valid Unicode text");
-            const update = curateEntries(decoded.text, entries, expectedSha256 === undefined);
+            const update = curateEntries(decoded.text, entries, expectedSha256 === undefined, recordedIn);
             const content = encodeUnicodeText(update.content, decoded);
             if (!content.equals(current)) {
                 await this.#pinnedContext.validateMemoryUpdate(current, content);
@@ -108,7 +108,7 @@ export class MemoryService {
         return result;
     }
 }
-function curateEntries(current, entries, singleAddition) {
+function curateEntries(current, entries, singleAddition, recordedIn) {
     const proposed = singleAddition ? entries[0] : undefined;
     const exactFact = proposed && "fact" in proposed ? proposed.fact.trim() : undefined;
     const existing = inspectMemory(current, exactFact);
@@ -125,7 +125,7 @@ function curateEntries(current, entries, singleAddition) {
     let removed = 0;
     for (const entry of entries) {
         if (entry.operation === undefined || entry.operation === "add") {
-            additions.push({ fact: validateFact(entry.fact, singleAddition), sources: validateSources(entry.sources) });
+            additions.push({ fact: validateFact(entry.fact, singleAddition), sources: validateMemorySources(entry.sources) });
             continue;
         }
         if (entry.operation !== "replace" && entry.operation !== "remove")
@@ -143,12 +143,17 @@ function curateEntries(current, entries, singleAddition) {
         }
         else {
             const fact = validateFact(entry.fact);
-            const incoming = validateSources(entry.sources);
+            const incoming = validateMemorySources(entry.sources);
+            if (recordedIn && !entry.replaceSources && entry.fact.trim() === target.fact.trim() &&
+                incoming.every((source) => source === recordedIn || target.sources.includes(source))) {
+                edits.set(id, { target, content: current.slice(target.start, target.end) });
+                continue;
+            }
             const references = entry.replaceSources ? incoming : [...new Set([...target.sources, ...incoming])];
             if (references.length > 20) {
                 throw new Error("Memory source limit reached. Use replaceSources with up to 20 confirmed references to replace the source list.");
             }
-            const sources = validateSources(references);
+            const sources = validateMemorySources(references);
             const content = formatEntry(fact, sources, id, target.eol) + target.finalEol;
             edits.set(id, { target, content });
             if (current.slice(target.start, target.end) !== content)
@@ -210,7 +215,7 @@ function validateFact(value, preserveInternalSpacing = false) {
         throw new Error("Memory facts must be plain text without control characters or HTML comments");
     return fact;
 }
-function validateSources(values) {
+export function validateMemorySources(values) {
     if (values.length === 0 || values.length > 20)
         throw new Error("Every curated memory entry requires 1 to 20 source references");
     return [...new Set(values.map((value) => {

@@ -1,5 +1,7 @@
 # Project Navigation
 
+`p-spore session source REF` 离线定位 MEMORY.md 中的实际保存会话和行号，入口为 `src/sessions/memory-source.ts`，跨会话写入及重启回查见 `test/integration/memory-curate.test.ts`。
+
 会话原文索引与按分支读取位于 `src/sessions/session-evidence.ts`，无查询来源目录位于 `src/sessions/source-directory.ts`，压缩摘要整理位于 `src/sessions/compaction-memory.ts`。Linux 端到端接续测试位于 `test/integration/session-evidence.test.ts`。
 
 `p-spore session memory ID --init-notes` 可为旧根会话创建缺失的空笔记。`p-spore session memory ID` 查询该根会话的检查点、人工笔记及共享全局记忆的绝对路径。每会话的检查点和人工笔记在 pSpore home 的 `state/session-memory/` 下，全局记忆在 `workspace/MEMORY.md`。长程记忆的存储、更新时机与评测分工见 `docs/long-run-memory.md`，候选开发的逐轮证据见 `overall-progress.md`。

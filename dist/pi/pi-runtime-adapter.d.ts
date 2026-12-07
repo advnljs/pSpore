@@ -10,6 +10,7 @@ type Clock = () => Date;
 type IdFactory = () => string;
 export interface PiSessionToolContext {
     currentUserCommand: () => string | undefined;
+    recordingSession: () => string | undefined;
     authorization: AgentSessionSpec["authorization"];
     workingMemory: SessionWorkingMemory | undefined;
     evidence: SessionEvidence | undefined;

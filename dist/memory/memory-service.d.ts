@@ -34,7 +34,7 @@ export declare class MemoryService {
         id: string;
         sha256: string;
     }>;
-    curate(expectedSha256: string, entries: readonly CuratedEntry[]): Promise<{
+    curate(expectedSha256: string, entries: readonly CuratedEntry[], recordedIn?: string): Promise<{
         path: string;
         previousSha256: string;
         sha256: string;
@@ -51,5 +51,6 @@ export declare class MemoryService {
         removed: number;
     }>;
 }
+export declare function validateMemorySources(values: readonly string[]): string[];
 export {};
 //# sourceMappingURL=memory-service.d.ts.map

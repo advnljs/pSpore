@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { PsporeDaemon } from "../../src/daemon/daemon.js";
 import type { SessionView } from "../../src/domain/runtime.js";
 import { ProtocolClient } from "../../src/protocol/client.js";
+import { locateSessionMemorySource } from "../../src/sessions/memory-source.js";
 import { articleApi, finishCompletion, finishTool, textChunk, waitFor } from "../fixtures/article-api.js";
 
 test("Pi curates operation-specific entries from model arguments and new sessions inherit the current memory", { timeout: 20_000 }, async () => {
@@ -47,7 +48,7 @@ test("Pi curates operation-specific entries from model arguments and new session
         assert.match(result.text, expectedError);
         return undefined;
       }
-      return JSON.parse(result.text) as { added: number; replaced: number; removed: number; sha256: string };
+      return JSON.parse(result.text) as { added: number; replaced: number; removed: number; sha256: string; recordedIn?: string };
     };
 
     const curate = (id: string, bytes: Buffer, entries: Record<string, unknown>[], expectedError?: RegExp) =>
@@ -61,6 +62,19 @@ test("Pi curates operation-specific entries from model arguments and new session
       { fact: original, sources: ["session:main"], entryId: "generated but irrelevant", replaceSources: { ignored: true } },
     ]);
     assert.equal(added?.added, 1);
+    const checkSource = async (source: string | undefined, sessionId: string, promptId: string) => {
+      assert.match(source ?? "", /^session:[a-f0-9-]+@[a-f0-9-]+$/);
+      const located = await locateSessionMemorySource(paths.sessions, source!);
+      assert.ok(located);
+      assert.equal(located.role, "user");
+      const sessionFile = currentDaemon.kernel.snapshot().sessions[sessionId]?.sessionFile;
+      assert.ok(sessionFile);
+      assert.equal(located.sessionFile, await realpath(sessionFile));
+      const line = (await readFile(located.sessionFile, "utf8")).split("\n")[located.line - 1];
+      assert.ok(line?.includes(`Maintain the fixture's durable memory (${promptId}).`));
+      return located;
+    };
+    const initialSource = await checkSource(added?.recordedIn, "main", "initial-add");
     const initial = await rawMemory();
     const marker = initial.toString("utf8").match(/pSpore-memory-entry:([a-f0-9]{64})/)?.[1];
     assert.ok(marker);
@@ -83,9 +97,18 @@ test("Pi curates operation-specific entries from model arguments and new session
       { operation: "replace", fact: corrected, sources: ["run:correction"], entryId: marker, replaceSources: true },
     ] });
     assert.equal(replaced?.replaced, 1);
+    await checkSource(replaced?.recordedIn, "main", "correct");
     const current = await rawMemory();
     assert.ok(current.includes(corrected) && current.includes("run:correction") && current.includes(supplemental));
     assert.ok(!current.includes(original));
+    assert.ok(!current.includes("session:main") && !current.includes(added!.recordedIn!));
+    assert.ok(current.includes(replaced!.recordedIn!));
+    const same = await submit("same-correction", { expectedSha256: sha256(current), entries: [
+      { operation: "replace", fact: corrected, sources: ["session:current", "run:correction"], entryId: marker },
+    ] });
+    assert.equal(same?.replaced, 0);
+    assert.equal(same?.recordedIn, undefined);
+    assert.deepEqual(await rawMemory(), current);
     const mistaken = "An unverified suggestion must stay out of durable memory.";
     await curate("wrong-target", current, [
       { operation: "add", fact: mistaken, sources: ["session:main"], entryId: marker, replaceSources: true },
@@ -104,11 +127,16 @@ test("Pi curates operation-specific entries from model arguments and new session
     const oneFact = "Use the established consent checklist before publication.";
     const quick = await submit("one-fact", { fact: oneFact }, undefined, second.sessionId);
     assert.equal(quick?.added, 1);
+    const quickSource = await checkSource(quick?.recordedIn, second.sessionId, "one-fact");
+    assert.notEqual(quickSource.sessionFile, initialSource.sessionFile);
     const repeat = await submit("one-fact-repeat", { fact: oneFact }, undefined, second.sessionId);
     assert.equal(repeat?.added, 0);
     const final = await rawMemory();
     assert.ok(final.includes(supplemental) && final.includes(oneFact));
-    assert.ok(final.includes(`${oneFact} _(sources: \`session:${second.sessionId}\`)_`));
+    assert.ok(final.includes(`${oneFact} _(sources: \`${quick!.recordedIn}\`)_`));
+    assert.equal(repeat?.recordedIn, undefined);
+    assert.equal(repeat?.sha256, quick?.sha256);
+    assert.doesNotMatch(final.toString("utf8"), /session:(?:main|current)\b/);
     assert.ok(!final.includes(original) && !final.includes(corrected) && !final.includes(mistaken) && !final.includes("Unused extra fact."));
 
     const third = await protocol.command<SessionView>("session.create", { title: "Read the remaining durable entry" });
@@ -118,6 +146,13 @@ test("Pi curates operation-specific entries from model arguments and new session
     assert.ok(request.includes(supplemental) && request.includes(oneFact));
     assert.ok(!request.includes(original) && !request.includes(corrected));
     await finish(finalInheritance, "Inherited the remaining format preference.", third.sessionId);
+    await protocol.close();
+    client = undefined;
+    await currentDaemon.stop();
+    daemon = await PsporeDaemon.start({ home });
+    assert.deepEqual(await locateSessionMemorySource(paths.sessions, quick!.recordedIn!), quickSource);
+    const invalidEntry = quick!.recordedIn!.replace(/@.*/, "@00000000-0000-0000-0000-000000000000");
+    assert.equal(await locateSessionMemorySource(paths.sessions, invalidEntry), undefined);
     assert.deepEqual(api.errors, []);
   } finally {
     await client?.close();

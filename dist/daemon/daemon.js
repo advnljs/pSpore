@@ -238,7 +238,7 @@ export class PsporeDaemon {
                         }),
                     })] : []),
                 ...createArticleTools(sessionId, articles, models),
-                ...createMemoryTools(sessionId, memory),
+                ...createMemoryTools(sessionId, memory, context?.recordingSession),
                 ...(!context || context.workingMemory ? [createSessionCheckpointTool(context?.workingMemory, context?.evidence)] : []),
                 ...createNotificationTools(sessionId, notifications),
                 ...createAutomationTools(automationControl),

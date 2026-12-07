@@ -119,6 +119,37 @@ describe("memory service", () => {
     }
   });
 
+  test("records the live session while preserving declared and earlier sources on correction", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    const initial = "# Memory\n";
+    await writeFile(path, initial);
+    const memory = new MemoryService({ workspaceRoot: root });
+    await memory.curate(digest(initial), [{ fact: "Use the amber cover.", sources: ["session:historical"] }]);
+    const old = await readFile(path, "utf8");
+    const entryId = old.match(/pSpore-memory-entry:([a-f0-9]{64})/)?.[1];
+    assert.ok(entryId);
+    let recording = "actual-transcript@act1";
+    const curate = createMemoryTools("main", memory, () => recording).find((tool) => tool.name === "memory_curate");
+    assert.ok(curate);
+    const invoke = (input: unknown) => curate.execute("source-test", input, undefined, undefined, {} as never);
+    const entries = [{ operation: "replace", entryId, fact: "Use the navy cover.", sources: ["session:invented", "file:guide.md"] }];
+    await invoke({ expectedSha256: digest(old), entries });
+    const updated = await readFile(path, "utf8");
+    assert.match(updated, /file:guide\.md.*session:actual-transcript@act1.*session:historical/);
+    assert.doesNotMatch(updated, /session:invented/);
+    recording = "actual-transcript@act2";
+    await invoke({ expectedSha256: digest(updated), entries });
+    assert.equal(await readFile(path, "utf8"), updated);
+    await assert.rejects(invoke({ expectedSha256: digest(updated), entries: [
+      { ...entries[0], sources: ["file:.env"] },
+    ] }), /Sensitive/);
+    await invoke({ expectedSha256: digest(updated), entries: [{ ...entries[0], sources: ["run:verified-review"], replaceSources: true }] });
+    const current = await readFile(path, "utf8");
+    assert.match(current, /run:verified-review.*session:actual-transcript@act2/);
+    assert.doesNotMatch(current, /act1|historical|file:guide\.md/);
+  });
+
   test("corrects and removes one managed entry after a hand edit while preserving other Markdown and provenance", async () => {
     const root = await workspace();
     const path = join(root, "MEMORY.md");
@@ -368,9 +399,9 @@ describe("memory service", () => {
       promptGuidelines: curate.promptGuidelines,
       parameters: curate.parameters,
     });
-    assert.match(contract, /session:ID/);
+    assert.match(contract, /runtime records the session/);
     assert.match(contract, /run:ID/);
-    assert.match(contract, /file:workspace\/path\.md/);
+    assert.match(contract, /file:workspace\/path\.md.*sources are declarations/);
     assert.match(contract, /\^\(\?:session\|run\|file\)/);
     assert.match(curate.description, /durable cross-session facts/);
     assert.match(curate.description, /one-off details in the session/);

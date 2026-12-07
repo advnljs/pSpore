@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
@@ -25,6 +25,7 @@ import { createSessionCheckpointTool } from "../../src/memory/session-checkpoint
 import type { SessionSkill } from "../../src/plugins/types.js";
 import { PiRuntimeAdapter, type PiRuntimeAdapterOptions } from "../../src/pi/pi-runtime-adapter.js";
 import { toEventEnvelope } from "../../src/protocol/schema.js";
+import { locateSessionMemorySource } from "../../src/sessions/memory-source.js";
 import { boundCheckpoint, SessionWorkingMemory } from "../../src/sessions/working-memory.js";
 import type { AutoCompactionConfig } from "../../src/settings/compaction-settings.js";
 import { coreToolSystemPrompt } from "../../src/tools/core-tools.js";
@@ -1263,6 +1264,34 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
       releaseSummary();
       await restored.abort("main", "test cleanup");
     }
+  });
+
+  test("binds a first-turn curation to the active user entry", async () => {
+    const { adapter, faux, root } = await fixture({
+      createTools: (sessionId, _models, _input, context) => createMemoryTools(sessionId, memory, context.recordingSession),
+    });
+    const memory = new MemoryService({ workspaceRoot: root });
+    const file = join(root, "MEMORY.md");
+    await writeFile(file, "# Curated memory\n");
+    const fact = "Use the published timetable for future reports.";
+    const prompt = "Remember for future sessions to use the published timetable.";
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("memory_curate", { fact }), { stopReason: "toolUse" }),
+      fauxAssistantMessage("Saved."),
+    ]);
+    const handle = await adapter.create(spec(root));
+    await adapter.prompt("main", prompt, "source-prompt", "user");
+    await adapter.waitForIdle("main");
+
+    const stored = await readFile(file, "utf8");
+    const source = stored.match(/sources: `(session:[^`]+)`/)?.[1];
+    assert.ok(source?.includes("@"), stored);
+    const sourceAt = await locateSessionMemorySource(join(root, "sessions"), source!);
+    assert.ok(sourceAt);
+    assert.equal(sourceAt.role, "user");
+    assert.equal(sourceAt.sessionFile, await realpath(handle.sessionFile!));
+    const selected = (await readFile(sourceAt.sessionFile, "utf8")).split("\n")[sourceAt.line - 1];
+    assert.ok(selected?.includes(prompt));
   });
 
   test("sends current curated facts, their file attribution, and memory scope guidance to the model", async () => {

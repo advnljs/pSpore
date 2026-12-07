@@ -11,6 +11,7 @@ import { authorizeEditPath } from "../platform/edit-path.js";
 import { compactionMemoryText, mergeCompactionMemory } from "../sessions/compaction-memory.js";
 import { summaryFromCompaction } from "../sessions/compaction-metadata.js";
 import { isDirectUserSource, sanitizeEvidenceText, SessionEvidence, visibleMessageText } from "../sessions/session-evidence.js";
+import { recordingSessionId } from "../sessions/memory-source.js";
 import { ensureSessionAppendBoundary, resolveSessionFile } from "../sessions/session-file.js";
 import { boundCheckpoint, boundCheckpointContext, boundEvidenceContext, SessionWorkingMemory } from "../sessions/working-memory.js";
 import { toolInputText } from "../ui/shared/activity.js";
@@ -621,8 +622,9 @@ export class PiRuntimeAdapter {
                 throw new Error(`Configured model is unavailable: ${spec.model.provider}/${spec.model.model}`);
             }
             const currentUserCommand = () => currentUserInput() ? this.#sessions.get(spec.sessionId)?.activePromptIds.at(-1) : undefined;
+            const recordingSession = () => currentRecordingSession(sessionManager, currentUserInput());
             const customTools = this.#createTools(spec.sessionId, this.#modelRuntime, currentUserInput, {
-                currentUserCommand, authorization: spec.authorization, workingMemory, evidence,
+                currentUserCommand, recordingSession, authorization: spec.authorization, workingMemory, evidence,
             }).map((tool) => ({
                 ...tool,
                 execute: async (...args) => {
@@ -1468,6 +1470,22 @@ export class PiRuntimeAdapter {
             ...(sessionFile ? { sessionFile } : {}),
         };
     }
+}
+function currentRecordingSession(session, userInput) {
+    if (!session.getSessionFile() || !session.isPersisted())
+        return undefined;
+    let entry = session.getLeafEntry();
+    for (let hops = 0; userInput !== undefined && entry && hops < 64; hops++) {
+        if (entry.type === "message" && entry.message.role === "user") {
+            const message = entry.message;
+            if ("psporeUserSource" in message && message.psporeUserSource === true && visibleMessageText(message.content) === userInput) {
+                return recordingSessionId(session.getSessionId(), entry.id);
+            }
+            break;
+        }
+        entry = entry.parentId ? session.getEntry(entry.parentId) : undefined;
+    }
+    return recordingSessionId(session.getSessionId());
 }
 function sessionCheckpointContext(automatic, reserveEvidence) {
     const automaticLabel = automatic.fileSource ? "Session checkpoint (checkpoint.md)" : "Automatic checkpoint (model summary)";
