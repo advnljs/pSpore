@@ -6,40 +6,25 @@ import { type CuratedEntry, ENTRY_ID_PATTERN, type MemoryService, SOURCE_REFEREN
 
 const appendParameters = Type.Object(
   {
-    fact: Type.String({
-      minLength: 1,
-      maxLength: 2_000,
-      description: "One concise durable fact. Never include credentials or raw tool output.",
-    }),
-    runId: Type.Optional(Type.String({ minLength: 1, maxLength: 128, description: "Current run ID, only when one exists." })),
+    fact: Type.String({ minLength: 1, maxLength: 2_000 }),
+    runId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
   },
   { additionalProperties: false },
 );
 
 const curateParameters = Type.Object(
   {
-    expectedSha256: Type.String({
-      pattern: ENTRY_ID_PATTERN,
-      description: "SHA-256 from reading MEMORY.md immediately before this call.",
-    }),
+    expectedSha256: Type.String({ pattern: ENTRY_ID_PATTERN }),
     entries: Type.Array(
       Type.Object({
-        operation: Type.Optional(Type.Enum(["add", "replace", "remove"], {
-          type: "string",
-          description: "Default add. Add requires fact and sources. Replace also requires entryId. Remove requires entryId only.",
-        })),
-        entryId: Type.Optional(Type.String({
-          pattern: ENTRY_ID_PATTERN,
-          description: "Exact 64-character hash in pSpore-memory-entry below the fact.",
-        })),
+        operation: Type.Optional(Type.Enum(["add", "replace", "remove"], { type: "string" })),
+        entryId: Type.Optional(Type.String({ pattern: ENTRY_ID_PATTERN })),
         fact: Type.Optional(Type.String({ minLength: 1, maxLength: 2_000 })),
         sources: Type.Optional(Type.Array(
           Type.String({ pattern: SOURCE_REFERENCE_PATTERN }),
           { minItems: 1, maxItems: 20 },
         )),
-        replaceSources: Type.Optional(Type.Boolean({
-          description: "On replace, true uses only supplied sources. Default merges prior sources.",
-        })),
+        replaceSources: Type.Optional(Type.Boolean()),
       }, { additionalProperties: false }),
       { minItems: 1, maxItems: 50 },
     ),
@@ -51,13 +36,14 @@ export function createMemoryTools(sessionId: string, memory: MemoryService): rea
   const append = defineTool({
     name: "memory_append",
     label: "Append Memory",
-    description: "Append one sourced observation to today's historical log. Use memory_curate for current cross-session facts. Omit credentials and raw tool output.",
-    promptSnippet: "Save a concise fact to today's durable memory log",
-    promptGuidelines: ["Use memory_append for a durable fact worth logging with its source. Keep temporary work progress in the session."],
+    description: "Log a concise sourced observation as history. Supply runId only for a current run. Omit credentials and raw output.",
     parameters: appendParameters,
     executionMode: "sequential",
     execute: async (_toolCallId, params, signal) => {
       throwIfAborted(signal);
+      if (!Value.Check(appendParameters, params)) {
+        throw new Error("Invalid memory_append parameters. Supply fact text and an optional runId.");
+      }
       const result = await memory.append(params.fact, {
         sessionId,
         ...(params.runId === undefined ? {} : { runId: params.runId }),
@@ -68,14 +54,11 @@ export function createMemoryTools(sessionId: string, memory: MemoryService): rea
   const curate = defineTool({
     name: "memory_curate",
     label: "Curate Memory",
-    description:
-      "Keep only durable cross-session facts in MEMORY.md. Leave one-off details and temporary progress in the session. Correct outdated facts with replace or remove. Sources are session:ID, run:ID, or file:workspace/path.md.",
-    promptSnippet: "Curate high-value sourced facts into MEMORY.md",
-    promptGuidelines: [
-      "Read MEMORY.md immediately before calling memory_curate and use its exact SHA-256.",
-      "Replace an outdated entry using its exact marker as entryId. Remove a withdrawn entry by the same marker.",
-      "Keep temporary progress and one-off details in the session. Record only enduring facts supported by a source.",
-    ],
+    description: [
+      "Curate durable cross-session facts in MEMORY.md. Keep one-off details in the session. Read MEMORY.md for the current SHA-256. entryId is the pSpore-memory-entry hash.",
+      "Default add takes fact and sources. Replace also needs entryId. Remove takes entryId only.",
+      "Sources are session:ID, run:ID or file:workspace/path.md. On replace, merge sources by default or set replaceSources.",
+    ].join(" "),
     parameters: curateParameters,
     executionMode: "sequential",
     execute: async (_toolCallId, params, signal) => {

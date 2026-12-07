@@ -1,24 +1,33 @@
 import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { defineTool } from "../pi/define-tool.js";
 import { SESSION_PROGRESS_MAX_CHARS } from "../sessions/working-memory.js";
 export const SESSION_CHECKPOINT_TOOL_NAME = "session_checkpoint";
 const parameters = Type.Object({
-    action: Type.Union([Type.Literal("read"), Type.Literal("replace"), Type.Literal("recall")]),
-    revision: Type.Optional(Type.String({ pattern: "^(?:new|[a-f0-9]{64})$", description: "Current revision, or new when absent." })),
-    text: Type.Optional(Type.String({ maxLength: SESSION_PROGRESS_MAX_CHARS, description: "Complete replacement. Empty clears it on user request." })),
-    query: Type.Optional(Type.String({ minLength: 1, maxLength: 512, description: "Recall matching transcript text." })),
-    ref: Type.Optional(Type.String({ minLength: 1, maxLength: 128, description: "Open a recall source by its ref." })),
-    offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: "Page a recall source or the source directory." })),
+    action: Type.Enum(["read", "replace", "recall"], { type: "string" }),
+    revision: Type.Optional(Type.String({ pattern: "^(?:new|[a-f0-9]{64})$" })),
+    text: Type.Optional(Type.String({ maxLength: SESSION_PROGRESS_MAX_CHARS })),
+    query: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
+    ref: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+    offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
 }, { additionalProperties: false });
 export function createSessionCheckpointTool(memory, evidence) {
     return defineTool({
         name: SESSION_CHECKPOINT_TOOL_NAME,
         label: "Session Checkpoint",
-        description: "Read or replace session progress. Recall original history by query, ref, or omit both for sources. History does not establish current facts.",
+        description: [
+            "Save milestones and corrections during multi-stage work. Skip routine checkpoints and omit credentials.",
+            "Read returns current progress and revision (new if absent).",
+            "Replace takes revision and full text. Empty clears on request.",
+            "Recall verifies wording or decisions against original history. Search by query, open by ref, or omit both to list sources. Use offset to page a list or source. Report missing evidence.",
+        ].join(" "),
         parameters,
         executionMode: "sequential",
         execute: async (_toolCallId, params, signal) => {
             signal?.throwIfAborted();
+            if (!Value.Check(parameters, params)) {
+                throw new Error("Invalid session_checkpoint parameters. Use read, replace, or recall with the documented fields and types.");
+            }
             if (params.action === "recall") {
                 const { query, ref, offset, revision, text } = params;
                 if (revision !== undefined || text !== undefined || (query !== undefined && (ref !== undefined || offset !== undefined))) {

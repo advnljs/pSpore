@@ -20,7 +20,11 @@ async function workingMemory(t: TestContext) {
 test("session checkpoint serializes competing edits and rejects stale revisions after a correction or clear", async (t) => {
   const { memory, forSession } = await workingMemory(t);
   const tool = createSessionCheckpointTool(memory);
-  const call = (input: Record<string, unknown>) => tool.execute("checkpoint", input, undefined, undefined, {} as never);
+  const call = (input: unknown) => tool.execute("checkpoint", input, undefined, undefined, {} as never);
+  await assert.rejects(call(null), /Invalid session_checkpoint parameters/);
+  await assert.rejects(call({ action: "overwrite", revision: "new", text: "Goal: avoid unrequested changes" }), /Invalid session_checkpoint parameters/);
+  await assert.rejects(call({ action: "recall", offset: -1 }), /Invalid session_checkpoint parameters/);
+  await assert.rejects(call({ action: "recall", query: "inspect", ref: "source-1" }), /Recall accepts a query/);
   assert.deepEqual((await call({ action: "read" })).details, { revision: "new" });
   await assert.rejects(access(memory.directory), { code: "ENOENT" });
   await assert.rejects(call({ action: "replace", text: "Goal: inspect evidence" }), /revision and text/);

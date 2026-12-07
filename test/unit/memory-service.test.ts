@@ -23,9 +23,15 @@ describe("memory service", () => {
       idFactory: () => "entry-1",
       timeZone: "Asia/Shanghai",
     });
-    const result = await memory.append("用户明确选择 Electron 43。", { sessionId: "main", runId: "run-1" });
-    assert.equal(result.path, join(root, "memory", "2026", "08", "09.md"));
-    const content = await readFile(result.path, "utf8");
+    const append = createMemoryTools("main", memory).find((tool) => tool.name === "memory_append");
+    assert.ok(append);
+    const call = (input: unknown) => append.execute("append-test", input, undefined, undefined, {} as never);
+    await assert.rejects(call({ fact: 12 }), /Invalid memory_append parameters/);
+    await assert.rejects(call({ fact: "Use the desktop build.", runId: false }), /Invalid memory_append parameters/);
+    const result = await call({ fact: "用户明确选择 Electron 43。", runId: "run-1" });
+    const { path } = result.details as { path: string };
+    assert.equal(path, join(root, "memory", "2026", "08", "09.md"));
+    const content = await readFile(path, "utf8");
     assert.match(content, /session:main run:run-1/);
     assert.match(content, /Electron 43/);
     await assert.rejects(memory.append("api_key = abcdefghijklmnopqrstuvwxyz", { sessionId: "main" }), /Credential-like/);
@@ -293,7 +299,9 @@ describe("memory service", () => {
     assert.match(contract, /file:workspace\/path\.md/);
     assert.match(contract, /\^\(\?:session\|run\|file\)/);
     assert.match(curate.description, /durable cross-session facts/);
-    assert.match(curate.description, /one-off details and temporary progress in the session/);
+    assert.match(curate.description, /one-off details in the session/);
+    assert.match(curate.description, /pSpore-memory-entry hash/);
+    assert.match(curate.description, /merge sources by default or set replaceSources/);
     const schema = JSON.stringify(curate.parameters);
     for (const name of ["fact", "sources", "entryId"]) {
       assert.equal(schema.split(`"${name}":`).length, 2);

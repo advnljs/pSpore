@@ -128,7 +128,11 @@ test("the model can checkpoint before compaction and reuse corrected progress af
 
     await prompt(first.client, "Track this long task. " + "Establish the work context. ".repeat(100));
     const initial = await api.next();
-    assert.match(lastPayload(), /For multi-stage work, use session_checkpoint/);
+    const tools = api.requests.at(-1)?.["tools"] as Array<{ function?: { name: string; description: string } }> | undefined;
+    const checkpointDescription = tools?.find((tool) => tool.function?.name === "session_checkpoint")?.function?.description;
+    assert.ok(checkpointDescription, "the first model request exposes session_checkpoint");
+    assert.match(checkpointDescription, /milestones and corrections during multi-stage work/);
+    assert.match(checkpointDescription, /Skip routine checkpoints/);
     assert.doesNotMatch(lastPayload(), /The following session memory/);
     const checkpoint = "Goal: verify the source artifacts.\nCompleted: INITIAL-CHECKPOINT.";
     checkpointCall(initial, { action: "replace", revision: "new", text: checkpoint });

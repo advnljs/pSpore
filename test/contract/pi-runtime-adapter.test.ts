@@ -18,6 +18,9 @@ import { Type } from "typebox";
 import { validateEventEnvelope } from "../../src/desktop/validation.js";
 import type { RuntimeEvent, ToolGate } from "../../src/domain/runtime.js";
 import { PinnedContextLoader } from "../../src/memory/context-loader.js";
+import { MemoryService } from "../../src/memory/memory-service.js";
+import { createMemoryTools } from "../../src/memory/memory-tools.js";
+import { createSessionCheckpointTool } from "../../src/memory/session-checkpoint-tool.js";
 import type { SessionSkill } from "../../src/plugins/types.js";
 import { PiRuntimeAdapter, type PiRuntimeAdapterOptions } from "../../src/pi/pi-runtime-adapter.js";
 import { toEventEnvelope } from "../../src/protocol/schema.js";
@@ -1052,7 +1055,13 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
   });
 
   test("sends current curated facts, their file attribution, and memory scope guidance to the model", async () => {
-    const { adapter, faux, root } = await fixture();
+    const { adapter, faux, root } = await fixture({
+      createTools: (sessionId, _models, _input, context) => [
+        ...createMemoryTools(sessionId, memoryService),
+        createSessionCheckpointTool(context.workingMemory, context.evidence),
+      ],
+    });
+    const memoryService = new MemoryService({ workspaceRoot: root });
     const user = "# Background\n\nThe original profile was Cedar.\n";
     const facts = [
       "Use the Orchard profile from now on. It supersedes Cedar.",
@@ -1072,17 +1081,25 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     }).load();
 
     let systemPrompt = "";
+    let tools = new Map<string, string>();
     faux.setResponses([(context) => {
       systemPrompt = context.systemPrompt ?? "";
+      tools = new Map(context.tools?.map(({ name, description }) => [name, description]));
       return fauxAssistantMessage("received");
     }]);
     await adapter.create({ ...spec(root), systemPrompt: coreToolSystemPrompt("linux"), contextFiles: files });
     await adapter.prompt("main", "Which profile should this report use?");
     await adapter.waitForIdle("main");
 
-    assert.match(systemPrompt, /Store durable facts once via memory_curate, or in user-maintained USER\.md on explicit request/);
-    assert.match(systemPrompt, /use the correction and identify both sources/);
-    assert.match(systemPrompt, /Retrieved past tasks are history unless current evidence shows they apply/);
+    assert.match(systemPrompt, /durable facts once via memory_curate or in user-maintained USER\.md on explicit request/);
+    assert.match(systemPrompt, /verified newer MEMORY\.md corrections over older USER\.md facts and name both sources/);
+    assert.match(systemPrompt, /past tasks as history unless current evidence applies/);
+    assert.match(tools.get("memory_append") ?? "", /sourced observation as history/);
+    assert.match(tools.get("memory_curate") ?? "", /Default add.*Replace.*Remove/);
+    const checkpoint = tools.get("session_checkpoint") ?? "";
+    assert.match(checkpoint, /milestones and corrections during multi-stage work/);
+    assert.match(checkpoint, /Skip routine checkpoints/);
+    assert.match(checkpoint, /Read.*Replace.*Recall.*query.*ref.*offset.*Report missing evidence/);
     assert.match(systemPrompt, /USER\.md">\n# Background\n\nThe original profile was Cedar/);
     assert.match(systemPrompt, /MEMORY\.md">\n# Curated Memory/);
     for (const fact of facts) assert.ok(systemPrompt.includes(`- ${fact}\n`));
