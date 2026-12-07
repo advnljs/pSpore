@@ -8,6 +8,8 @@ export interface SessionProgress {
 export interface WorkingMemorySnapshot {
     checkpoint: string;
     checkpointId: string | undefined;
+    checkpointRevision?: string | null;
+    checkpointDigest?: string;
     checkpointUpdatedAt?: string;
     notes: string;
     notesUpdatedAt?: string;
@@ -25,7 +27,8 @@ export declare class SessionWorkingMemory {
     load(): Promise<WorkingMemorySnapshot>;
     readProgress(): Promise<SessionProgress>;
     replaceProgress(expectedRevision: string, text: string, signal?: AbortSignal): Promise<SessionProgress>;
-    saveCheckpoint(compactionId: string, summary: string, previous: string): Promise<void>;
+    /** Returns the saved digest, or undefined when newer edits keep control of the file. */
+    saveCheckpoint(compactionId: string, summary: string, previous: string, expectedRevision: string | null): Promise<string | undefined>;
     remove(): Promise<void>;
 }
 export declare function boundCheckpoint(text: string): string;

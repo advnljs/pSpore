@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, rm, rmdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 
+import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js";
 import { filterMemoryText } from "../memory/memory-privacy.js";
 import { localPathKey, readOnlyOpenFlags } from "../platform/local-filesystem.js";
 import { atomicWriteFile } from "../storage/atomic.js";
@@ -19,8 +20,8 @@ const EVIDENCE_BUDGET = { bytes: 1_300, tokens: 320 };
 const NOTES_BUDGET = { bytes: 2_400, tokens: 600 };
 const PROGRESS_BUDGET = { bytes: 4_000, tokens: 850 };
 type Budget = typeof CHECKPOINT_BUDGET;
-const CHECKPOINT_HEADER = /^<!-- pSpore checkpoint: ([a-zA-Z0-9_.%-]+) -->\n/;
-type MemoryFile = { text: string; updatedAt: string; generation: string };
+const CHECKPOINT_HEADER = /^<!-- pSpore checkpoint: ([a-zA-Z0-9_.%-]+) -->(?:\n|$)/;
+type MemoryFile = { decoded: ReturnType<typeof decodeUnicodeText>; updatedAt: string; generation: string; digest: string };
 const progressWrites = new Map<string, Promise<void>>();
 
 export interface SessionProgress {
@@ -33,6 +34,8 @@ export interface SessionProgress {
 export interface WorkingMemorySnapshot {
   checkpoint: string;
   checkpointId: string | undefined;
+  checkpointRevision?: string | null;
+  checkpointDigest?: string;
   checkpointUpdatedAt?: string;
   notes: string;
   notesUpdatedAt?: string;
@@ -72,7 +75,8 @@ export class SessionWorkingMemory {
   async load(): Promise<WorkingMemorySnapshot> {
     const empty = { checkpoint: "", checkpointId: undefined, notes: "" };
     const ready = await this.#directoryReady(false).catch(() => undefined);
-    if (!ready) return { ...empty, readIssues: ready === undefined ? ["directory"] : [] };
+    if (ready === undefined) return { ...empty, readIssues: ["directory"] };
+    if (!ready) return { ...empty, checkpointRevision: null, readIssues: [] };
     const [checkpoint, notes, progress] = await Promise.allSettled([
       this.#read(CHECKPOINT),
       this.#read(NOTES),
@@ -80,19 +84,21 @@ export class SessionWorkingMemory {
     ]);
     const checkpointFile = checkpoint.status === "fulfilled" ? checkpoint.value : undefined;
     const notesFile = notes.status === "fulfilled" ? notes.value : undefined;
-    const rawCheckpoint = checkpointFile?.text ?? "";
+    const progressFile = progress.status === "fulfilled" ? progress.value : undefined;
+    const rawCheckpoint = normalizeMemory(checkpointFile?.decoded?.text ?? "");
     const header = CHECKPOINT_HEADER.exec(rawCheckpoint);
     const readIssues: WorkingMemorySnapshot["readIssues"][number][] = [];
-    if (checkpoint.status === "rejected") readIssues.push(CHECKPOINT);
-    if (notes.status === "rejected") readIssues.push(NOTES);
-    if (progress.status === "rejected") readIssues.push(PROGRESS);
+    if (checkpoint.status === "rejected" || (checkpointFile && !checkpointFile.decoded)) readIssues.push(CHECKPOINT);
+    if (notes.status === "rejected" || (notesFile && !notesFile.decoded)) readIssues.push(NOTES);
+    if (progress.status === "rejected" || (progressFile && !progressFile.decoded)) readIssues.push(PROGRESS);
     return {
       checkpoint: boundCheckpoint(header ? rawCheckpoint.slice(header[0].length) : rawCheckpoint),
       checkpointId: header?.[1],
-      ...(checkpointFile ? { checkpointUpdatedAt: checkpointFile.updatedAt } : {}),
-      notes: boundMemory(notesFile?.text ?? "", NOTES_BUDGET),
+      ...(checkpoint.status === "fulfilled" ? { checkpointRevision: checkpointRevision(checkpointFile) } : {}),
+      ...(checkpointFile ? { checkpointUpdatedAt: checkpointFile.updatedAt, checkpointDigest: checkpointFile.digest } : {}),
+      notes: boundMemory(notesFile?.decoded?.text ?? "", NOTES_BUDGET),
       ...(notesFile ? { notesUpdatedAt: notesFile.updatedAt } : {}),
-      ...(progress.status === "fulfilled" && progress.value ? { progress: viewProgress(progress.value) } : {}),
+      ...(progressFile?.decoded ? { progress: viewProgress(progressFile) } : {}),
       readIssues,
     };
   }
@@ -116,9 +122,9 @@ export class SessionWorkingMemory {
       const file = await this.#read(PROGRESS);
       const current = viewProgress(file);
       assertProgressRevision(expectedRevision, current.revision);
-      const content = trimmed ? `${trimmed}\n` : "";
-      if (file?.text === content) return current;
-      await atomicWriteFile(join(this.directory, PROGRESS), content, 0o600, async () => {
+      const content = withExistingNewlines(trimmed ? `${trimmed}\n` : "", file);
+      if (file?.decoded?.text === content) return current;
+      await atomicWriteFile(join(this.directory, PROGRESS), encodeUnicodeText(content, file?.decoded), 0o600, async () => {
         assertProgressRevision(expectedRevision, (await this.readProgress()).revision);
         signal?.throwIfAborted();
       });
@@ -131,13 +137,24 @@ export class SessionWorkingMemory {
     return write;
   }
 
-  async saveCheckpoint(compactionId: string, summary: string, previous: string): Promise<void> {
+  /** Returns the saved digest, or undefined when newer edits keep control of the file. */
+  async saveCheckpoint(compactionId: string, summary: string, previous: string, expectedRevision: string | null): Promise<string | undefined> {
     if (!await this.#directoryReady(true)) throw new Error("Session working memory directory is unavailable");
     const path = join(this.directory, CHECKPOINT);
-    const existing = await lstat(path).catch(onMissing);
-    if (existing && (!existing.isFile() || existing.nlink !== 1)) throw new Error("Session checkpoint is not a regular private file");
+    const existing = await this.#read(CHECKPOINT);
+    if (checkpointRevision(existing) !== expectedRevision) return undefined;
     const checkpoint = boundCheckpoint(mergeCompactionMemory(previous, summary));
-    await atomicWriteFile(path, `<!-- pSpore checkpoint: ${encodeURIComponent(compactionId)} -->\n${checkpoint}\n`, 0o600);
+    const content = withExistingNewlines(`<!-- pSpore checkpoint: ${encodeURIComponent(compactionId)} -->\n${checkpoint}\n`, existing);
+    const bytes = encodeUnicodeText(content, existing?.decoded);
+    try {
+      await atomicWriteFile(path, bytes, 0o600, async () => {
+        if (checkpointRevision(await this.#read(CHECKPOINT)) !== expectedRevision) throw new CheckpointChanged();
+      });
+      return createHash("sha256").update(bytes).digest("hex");
+    } catch (error) {
+      if (error instanceof CheckpointChanged) return undefined;
+      throw error;
+    }
   }
 
   async remove(): Promise<void> {
@@ -178,15 +195,28 @@ export class SessionWorkingMemory {
       if (offset !== current.size || after.mtimeMs !== current.mtimeMs || after.ctimeMs !== current.ctimeMs) {
         throw new Error("Session memory file changed during reading");
       }
+      const bytes = buffer.subarray(0, offset);
       return {
-        text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, offset)),
+        decoded: decodeUnicodeText(bytes),
         updatedAt: current.mtime.toISOString(),
         generation: `${current.dev}:${current.ino}:${current.ctimeMs}`,
+        digest: createHash("sha256").update(bytes).digest("hex"),
       };
     } finally {
       await file.close();
     }
   }
+}
+
+class CheckpointChanged extends Error {}
+
+function checkpointRevision(file: MemoryFile | undefined): string | null {
+  return file ? `${file.generation}:${file.digest}` : null;
+}
+
+function withExistingNewlines(text: string, file: MemoryFile | undefined): string {
+  const newline = /\r\n|\r|\n/.exec(file?.decoded?.text ?? "")?.[0] ?? "\n";
+  return newline === "\n" ? text : text.replaceAll("\n", newline);
 }
 
 export function boundCheckpoint(text: string): string {
@@ -207,9 +237,13 @@ export function fitCheckpointContext(checkpoint: string, label: string, evidence
 
 function viewProgress(file: MemoryFile | undefined): SessionProgress {
   if (!file) return { revision: "new", text: "" };
-  const revision = createHash("sha256").update(`${file.generation}\0`).update(file.text).digest("hex");
-  return { revision, updatedAt: file.updatedAt, text: boundMemory(file.text, PROGRESS_BUDGET),
-    ...(!file.text.trim() ? { cleared: true } : {}) };
+  const decoded = file.decoded;
+  if (!decoded) throw new Error("Session progress is not valid Unicode text");
+  // Keep old progress revisions stable so existing clear markers still match after an upgrade.
+  const legacyBom = decoded.encoding === "utf-8" && decoded.bom ? "\uFEFF" : "";
+  const revision = createHash("sha256").update(`${file.generation}\0`).update(legacyBom + decoded.text).digest("hex");
+  return { revision, updatedAt: file.updatedAt, text: boundMemory(decoded.text, PROGRESS_BUDGET),
+    ...(!decoded.text.trim() ? { cleared: true } : {}) };
 }
 
 function assertProgressRevision(expected: string, current: string): void {

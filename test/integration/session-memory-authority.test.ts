@@ -87,7 +87,7 @@ test("dated user notes follow older chat, preserve tool batches, and disappear w
     assert.ok(midTurn > 2);
     assert.deepEqual(afterApproval.slice(midTurn - 3, midTurn).map((message) => message.role), ["assistant", "tool", "tool"]);
     assert.equal(findText(afterApproval, "MINT-USER-CORRECTION"), -1);
-    assert.match(JSON.stringify(afterApproval), /Working checkpoint.*model progress/);
+    assert.match(JSON.stringify(afterApproval), /Working checkpoint.*· progress\.md/);
 
     checkpointCalls(continuation, [{ id: "second-read", input: { action: "read" } }]);
     const nextContinuation = await api.next();

@@ -16,6 +16,7 @@ import { defineTool, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
 import { validateEventEnvelope } from "../../src/desktop/validation.js";
+import { decodeUnicodeText, encodeUnicodeText } from "../../src/documents/plain-text.js";
 import type { RuntimeEvent, ToolGate } from "../../src/domain/runtime.js";
 import { PinnedContextLoader } from "../../src/memory/context-loader.js";
 import { MemoryService } from "../../src/memory/memory-service.js";
@@ -44,6 +45,7 @@ async function fixture(
     createSkillPaths?: () => readonly string[] | Promise<readonly string[]>;
     createSkills?: () => readonly SessionSkill[] | Promise<readonly SessionSkill[]>;
     autoCompaction?: AutoCompactionConfig;
+    onWarning?: (message: string) => void;
   } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "pspore-pi-contract-"));
@@ -69,6 +71,7 @@ async function fixture(
     ...(options.createSkillPaths ? { createSkillPaths: options.createSkillPaths } : {}),
     ...(options.createSkills ? { createSkills: options.createSkills } : {}),
     ...(options.autoCompaction ? { autoCompaction: options.autoCompaction } : {}),
+    ...(options.onWarning ? { onWarning: options.onWarning } : {}),
   });
   cleanups.push(async () => {
     await adapter.disposeAll();
@@ -778,6 +781,125 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.ok(Buffer.byteLength(checkpoint) <= 6_000);
     assert.equal(Buffer.from(checkpoint).toString("utf8"), checkpoint);
   });
+
+  for (const edit of ["first file", "old header", "headerless", "empty", "header only", "deleted", "interrupted commit"] as const) {
+    test(`preserves a checkpoint edited during compaction (${edit}) across restart`, async (t) => {
+      const autoCompaction = { enabled: false, triggerTokens: 100_000, reserveTokens: 1_024, keepRecentTokens: 350 };
+      const warnings: string[] = [];
+      const { adapter, faux, root, modelRuntime } = await fixture({ autoCompaction, onWarning: (message) => warnings.push(message) });
+      const sessionsRoot = join(root, "sessions");
+      const { sessionFile } = await adapter.create(spec(root));
+      assert.ok(sessionFile);
+      const memory = await SessionWorkingMemory.forTranscript(sessionFile, sessionsRoot);
+      const checkpoint = join(memory.directory, "checkpoint.md");
+      const notes = join(memory.directory, "notes.md");
+      const history = "current fixture history ".repeat(35);
+      const prompt = async (runtime: PiRuntimeAdapter): Promise<string> => {
+        let request = "";
+        faux.setResponses([(context) => {
+          request = JSON.stringify(context.messages);
+          return fauxAssistantMessage(history);
+        }]);
+        await runtime.prompt("main", `Assess fixture state. ${history}`);
+        await runtime.waitForIdle("main");
+        assert.match(request, /Assess fixture state/);
+        return request;
+      };
+      const compact = async (runtime: PiRuntimeAdapter, summary: string): Promise<string> => {
+        let request = "";
+        faux.setResponses([(context) => {
+          request = JSON.stringify(context.messages);
+          return fauxAssistantMessage(summary);
+        }]);
+        await runtime.compact("main");
+        return request;
+      };
+
+      await prompt(adapter);
+      await prompt(adapter);
+      if (edit !== "first file") {
+        await compact(adapter, "Older uncorrected fixture snapshot.");
+        await prompt(adapter);
+        await prompt(adapter);
+      }
+      let releaseSummary!: () => void;
+      let receiveSummary!: () => void;
+      const requested = new Promise<void>((resolve) => { receiveSummary = resolve; });
+      const hold = new Promise<void>((resolve) => { releaseSummary = resolve; });
+      faux.setResponses([async () => {
+        receiveSummary();
+        await hold;
+        return fauxAssistantMessage("Outdated in-flight fixture summary.");
+      }]);
+      const interrupted = edit === "interrupted commit" ? t.mock.method(SessionWorkingMemory.prototype, "saveCheckpoint", async () => {
+        throw new Error("fixture interrupted before checkpoint publication");
+      }) : undefined;
+      const inFlight = adapter.compact("main");
+      let expected: Buffer | undefined;
+      try {
+        await Promise.race([requested, inFlight.then(() => { throw new Error("Compaction finished without a model request"); })]);
+        const correction = "User corrected the fixture to MANUAL-REGION-62.\n";
+        if (edit === "deleted") await rm(checkpoint);
+        else {
+          const keepHeader = edit === "old header" || edit === "header only" || edit === "interrupted commit";
+          const header = keepHeader ? (await readFile(checkpoint, "utf8")).split("\n", 1)[0]! : "";
+          const text = edit === "empty" ? "" : edit === "header only" ? header : (header ? `${header}\n` : "") + correction;
+          const format = edit === "old header" ? { encoding: "utf-8", bom: true } as const
+            : edit === "headerless" ? { encoding: "utf-16be", bom: true } as const : undefined;
+          expected = encodeUnicodeText(format ? text.replaceAll("\n", "\r\n") : text, format);
+          await mkdir(memory.directory, { recursive: true });
+          await writeFile(checkpoint, expected);
+          if (edit === "headerless") {
+            await writeFile(notes, encodeUnicodeText("UTF16-EDITOR-NOTE-86\r\nPassword: synthetic-note-fixture\r\n",
+              { encoding: "utf-16le", bom: true }));
+          }
+        }
+      } finally {
+        releaseSummary();
+        try {
+          if (interrupted) await assert.rejects(inFlight, /fixture interrupted before checkpoint publication/);
+          else await inFlight;
+        } finally { interrupted?.mock.restore(); }
+      }
+
+      if (expected === undefined) await assert.rejects(stat(checkpoint), { code: "ENOENT" });
+      else assert.deepEqual(await readFile(checkpoint), expected);
+      assert.deepEqual(warnings.splice(0), interrupted ? [] : ['Session "main" kept checkpoint.md because it changed during compaction']);
+      const assertCurrentMemory = (request: string) => {
+        assert.doesNotMatch(request, /Outdated in-flight fixture summary|Older uncorrected fixture snapshot|pSpore checkpoint:/);
+        if (edit === "empty" || edit === "deleted" || edit === "header only") assert.doesNotMatch(request, /MANUAL-REGION-62/);
+        else assert.match(request, /MANUAL-REGION-62/);
+      };
+      const assertWorkingMemorySource = (request: string) => {
+        assertCurrentMemory(request);
+        if (request.includes("MANUAL-REGION-62")) assert.match(request, /Session checkpoint \(checkpoint\.md\)/);
+        assert.doesNotMatch(request, /Automatic checkpoint \(model summary\)/);
+      };
+      const current = await prompt(adapter);
+      assertWorkingMemorySource(current);
+      if (edit === "headerless") {
+        assert.match(current, /UTF16-EDITOR-NOTE-86/);
+        assert.doesNotMatch(current, /synthetic-note-fixture/);
+      }
+      await adapter.disposeAll();
+      const resumed = await PiRuntimeAdapter.create({
+        agentDir: join(root, "agent"), sessionRoot: sessionsRoot, modelRuntime, autoCompaction, resolveModel: () => faux.getModel(),
+        onWarning: (message) => warnings.push(message),
+      });
+      cleanups.push(() => resumed.disposeAll());
+      await resumed.resume({ ...spec(root), sessionFile });
+      assertWorkingMemorySource(await prompt(resumed));
+      assertCurrentMemory(await compact(resumed, "A subsequently verified fixture summary."));
+      const saved = decodeUnicodeText(await readFile(checkpoint));
+      assert.match(saved?.text ?? "", /A subsequently verified fixture summary/);
+      if (edit === "old header" || edit === "headerless") {
+        assert.equal(saved?.encoding, edit === "old header" ? "utf-8" : "utf-16be");
+        assert.equal(saved?.bom, true);
+        assert.match(saved?.text ?? "", /-->\r\nA subsequently verified fixture summary\.\r\n$/);
+      }
+      assert.deepEqual(warnings, []);
+    });
+  }
 
   test("pauses a tool loop for compaction before the next request, then resumes without repeating tools", async () => {
     let executions = 0;

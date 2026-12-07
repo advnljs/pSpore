@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { access, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { decodeUnicodeText, encodeUnicodeText } from "../../src/documents/plain-text.js";
 import { createSessionCheckpointTool } from "../../src/memory/session-checkpoint-tool.js";
 import { PolicyEngine } from "../../src/policy/policy.js";
 import { SessionWorkingMemory } from "../../src/sessions/working-memory.js";
@@ -73,4 +75,26 @@ test("session checkpoint follows read and write policy with a session-specific t
   ] });
   assert.equal((await permission.evaluate(write)).decision, "deny");
   assert.equal((await permission.evaluate({ ...write, sessionId: "main" })).decision, "allow");
+});
+
+test("reads editor Unicode and retains progress encoding and line endings on replacement", async (t) => {
+  const { memory } = await workingMemory(t);
+  await memory.initializeNotes();
+  const progressPath = join(memory.directory, "progress.md");
+  const format = { encoding: "utf-16le", bom: true } as const;
+  await writeFile(progressPath, encodeUnicodeText("目标：确认当前状态。\r\nNext: check source.\r\n", format));
+  const initial = await memory.readProgress();
+  assert.equal(initial.text, "目标：确认当前状态。\nNext: check source.");
+  await memory.replaceProgress(initial.revision, "目标：已确认。\nNext: report.");
+  assert.deepEqual(decodeUnicodeText(await readFile(progressPath)), { ...format, text: "目标：已确认。\r\nNext: report.\r\n" });
+
+  const legacyBytes = encodeUnicodeText("\r\n", { encoding: "utf-8", bom: true });
+  await writeFile(progressPath, legacyBytes);
+  const info = await stat(progressPath);
+  const legacyRevision = createHash("sha256").update(`${info.dev}:${info.ino}:${info.ctimeMs}\0`).update(legacyBytes).digest("hex");
+  assert.equal((await memory.readProgress()).revision, legacyRevision, "existing clear markers still match UTF-8 editor files");
+
+  await writeFile(progressPath, Buffer.from([0xff, 0xfe, 0x41]));
+  await assert.rejects(memory.readProgress(), /not valid Unicode/);
+  assert.deepEqual((await memory.load()).readIssues, ["progress.md"]);
 });

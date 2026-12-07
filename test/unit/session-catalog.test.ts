@@ -58,7 +58,7 @@ test("initializes editable notes only on root creation and preserves existing no
 
   await rm(notes);
   assert.ok((await SessionCatalog.open(fixture.options)).get("main"));
-  await memory.saveCheckpoint("first-compaction", "A new checkpoint.", "");
+  await memory.saveCheckpoint("first-compaction", "A new checkpoint.", "", null);
   await assert.rejects(stat(notes), { code: "ENOENT" });
 });
 
@@ -127,8 +127,8 @@ test("removing a session drops its record and deletes only the transcript it own
   await catalog.add({ id: "kept", sessionFile: survivor, cwd: fixture.cwd });
   const doomedMemory = await SessionWorkingMemory.forTranscript(sessionFile, fixture.options.sessionsRoot);
   const keptMemory = await SessionWorkingMemory.forTranscript(survivor, fixture.options.sessionsRoot);
-  await doomedMemory.saveCheckpoint("doomed-compaction", "obsolete fixture work", "");
-  await keptMemory.saveCheckpoint("kept-compaction", "retained fixture work", "");
+  await doomedMemory.saveCheckpoint("doomed-compaction", "obsolete fixture work", "", null);
+  await keptMemory.saveCheckpoint("kept-compaction", "retained fixture work", "", null);
   await writeFile(join(doomedMemory.directory, "notes.md"), "doomed fixture note\n");
 
   const removed = await catalog.remove("doomed");

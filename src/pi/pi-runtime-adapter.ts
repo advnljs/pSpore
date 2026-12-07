@@ -155,6 +155,8 @@ interface SessionRecord {
 
 type BranchMessageEntry = { type: "message"; id: string; message: unknown };
 type ContextMessage = ReturnType<typeof sessionEntryToContextMessages>[number];
+type WorkingMemoryMarker = { compactionId: string; digest?: string; preserved?: true };
+type ActiveCheckpoint = { text: string; updatedAt?: string; cleared?: true; fileSource?: true };
 const CONTEXT_RESUME_MESSAGE = "pspore-context-resume";
 const WORKING_MEMORY_ENTRY = "pspore-session-working-memory";
 const SESSION_NOTES_MESSAGE = "pspore-session-user-notes";
@@ -806,11 +808,13 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         let currentCompaction = getLatestCompactionEntry(branch);
         const marker = branch.findLast((entry) => entry.type === "custom" && entry.customType === WORKING_MEMORY_ENTRY
           && typeof entry.data === "string" && entry.data.startsWith(markerPrefix));
-        let savedCompactionId = marker?.type === "custom" && typeof marker.data === "string" ? marker.data.slice(markerPrefix.length) : undefined;
+        let savedCheckpoint = marker?.type === "custom" && typeof marker.data === "string"
+          ? parseWorkingMemoryMarker(marker.data.slice(markerPrefix.length)) : undefined;
         const progressMarker = branch.findLast((entry) => entry.type === "custom" && entry.customType === PROGRESS_COMPACTION_ENTRY
           && typeof entry.data === "string" && entry.data.startsWith(markerPrefix));
         let savedProgressCompaction = progressMarker?.type === "custom" && typeof progressMarker.data === "string" ? progressMarker.data : undefined;
         let compactingClearRevision: string | undefined;
+        let compactingCheckpointRevision: string | null | undefined;
         let carryCheckpoint = false;
         let lastEvidencePrompt: string | undefined;
         let previousReadIssue = "";
@@ -826,15 +830,13 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
           previousReadIssue = issue;
           return snapshot;
         };
-        const checkpointForProgress = (snapshot: WorkingMemorySnapshot, compaction = currentCompaction) => {
+        const checkpointForProgress = (snapshot: WorkingMemorySnapshot, compaction = currentCompaction): ActiveCheckpoint => {
           // An in-flight summary started before the clear may finish afterwards.
           // Require the clear revision captured when that compaction actually started.
           if (snapshot.progress?.cleared
-            && savedProgressCompaction !== `${markerPrefix}${compaction?.id}:${snapshot.progress.revision}`) return "";
-          return checkpointForCompaction(snapshot, compaction, savedCompactionId);
+            && savedProgressCompaction !== `${markerPrefix}${compaction?.id}:${snapshot.progress.revision}`) return { text: "" };
+          return checkpointForCompaction(snapshot, compaction, savedCheckpoint);
         };
-        const checkpointTimestamp = (snapshot: WorkingMemorySnapshot) => snapshot.checkpointId === encodeURIComponent(currentCompaction?.id ?? "")
-          ? snapshot.checkpointUpdatedAt : currentCompaction?.timestamp;
         const cacheWorkingMemoryEstimate = (workingState: string, notes: string) => {
           const memoryMessage = workingState && currentCompaction ? convertToLlm([{
             role: "compactionSummary", summary: workingState, tokensBefore: currentCompaction.tokensBefore,
@@ -845,7 +847,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         };
         const refreshWorkingMemoryEstimate = async (workingMemory: SessionWorkingMemory) => {
           const snapshot = await loadWorkingMemory(workingMemory);
-          const workingState = sessionWorkingContext(snapshot, checkpointForProgress(snapshot), checkpointTimestamp(snapshot));
+          const workingState = sessionWorkingContext(snapshot, checkpointForProgress(snapshot));
           cacheWorkingMemoryEstimate(workingState, sessionUserNotes(snapshot, !workingState)?.content ?? "");
         };
         if (memory) {
@@ -856,11 +858,9 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             const summary = messages[index];
             const snapshot = await loadWorkingMemory(memory);
             const automatic = checkpointForProgress(snapshot);
-            const automaticUpdatedAt = checkpointTimestamp(snapshot);
             let originalEvidence = "";
-            const clearedCheckpoint = savedCompactionId !== undefined && savedCompactionId === currentCompaction?.id && !snapshot.checkpoint;
-            if (currentCompaction && evidence && !clearedCheckpoint && !snapshot.progress?.cleared && !snapshot.readIssues.includes("directory")
-              && !snapshot.readIssues.includes("progress.md")) {
+            if (currentCompaction && evidence && !automatic.cleared && !snapshot.progress?.cleared && !snapshot.readIssues.includes("directory")
+              && !snapshot.readIssues.includes("checkpoint.md") && !snapshot.readIssues.includes("progress.md")) {
               const leaf = sessionManager.getLeafEntry();
               const record = boundRecord();
               if (leaf?.type === "message" && leaf.message.role === "user" && leaf.id !== lastEvidencePrompt && record?.userInput) {
@@ -868,11 +868,11 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
                 if (record.spec.enabledTools?.includes(SESSION_CHECKPOINT_TOOL_NAME) !== false
                   && !record.spec.authorization?.deniedCapabilities?.includes("memory.read") && await this.#canRecallHistory(sessionId)) {
                   originalEvidence = evidence.forPrompt(record.userInput, currentCompaction.firstKeptEntryId,
-                    [automatic, snapshot.notes, snapshot.progress?.text].join("\n\n"));
+                    [automatic.text, snapshot.notes, snapshot.progress?.text].join("\n\n"));
                 }
               }
             }
-            const workingState = sessionWorkingContext(snapshot, automatic, automaticUpdatedAt, originalEvidence);
+            const workingState = sessionWorkingContext(snapshot, automatic, originalEvidence);
             const notes = sessionUserNotes(snapshot, !workingState);
             cacheWorkingMemoryEstimate(workingState, notes?.content ?? "");
             if (summary?.role === "compactionSummary") {
@@ -889,7 +889,8 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
           pi.on("session_before_compact", async ({ preparation }) => {
             const snapshot = await loadWorkingMemory(memory);
             compactingClearRevision = snapshot.progress?.cleared ? snapshot.progress.revision : undefined;
-            const previous = checkpointForProgress(snapshot);
+            compactingCheckpointRevision = snapshot.checkpointRevision;
+            const previous = checkpointForProgress(snapshot).text;
             if (previous) preparation.previousSummary = escapeMemoryBoundary(previous);
             else delete preparation.previousSummary;
             preparation.messagesToSummarize = withoutCheckpointSnapshots(preparation.messagesToSummarize);
@@ -930,19 +931,25 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             await this.#sessionNaming?.saveFromSummary(sessionId, latest.summary);
             record.compactionSummary = summaryFromCompaction(latest.summary) ?? record.compactionSummary;
             if (memory) {
+              if (compactingCheckpointRevision === undefined) throw new Error("Could not verify the session checkpoint at compaction start");
               const snapshot = carryCheckpoint ? await loadWorkingMemory(memory) : undefined;
               const sameClear = (snapshot?.progress?.cleared ? snapshot.progress.revision : undefined) === compactingClearRevision;
-              const previous = snapshot && sameClear ? checkpointForProgress(snapshot, previousCompaction) : "";
-              await memory.saveCheckpoint(latest.id, compactionMemoryText(latest.summary, latest.details), previous);
-              // Publish a text-free marker only after the checkpoint is durable. On later
-              // deletion it distinguishes a cleared file from an unfinished checkpoint.
+              const previous = snapshot && sameClear ? checkpointForProgress(snapshot, previousCompaction).text : "";
+              const digest = await memory.saveCheckpoint(latest.id, compactionMemoryText(latest.summary, latest.details), previous,
+                compactingCheckpointRevision);
+              // Record the completed checkpoint or the choice to keep the user's edited file.
+              // The marker carries no working memory text.
               const progressCompaction = compactingClearRevision === undefined ? undefined
                 : `${markerPrefix}${latest.id}:${compactingClearRevision}`;
               if (progressCompaction) sessionManager.appendCustomEntry(PROGRESS_COMPACTION_ENTRY, progressCompaction);
-              sessionManager.appendCustomEntry(WORKING_MEMORY_ENTRY, `${markerPrefix}${latest.id}`);
+              sessionManager.appendCustomEntry(WORKING_MEMORY_ENTRY, `${markerPrefix}${latest.id}:${digest ?? "preserved"}`);
               await this.#syncSession(record);
-              savedCompactionId = latest.id;
+              savedCheckpoint = digest ? { compactionId: latest.id, digest } : { compactionId: latest.id, preserved: true };
               savedProgressCompaction = progressCompaction;
+              if (!digest) {
+                const message = `Session ${JSON.stringify(sessionId)} kept checkpoint.md because it changed during compaction`;
+                try { this.#onWarning(message); } catch { process.emitWarning(message); }
+              }
             }
           } catch (error) {
             // Pi reports exceptions from extension handlers and continues. The
@@ -1581,17 +1588,16 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
 
 function sessionWorkingContext(
   { progress }: WorkingMemorySnapshot,
-  automatic: string,
-  automaticUpdatedAt?: string,
+  automatic: ActiveCheckpoint,
   evidence = "",
 ): string {
-  const automaticLabel = "Automatic checkpoint (model summary)";
+  const automaticLabel = automatic.fileSource ? "Session checkpoint (checkpoint.md)" : "Automatic checkpoint (model summary)";
   const original = evidence ? `Original transcript excerpts\n${escapeMemoryBoundary(evidence)}` : "";
-  const fitted = fitCheckpointContext(escapeMemoryBoundary(automatic),
-    automaticUpdatedAt ? `${automaticLabel} · ${automaticUpdatedAt}` : automaticLabel, original);
+  const fitted = fitCheckpointContext(escapeMemoryBoundary(automatic.text),
+    automatic.updatedAt ? `${automaticLabel} · ${automatic.updatedAt}` : automaticLabel, original);
   const sections = [
-    { label: automaticLabel, text: fitted.checkpoint, updatedAt: automaticUpdatedAt },
-    { label: `Working checkpoint (revision ${progress?.revision ?? "new"}) · model progress`,
+    { label: automaticLabel, text: fitted.checkpoint, updatedAt: automatic.updatedAt },
+    { label: `Working checkpoint (revision ${progress?.revision ?? "new"}) · progress.md`,
       text: progress?.cleared ? "Cleared. Save new progress only from current user instructions or newly verified work." : progress?.text,
       updatedAt: progress?.updatedAt },
   ].filter(({ text }) => text).sort((left, right) => (left.updatedAt ?? "").localeCompare(right.updatedAt ?? ""));
@@ -1648,16 +1654,38 @@ function projectToolResult(message: ContextMessage): ContextMessage {
   return content.some((part, index) => part !== message.content[index]) ? { ...message, content } : message;
 }
 
+function parseWorkingMemoryMarker(value: string): WorkingMemoryMarker | undefined {
+  const [compactionId, state] = value.split(":", 2);
+  if (!compactionId) return undefined;
+  if (state === "preserved") return { compactionId, preserved: true };
+  if (state && /^[a-f0-9]{64}$/.test(state)) return { compactionId, digest: state };
+  return { compactionId };
+}
+
 function checkpointForCompaction(memory: WorkingMemorySnapshot, compaction: CompactionEntry | null | undefined,
-  savedCompactionId: string | undefined): string {
-  if (!compaction) return "";
+  saved: WorkingMemoryMarker | undefined): ActiveCheckpoint {
   if (!memory.readIssues.includes("directory") && !memory.readIssues.includes("checkpoint.md")) {
-    if (memory.checkpointId === encodeURIComponent(compaction.id)) {
-      return mergeCompactionMemory("", compactionMemoryText(memory.checkpoint, compaction.details));
+    const savedForCurrent = saved !== undefined && saved.compactionId === compaction?.id;
+    const matchesCurrent = compaction !== null && compaction !== undefined && memory.checkpointId === encodeURIComponent(compaction.id);
+    const hasHeaderlessFile = memory.checkpointId === undefined && typeof memory.checkpointRevision === "string";
+    const changedSinceSave = saved?.digest !== undefined && memory.checkpointDigest !== saved.digest
+      && (memory.checkpointId === undefined || memory.checkpointId === encodeURIComponent(saved.compactionId));
+    if ((saved?.preserved && (savedForCurrent || !matchesCurrent)) || changedSinceSave || hasHeaderlessFile
+      || (savedForCurrent && memory.checkpointId === undefined)) {
+      return { ...checkpointFromFile(memory, memory.checkpoint), fileSource: true };
     }
-    if (memory.checkpointId === undefined && savedCompactionId === compaction.id) return memory.checkpoint;
+    if (compaction && matchesCurrent) {
+      return checkpointFromFile(memory, mergeCompactionMemory("", compactionMemoryText(memory.checkpoint, compaction.details)));
+    }
   }
-  return boundCheckpoint(mergeCompactionMemory("", compactionMemoryText(compaction.summary, compaction.details)));
+  return compaction ? {
+    text: boundCheckpoint(mergeCompactionMemory("", compactionMemoryText(compaction.summary, compaction.details))),
+    updatedAt: compaction.timestamp,
+  } : { text: "" };
+}
+
+function checkpointFromFile(memory: WorkingMemorySnapshot, text: string): ActiveCheckpoint {
+  return { text, ...(memory.checkpointUpdatedAt ? { updatedAt: memory.checkpointUpdatedAt } : {}), ...(!text ? { cleared: true } : {}) };
 }
 
 function escapeMemoryBoundary(text: string): string {
