@@ -45,7 +45,7 @@ export function createMemoryTools(sessionId, memory) {
         name: "memory_curate",
         label: "Curate Memory",
         description: [
-            "Curate durable cross-session facts and preferences in MEMORY.md. Keep one-off details in the session.",
+            "Curate durable cross-session facts and preferences in MEMORY.md. Keep one-off details in the session. Unspecified requests to remember task facts for later stay in the session.",
             "Send only fact for one new fact sourced to this session. For entries, read MEMORY.md for the exact expectedSha256.",
             "Default add takes fact and sources. Replace also takes entryId, the pSpore-memory-entry hash. Remove takes entryId only.",
             "Sources are session:ID, run:ID or file:workspace/path.md. On replace, merge sources by default or set replaceSources.",

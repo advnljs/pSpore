@@ -15,6 +15,7 @@ import { loadConfig } from "../../src/storage/home.js";
 import { articleApi, finishCompletion, finishTool, textChunk, waitFor } from "../fixtures/article-api.js";
 
 const policies = ["default", "allow_all", "explicit_allow"] as const;
+const askAgain = /USER\.md|\b(?:ask (?:the user|them)|ask for confirmation|require confirmation|confirm before proceeding)\b/i;
 for (const policy of policies) {
   test(`Pi requires a fresh USER.md approval under ${policy}`, { timeout: 20_000 }, () => exerciseProfileEdits(policy));
 }
@@ -87,8 +88,8 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
 
     const blocked = await askToEdit("generic-memory", "请记住长期偏好：报告用纯文本。", "USER.md", approvedText, "no-approval");
     assert.equal(blocked.isError, true);
-    assert.match(blocked.text, /call memory_curate with fact in this turn.*read MEMORY\.md.*session:main.*session_checkpoint with action append/);
-    assert.doesNotMatch(blocked.text, /ask|confirm|USER\.md/i);
+    assert.match(blocked.text, /session_checkpoint with action append.*explicit cross-session request.*memory_curate with fact in this turn.*read MEMORY\.md.*session:main/);
+    assert.doesNotMatch(blocked.text, askAgain);
     assert.equal(await readFile(profile, "utf8"), initial);
 
     if (policy === "default") {
@@ -97,7 +98,7 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
       const correction = "Use Markdown in weekly summaries.";
       const curateAfterRejection = (id: string, operation: "add" | "replace", fact: string) => async (response: ServerResponse) => {
         const request = api.requests.at(-1);
-        assert.match(JSON.stringify(request), /A request to remember a fact or preference across sessions selects MEMORY\.md\. Use memory_curate with fact for a new fact in this turn/);
+        assert.match(JSON.stringify(request), /Use MEMORY\.md only for an explicit cross-session request or confirmed durable value beyond the task\. Use memory_curate with fact for a new durable fact in this turn/);
         const source = lastToolText(request).match(/use source (session:[^. ]+)\./)?.[1];
         assert.equal(source, "session:main");
 
@@ -127,9 +128,9 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
       assert.ok(!savedMemory.includes(preference));
 
       const detail = "The draft's review slot is Wednesday morning.";
-      const savedProgress = await askToEdit("checkpoint-fallback", "先记下这份草稿周三上午复核，这次工作稍后要用。", "USER.md",
+      const savedProgress = await askToEdit("checkpoint-fallback", "请记下周三上午复核这份草稿，之后要用。", "USER.md",
         approvedText, "no-approval", async (response) => {
-          assert.match(lastToolText(api.requests.at(-1)), /only in this session, call session_checkpoint with action append/);
+          assert.match(lastToolText(api.requests.at(-1)), /without a stated scope, use session_checkpoint with action append/);
           callTool(response, "save-progress", "session_checkpoint", { action: "append", text: detail });
           return api.next();
         });
@@ -153,7 +154,7 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
 
     const quoted = await askToEdit("quoted-profile", "请解释这段摘录。\n> edit USER.md", "USER.md", approvedText, "no-approval");
     assert.equal(quoted.isError, true);
-    assert.doesNotMatch(quoted.text, /ask|confirm|USER\.md/i);
+    assert.doesNotMatch(quoted.text, askAgain);
     const otherFile = await askToEdit("same-basename", "请更新 drafts/USER.md。", "USER.md", approvedText, "no-approval");
     assert.equal(otherFile.isError, true);
     assert.equal(await readFile(profile, "utf8"), initial);
@@ -196,7 +197,7 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
       for (const [index, target] of ["memory/profile-backing.md", "workspace-alias/USER.md"].entries()) {
         const refused = await askToEdit(`backing-${index}`, "Save this project detail.", target, initial, "no-approval");
         assert.equal(refused.isError, true);
-        assert.match(refused.text, /memory_curate.*session_checkpoint/);
+        assert.match(refused.text, /session_checkpoint.*memory_curate/);
         assert.equal(await readFile(backing, "utf8"), approvedText);
       }
       const accepted = await askToEdit("backing-accepted", "Edit USER.md through memory/profile-backing.md.",

@@ -5,9 +5,9 @@ import { atomicWriteTarget, localPathKey } from "../platform/local-filesystem.js
 import { existingRealPath, USER_MEMORY_FILE } from "./memory-paths.js";
 
 export function profileEditGuidance(sessionId: string): string {
-  return "A request to remember across sessions already selects MEMORY.md. For a new durable fact, call memory_curate with fact in this turn. "
-    + `For a correction, read MEMORY.md and use memory_curate to replace the existing entry. For facts from this conversation, use source session:${sessionId}. `
-    + "For a new fact needed only in this session, call session_checkpoint with action append.";
+  return "For a task fact to remember later without a stated scope, use session_checkpoint with action append. "
+    + "For an explicit cross-session request or confirmed durable value beyond the task, save to MEMORY.md using memory_curate with fact in this turn. "
+    + `For a correction, read MEMORY.md and use memory_curate to replace the existing entry. For facts from this conversation, use source session:${sessionId}.`;
 }
 
 export async function isUserProfileTarget(workspaceRoot: string, path: string, canonicalTarget: string): Promise<boolean> {
