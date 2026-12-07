@@ -1,5 +1,11 @@
 # Overall Progress
 
+## 2026-12-07 10:50 CST — 0.1.73 公开发布并完成实装
+
+- 正式标签 `v0.1.73` 指向 `c915291`。Linux x64 与 ARM64 的 `npm run check` 均为 469 项通过、14 项按环境跳过。Linux ARM64 原生 Electron 以 1920 × 1080 核对两行顺序与预览回退，Windows 构建通过解压运行、CLI 和覆盖升级检查。 [主分支检查](https://github.com/advnljs/pSpore/actions/runs/47735606428) · [ARM64 桌面验收](https://github.com/advnljs/pSpore/actions/runs/47735606538)
+- GitHub Release 于 10:41:28 CST 公开。核对 8 个公开发布包及其 8 个校验文件。匿名下载 Windows 覆盖包，ZIP 完整性通过，版本、共享列表、渲染器和压缩摘要解析与标签中的文件逐字一致。 [GitHub Release](https://github.com/advnljs/pSpore/releases/tag/v0.1.73) · [正式发布流程](https://github.com/advnljs/pSpore/actions/runs/47736444569)
+- npm registry 记录发布时间为 10:46:47 CST，`latest` 为 `0.1.73`。公开 tarball 与 708 个文件的候选归档逐字节一致，SHA-1 和 SHA-512 也与 registry 一致。SHA-256 为 `57abc16215b013c9a62fcdd8edd8e507289cd54dcf0b89776f3a273bae38e1b6`。版本索引和归档 CDN 分别同步后，Ubuntu runner 使用空缓存和新 prefix 从 registry 安装，双 CLI、隔离 Daemon 就绪、会话与任务查询及正常停止全部通过。 [npm 版本](https://www.npmjs.com/package/p-spore/v/0.1.73) · [公开包安装复验](https://github.com/advnljs/pSpore/actions/runs/47737559886/attempts/3)
+
 ## 2026-12-07 10:19 CST — 0.1.73 会话列表名称与摘要
 
 - 桌面和 TUI 的根会话第一行显示用户名称、压缩生成名称或 sessionId，第二行显示最新压缩摘要或首条用户消息。保留手动名称，摘要由持久化的 Pi 压缩记录恢复。
