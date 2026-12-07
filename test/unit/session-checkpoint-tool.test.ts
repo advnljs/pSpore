@@ -26,7 +26,9 @@ test("session checkpoint serializes competing edits and rejects stale revisions 
   await assert.rejects(call(null), /Invalid session_checkpoint parameters/);
   await assert.rejects(call({ action: "overwrite", revision: "new", text: "Goal: avoid unrequested changes" }), /Invalid session_checkpoint parameters/);
   await assert.rejects(call({ action: "recall", offset: -1 }), /Invalid session_checkpoint parameters/);
-  await assert.rejects(call({ action: "recall", query: "inspect", ref: "source-1" }), /Recall accepts a query/);
+  const absent = await call({ action: "recall", query: "inspect", ref: "source-1" });
+  assert.deepEqual(JSON.parse(absent.content[0]?.type === "text" ? absent.content[0].text : "{}"),
+    { historical: true, status: "unavailable", hint: "Use recall without query or ref to browse this session's sources. Open a returned ref or try a more specific query." });
   assert.deepEqual((await call({ action: "read" })).details, { revision: "new" });
   await assert.rejects(access(memory.directory), { code: "ENOENT" });
   await assert.rejects(call({ action: "replace", text: "Goal: inspect evidence" }), /revision and text/);

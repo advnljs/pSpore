@@ -1,58 +1,117 @@
 import { Type } from "typebox";
-import { Value } from "typebox/value";
 import { defineTool } from "../pi/define-tool.js";
+import { sanitizeEvidenceText } from "../sessions/session-evidence.js";
 import { SESSION_PROGRESS_MAX_CHARS } from "../sessions/working-memory.js";
+import { tokenize } from "./tokenizer.js";
 export const SESSION_CHECKPOINT_TOOL_NAME = "session_checkpoint";
+const REVISION_PATTERN = "^(?:new|[a-f0-9]{64})$";
+const REVISION = new RegExp(REVISION_PATTERN);
 const parameters = Type.Object({
     action: Type.Enum(["read", "replace", "recall"], { type: "string" }),
-    revision: Type.Optional(Type.String({ pattern: "^(?:new|[a-f0-9]{64})$" })),
+    revision: Type.Optional(Type.String({ pattern: REVISION_PATTERN })),
     text: Type.Optional(Type.String({ maxLength: SESSION_PROGRESS_MAX_CHARS })),
     query: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
     ref: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
     offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
 }, { additionalProperties: false });
+const SOURCE_REF = /^[a-f0-9]{16}:\S{1,111}$/;
+const BROWSE_HINT = "Use recall without query or ref to browse this session's sources. Open a returned ref or try a more specific query.";
 export function createSessionCheckpointTool(memory, evidence) {
     return defineTool({
         name: SESSION_CHECKPOINT_TOOL_NAME,
         label: "Session Checkpoint",
         description: [
             "Save milestones and corrections during multi-stage work. Skip routine checkpoints and omit credentials.",
-            "Read returns current progress and revision (new if absent).",
-            "Replace takes revision and full text. Empty clears on request.",
-            "Recall verifies wording or decisions against original history. Search by query, open by ref, or omit both to list sources. Use offset to page a list or source. Report missing evidence.",
+            "Read returns progress and revision (new if absent). Replace needs that revision and full text. For a requested clear, send only action, revision and empty text.",
+            "Recall verifies original history. Search with a query string, open a ref string or omit both to browse. Page with an integer offset. Report missing evidence.",
         ].join(" "),
         parameters,
+        prepareArguments: parseIntent,
         executionMode: "sequential",
-        execute: async (_toolCallId, params, signal) => {
+        execute: async (_toolCallId, input, signal) => {
             signal?.throwIfAborted();
-            if (!Value.Check(parameters, params)) {
-                throw new Error("Invalid session_checkpoint parameters. Use read, replace, or recall with the documented fields and types.");
-            }
+            const params = parseIntent(input);
             if (params.action === "recall") {
-                const { query, ref, offset, revision, text } = params;
-                if (revision !== undefined || text !== undefined || (query !== undefined && (ref !== undefined || offset !== undefined))) {
-                    throw new Error("Recall accepts a query, a ref with optional offset, or an offset for the directory");
-                }
-                const result = evidence?.recall(params) ?? { status: "unavailable" };
-                const hint = result.status === "no_match" ? { hint: "Use recall without query to browse this session's sources, then open a ref." } : {};
-                return { content: [{ type: "text", text: JSON.stringify({ historical: true, ...result, ...hint }) }], details: {} };
+                const result = recallSession(params, evidence);
+                return { content: [{ type: "text", text: JSON.stringify({ historical: true, ...result }) }], details: {} };
             }
             if (!memory)
                 throw new Error("This session has no persistent checkpoint");
-            if (params.query !== undefined || params.ref !== undefined || params.offset !== undefined)
-                throw new Error("Use recall with query, ref or offset");
             if (params.action === "read") {
-                if (params.revision !== undefined || params.text !== undefined)
-                    throw new Error("Read takes only the action");
                 const { text, ...metadata } = await memory.readProgress();
                 return { content: [{ type: "text", text: JSON.stringify({ ...metadata, text }) }], details: metadata };
             }
-            if (params.revision === undefined || params.text === undefined)
-                throw new Error("Replace requires the current revision and text");
-            const { revision, updatedAt } = await memory.replaceProgress(params.revision, params.text, signal);
-            const details = { revision, ...(updatedAt ? { updatedAt } : {}) };
+            const { revision, text } = params;
+            const { revision: savedRevision, updatedAt } = await memory.replaceProgress(revision, text, signal);
+            const details = { revision: savedRevision, ...(updatedAt ? { updatedAt } : {}) };
             return { content: [{ type: "text", text: JSON.stringify(details) }], details };
         },
     });
+}
+// Normalize before Pi's schema validation and coercion. Calling execute
+// directly uses the same checks and never infers a write from optional fields.
+function parseIntent(input) {
+    if (typeof input !== "object" || input === null || Array.isArray(input) || !("action" in input)) {
+        throw new Error("Invalid session_checkpoint parameters. Supply action read, replace, or recall.");
+    }
+    if (input.action === "read")
+        return { action: "read" };
+    if (input.action === "replace") {
+        const revision = "revision" in input ? input.revision : undefined;
+        const text = "text" in input ? input.text : undefined;
+        if (typeof revision !== "string" || !REVISION.test(revision) || typeof text !== "string") {
+            throw new Error("Replace requires the current revision and text as strings. Read progress to get its revision.");
+        }
+        if (text.length > SESSION_PROGRESS_MAX_CHARS)
+            throw new Error("Session progress is too long; shorten it and try again.");
+        if (text === "" && Object.keys(input).some((key) => key !== "action" && key !== "revision" && key !== "text")) {
+            throw new Error("To clear progress, send only action, the current revision and empty text.");
+        }
+        if (text !== "" && !text.replace(/\u0085/g, "\n").trim()) {
+            throw new Error("Replace requires nonblank progress. To clear, send empty text explicitly.");
+        }
+        return { action: "replace", revision, text };
+    }
+    if (input.action !== "recall") {
+        throw new Error("Invalid session_checkpoint parameters. Supply action read, replace, or recall.");
+    }
+    const ref = "ref" in input && typeof input.ref === "string" ? input.ref.trim() : "";
+    const query = "query" in input && typeof input.query === "string" ? sanitizeEvidenceText(input.query) : "";
+    const offset = "offset" in input ? input.offset : undefined;
+    if (SOURCE_REF.test(ref)) {
+        const fallback = query && query.length <= 512 && tokenize(query).length ? { query } : {};
+        return { action: "recall", ref, ...recallOffset(offset), ...fallback };
+    }
+    if (query.length > 512)
+        throw new Error("Use a recall query of up to 512 characters or browse without a query.");
+    if (query && tokenize(query).length)
+        return { action: "recall", query };
+    return { action: "recall", ...recallOffset(offset) };
+}
+function recallSession({ query, ref, offset }, evidence) {
+    const recall = (request) => evidence?.recall(request) ?? { status: "unavailable" };
+    if (ref !== undefined) {
+        const result = recall({ ref, ...(offset === undefined ? {} : { offset }) });
+        if (result.status === "source")
+            return result;
+    }
+    if (query !== undefined) {
+        const result = recall({ query });
+        if (result.status === "no_match" || result.status === "unavailable")
+            return { ...result, hint: BROWSE_HINT };
+        return ref ? { ...result, hint: "The requested ref is unavailable. These matches are from this session's query." } : result;
+    }
+    if (ref !== undefined)
+        return { status: "unavailable", hint: BROWSE_HINT };
+    return recall(offset === undefined ? {} : { offset });
+}
+function recallOffset(value) {
+    if (value === undefined || value === null || (typeof value === "string" && !value.trim()))
+        return {};
+    const offset = typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value) : value;
+    if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) {
+        throw new Error("Invalid session_checkpoint parameters. Offset must be a nonnegative integer.");
+    }
+    return { offset };
 }
 //# sourceMappingURL=session-checkpoint-tool.js.map

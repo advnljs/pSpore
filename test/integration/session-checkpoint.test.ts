@@ -211,9 +211,121 @@ test("the model can checkpoint before compaction and reuse corrected progress af
   }
 });
 
-function checkpointCall(response: ServerResponse, input: Record<string, unknown>): void {
+test("real Pi tool calls interpret only the selected checkpoint action and preserve exact writes", { timeout: 25_000 }, async () => {
+  const home = await mkdtemp(join(tmpdir(), "pspore-checkpoint-intent-"));
+  const api = await articleApi();
+  let daemon: PsporeDaemon | undefined;
+  let client: ProtocolClient | undefined;
+  try {
+    const paths = await api.configure(home);
+    daemon = await PsporeDaemon.start({ home });
+    client = new ProtocolClient({ socketPath: paths.socket, clientId: "checkpoint-intent" });
+    await client.connect();
+
+    let turn = 0;
+    const call = async (input: Record<string, unknown>, sessionId = "main", prompt?: string): Promise<string> => {
+      turn += 1;
+      const answer = `Checkpoint tool turn ${turn} completed.`;
+      await client!.command("session.prompt", { text: prompt ?? `Inspect session evidence for turn ${turn}.` }, { sessionId });
+      checkpointCall(await api.next(), input, `checkpoint-${turn}`);
+      const continuation = await api.next();
+      const messages = api.requests.at(-1)?.["messages"];
+      assert.ok(Array.isArray(messages));
+      const result = messages.findLast((message: { role?: string }) => message.role === "tool");
+      assert.ok(result);
+      const content: unknown = result.content;
+      const output = Array.isArray(content) ? content.map((part: { text?: string }) => part.text ?? "").join("") : content;
+      assert.equal(typeof output, "string");
+      reply(continuation, answer);
+      await waitFor(() => daemon!.kernel.snapshot().sessions[sessionId]?.status === "idle"
+        && daemon!.kernel.snapshot().sessions[sessionId]?.messages.at(-1)?.text === answer, answer);
+      return String(output);
+    };
+
+    const extras = { revision: "new", text: "", query: null, ref: "underspecified", offset: 0 };
+    const original = "Citrine compass was chosen because the magnetic ruler drifts. " + "A separate workshop measurement was recorded. ".repeat(70);
+    assert.deepEqual(JSON.parse(await call({ action: "read", ...extras }, "main", original)), { revision: "new", text: "" });
+    const transcript = daemon.kernel.snapshot().sessions["main"]?.sessionFile;
+    assert.ok(transcript);
+    const memory = await SessionWorkingMemory.forTranscript(transcript, paths.sessions);
+    const progressFile = join(memory.directory, "progress.md");
+    await assert.rejects(access(progressFile), { code: "ENOENT" });
+
+    const progress = "Goal: finish the workshop report.";
+    const saved = JSON.parse(await call({ ...extras, action: "replace", text: progress, query: "Unrelated text", ref: null })) as { revision: string };
+    assert.match(saved.revision, /^[a-f0-9]{64}$/);
+    const savedBytes = await readFile(progressFile);
+    assert.equal(JSON.parse(await call({ ...extras, action: "read", text: "Discard the report." })).text, progress);
+    assert.deepEqual(await readFile(progressFile), savedBytes);
+
+    const protectedWrites = [
+      [{ ...extras, action: "replace", revision: null, text: progress }, /current revision and text/],
+      [{ ...extras, action: "replace", revision: saved.revision, text: 42 }, /text as strings/],
+      [{ ...extras, action: "replace", revision: saved.revision, text: null }, /text as strings/],
+      [{ ...extras, action: "replace", revision: saved.revision, text: " \u0085 " }, /nonblank progress/],
+      [{ ...extras, action: "replace", revision: saved.revision }, /To clear progress, send only/],
+      [{ ...extras, action: "replace", revision: "new", text: "Incorrect revision." }, /progress changed/],
+      [{ ...extras, action: "replace", revision: saved.revision, text: "password: synthetic-workshop-value" }, /credential-like/],
+    ] as const;
+    for (const [input, problem] of protectedWrites) {
+      const output = await call(input);
+      assert.match(output, problem);
+      assert.doesNotMatch(output, /synthetic-workshop-value/);
+      assert.deepEqual(await readFile(progressFile), savedBytes);
+    }
+
+    const matches = JSON.parse(await call({
+      ...extras, action: "recall", query: "citrine compass", ref: "4e3bc06a",
+    })) as { status: string; sources: { ref: string; text: string }[] };
+    assert.equal(matches.status, "matched");
+    const match = matches.sources.find(({ text }) => text.includes("magnetic ruler drifts"));
+    assert.ok(match);
+    const truncated = JSON.parse(await call({
+      ...extras, action: "recall", query: "citrine compass", ref: match.ref.slice(0, -3),
+    })) as typeof matches;
+    assert.equal(truncated.status, "matched");
+    assert.ok(truncated.sources.some(({ ref }) => ref === match.ref));
+    const opened = JSON.parse(await call({
+      ...extras, action: "recall", ref: match.ref, query: "contradictory query",
+    })) as { status: string; source: { ref: string; nextOffset: number | null; offset: number; text: string } };
+    assert.equal(opened.status, "source");
+    assert.equal(opened.source.ref, match.ref);
+    assert.match(opened.source.text, /Citrine compass/);
+    const nextOffset = opened.source.nextOffset;
+    assert.equal(typeof nextOffset, "number");
+    const next = JSON.parse(await call({ ...extras, action: "recall", ref: match.ref, offset: nextOffset, query: " " })) as typeof opened;
+    assert.equal(next.status, "source");
+    assert.equal(next.source.offset, nextOffset);
+
+    const firstPage = JSON.parse(await call({ ...extras, action: "recall", query: "  ", ref: null })) as {
+      status: string; nextOffset: number; sources: { ref: string }[];
+    };
+    assert.equal(firstPage.status, "directory");
+    assert.ok(firstPage.nextOffset > 0);
+    const nextPage = JSON.parse(await call({ ...extras, action: "recall", offset: firstPage.nextOffset })) as typeof firstPage;
+    assert.equal(nextPage.status, "directory");
+    assert.ok(nextPage.sources.length && nextPage.sources.every(({ ref }) => !firstPage.sources.some((source) => source.ref === ref)));
+    const other = await client.command<{ sessionId: string }>("session.create", {});
+    const foreign = JSON.parse(await call({ ...extras, action: "recall", ref: match.ref }, other.sessionId));
+    assert.equal(foreign.status, "unavailable");
+    assert.match(foreign.hint, /browse this session/);
+    assert.doesNotMatch(JSON.stringify(foreign), /Citrine compass/);
+    assert.deepEqual(await readFile(progressFile), savedBytes);
+
+    await call({ action: "replace", revision: saved.revision, text: "" });
+    assert.equal((await memory.readProgress()).text, "");
+    assert.deepEqual(api.errors, []);
+  } finally {
+    await client?.close();
+    await api.close();
+    await daemon?.stop();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+function checkpointCall(response: ServerResponse, input: Record<string, unknown>, id = "checkpoint-call"): void {
   response.write(`data: ${JSON.stringify({ id: "chatcmpl-article-fixture", object: "chat.completion.chunk", created: 0, model: "article-fixture",
-    choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "checkpoint-call", type: "function",
+    choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id, type: "function",
       function: { name: "session_checkpoint", arguments: JSON.stringify(input) } }] }, finish_reason: null }] })}\n\n`);
   finishTool(response);
 }
