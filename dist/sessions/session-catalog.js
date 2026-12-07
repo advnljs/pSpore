@@ -2,6 +2,7 @@ import { readFile, readdir, realpath, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { atomicWriteJson } from "../storage/atomic.js";
 import { resolveSessionFile } from "./session-file.js";
+import { SessionWorkingMemory } from "./working-memory.js";
 export class SessionCatalog {
     #path;
     #sessionsRoot;
@@ -77,6 +78,8 @@ export class SessionCatalog {
             const path = await this.#sessionFile(record.sessionFile);
             await rm(path, { force: true });
             transcriptRemoved = true;
+            const memory = await SessionWorkingMemory.forTranscript(path, this.#sessionsRoot);
+            await memory.remove();
         }
         catch {
             // The record is gone either way; an unreachable or out-of-root transcript

@@ -1,5 +1,9 @@
 # Module: Memory and Search
 
+## 会话工作记忆
+
+`src/sessions/working-memory.ts` 在各会话的专属目录管理有界的 `checkpoint.md` 与人工维护的 `notes.md`。`src/pi/pi-runtime-adapter.ts` 在真实压缩事件落盘并在模型请求与下次压缩时读取。`src/memory/memory-privacy.ts` 在自动写入和注入前处理常见凭据。对应契约验收在 `test/contract/pi-runtime-adapter.test.ts`。
+
 ## 2026-12-07 固定上下文的读取时机
 
 Daemon 启动以及应用创建或恢复 runtime 时调用 `PinnedContextLoader`。同一后台中新建的会话使用当前的 `MEMORY.md` 与配置内的其他固定文件。已打开会话继续使用自己的快照。约束、存储设计与验证方式见 `docs/long-run-memory.md`。

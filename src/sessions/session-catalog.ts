@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { RootSessionMetadata, RootSessionTitleSource } from "../domain/runtime.js";
 import { atomicWriteJson } from "../storage/atomic.js";
 import { resolveSessionFile } from "./session-file.js";
+import { SessionWorkingMemory } from "./working-memory.js";
 
 export interface RootSessionRecord extends RootSessionMetadata {
   id: string;
@@ -110,6 +111,8 @@ export class SessionCatalog {
       const path = await this.#sessionFile(record.sessionFile);
       await rm(path, { force: true });
       transcriptRemoved = true;
+      const memory = await SessionWorkingMemory.forTranscript(path, this.#sessionsRoot);
+      await memory.remove();
     } catch {
       // The record is gone either way; an unreachable or out-of-root transcript
       // is left on disk rather than resolved through an unchecked path.

@@ -20,6 +20,7 @@ import type { RuntimeEvent, ToolGate } from "../../src/domain/runtime.js";
 import type { SessionSkill } from "../../src/plugins/types.js";
 import { PiRuntimeAdapter, type PiRuntimeAdapterOptions } from "../../src/pi/pi-runtime-adapter.js";
 import { toEventEnvelope } from "../../src/protocol/schema.js";
+import { boundCheckpoint, SessionWorkingMemory } from "../../src/sessions/working-memory.js";
 import type { AutoCompactionConfig } from "../../src/settings/compaction-settings.js";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -650,6 +651,105 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
       (event) => event.type === "compaction.completed" && event.payload["reason"] === "token_threshold",
     ));
     assert.ok(faux.state.callCount >= 2);
+  });
+
+  test("keeps compacted working memory across updates and restart, with independent live notes", async (t) => {
+    const autoCompaction = { enabled: false, triggerTokens: 100_000, reserveTokens: 1_024, keepRecentTokens: 20 };
+    const { adapter, faux, root, modelRuntime } = await fixture({ autoCompaction });
+    const sessionsRoot = join(root, "sessions");
+    const { sessionFile } = await adapter.create(spec(root));
+    assert.ok(sessionFile);
+    const memory = await SessionWorkingMemory.forTranscript(sessionFile, sessionsRoot);
+    const checkpoint = join(memory.directory, "checkpoint.md");
+    const notes = join(memory.directory, "notes.md");
+    const history = "ordinary project details ".repeat(30);
+    const syntheticSecret = "synthetic-short-password";
+    const observation = async (current: PiRuntimeAdapter, sessionId: string): Promise<string> => {
+      const before = faux.state.callCount;
+      let payload = "";
+      faux.setResponses([(context) => {
+        assert.doesNotMatch(context.systemPrompt ?? "", /session memory|corrected-role/);
+        payload = JSON.stringify(context.messages);
+        return fauxAssistantMessage(history);
+      }]);
+      await current.prompt(sessionId, `Review the project. ${history}`);
+      await current.waitForIdle(sessionId);
+      assert.equal(faux.state.callCount, before + 1);
+      assert.match(payload, /Review the project/);
+      return payload;
+    };
+    const compact = async (summary: string, failure?: RegExp): Promise<string> => {
+      const inputs: string[] = [];
+      faux.setResponses(Array.from({ length: 2 }, () => (context) => {
+        inputs.push(JSON.stringify(context.messages));
+        return fauxAssistantMessage(summary);
+      }));
+      if (failure) await assert.rejects(adapter.compact("main"), failure);
+      else await adapter.compact("main");
+      assert.ok(inputs.length > 0 && inputs.length <= 2, "only Pi's normal summary and optional split-turn requests");
+      return inputs.join("\n");
+    };
+
+    await observation(adapter, "main");
+    await assert.rejects(stat(memory.directory), { code: "ENOENT" });
+    await observation(adapter, "main");
+    const starter = `- pending-verification-one\nPassword:\n  ${syntheticSecret}\n- confirmed-fixture-owner`;
+    await compact(starter);
+    const firstCheckpoint = await readFile(checkpoint, "utf8");
+    assert.match(firstCheckpoint, /pending-verification-one/);
+    assert.doesNotMatch(firstCheckpoint, /synthetic-short-password|Password:/);
+    assert.equal(await readFile(notes, "utf8"), "");
+    await writeFile(notes, "- corrected-role-one\n- Password: another-synthetic-secret\n");
+    const afterFirst = await observation(adapter, "main");
+    assert.match(afterFirst, /pending-verification-one/);
+    assert.match(afterFirst, /corrected-role-one/);
+    assert.doesNotMatch(afterFirst, /synthetic-short-password|another-synthetic-secret/);
+    await observation(adapter, "main");
+    const failedWrite = t.mock.method(SessionWorkingMemory.prototype, "saveCheckpoint", async () => {
+      throw new Error("simulated checkpoint write failure");
+    });
+    try {
+      const input = await compact("- recover-from-safe-pi-summary\nPassword: synthetic-failure-secret", /simulated checkpoint write failure/);
+      assert.match(input, /pending-verification-one/);
+      assert.equal(await readFile(checkpoint, "utf8"), firstCheckpoint, "a failed checkpoint leaves the previous file intact");
+    } finally {
+      failedWrite.mock.restore();
+    }
+    const afterFailure = await observation(adapter, "main");
+    assert.match(afterFailure, /recover-from-safe-pi-summary/);
+    assert.doesNotMatch(afterFailure, /pending-verification-one|synthetic-failure-secret/);
+    await observation(adapter, "main");
+    const iteration = await compact("- pending-verification-two\n- confirmed-fixture-owner");
+    assert.match(iteration, /recover-from-safe-pi-summary/);
+    assert.doesNotMatch(iteration, /corrected-role-one|synthetic-short-password/);
+    assert.match(await readFile(notes, "utf8"), /corrected-role-one/);
+
+    await adapter.disposeAll();
+    const resumed = await PiRuntimeAdapter.create({
+      agentDir: join(root, "agent"), sessionRoot: sessionsRoot, modelRuntime, autoCompaction, resolveModel: () => faux.getModel(),
+    });
+    cleanups.push(() => resumed.disposeAll());
+    await resumed.resume({ ...spec(root), sessionFile });
+    await resumed.create({ ...spec(root), sessionId: "other" });
+    assert.doesNotMatch(await observation(resumed, "other"), /pending-verification|corrected-role/);
+    await writeFile(notes, "- corrected-role-two\n");
+    const afterRestart = await observation(resumed, "main");
+    assert.match(afterRestart, /pending-verification-two/);
+    assert.match(afterRestart, /corrected-role-two/);
+    assert.doesNotMatch(afterRestart, /pending-verification-one|corrected-role-one/);
+
+    await rm(memory.directory, { recursive: true });
+    assert.doesNotMatch(await observation(resumed, "main"), /pending-verification|corrected-role/);
+  });
+
+  test("retains both ends of a long Unicode checkpoint within budget", () => {
+    const summary = `最初目标${"已确认🙂".repeat(5_000)}下一步`;
+    const checkpoint = boundCheckpoint(summary);
+    assert.match(checkpoint, /^最初目标/);
+    assert.match(checkpoint, /下一步$/);
+    assert.match(checkpoint, /Working memory truncated/);
+    assert.ok(Buffer.byteLength(checkpoint) <= 6_000);
+    assert.equal(Buffer.from(checkpoint).toString("utf8"), checkpoint);
   });
 
   test("pauses a tool loop for compaction before the next request, then resumes without repeating tools", async () => {

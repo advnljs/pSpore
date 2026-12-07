@@ -6,6 +6,7 @@ import { afterEach, test } from "node:test";
 
 import { summaryFromCompaction, titleFromCompaction } from "../../src/sessions/compaction-metadata.js";
 import { SessionCatalog } from "../../src/sessions/session-catalog.js";
+import { SessionWorkingMemory } from "../../src/sessions/working-memory.js";
 
 const cleanups: string[] = [];
 
@@ -105,13 +106,20 @@ test("removing a session drops its record and deletes only the transcript it own
   await writeFile(survivor, "{}\n", { mode: 0o600 });
   await catalog.add({ id: "doomed", sessionFile, cwd: fixture.cwd });
   await catalog.add({ id: "kept", sessionFile: survivor, cwd: fixture.cwd });
+  const doomedMemory = await SessionWorkingMemory.forTranscript(sessionFile, fixture.options.sessionsRoot);
+  const keptMemory = await SessionWorkingMemory.forTranscript(survivor, fixture.options.sessionsRoot);
+  await doomedMemory.saveCheckpoint("doomed-compaction", "obsolete fixture work", "");
+  await keptMemory.saveCheckpoint("kept-compaction", "retained fixture work", "");
+  await writeFile(join(doomedMemory.directory, "notes.md"), "doomed fixture note\n");
 
   const removed = await catalog.remove("doomed");
   assert.equal(removed?.record.id, "doomed");
   assert.equal(removed?.transcriptRemoved, true);
   assert.equal(catalog.get("doomed"), undefined);
   await assert.rejects(stat(sessionFile), /ENOENT/);
+  await assert.rejects(stat(doomedMemory.directory), /ENOENT/);
   assert.equal((await stat(survivor)).isFile(), true);
+  assert.equal((await keptMemory.load()).checkpoint, "retained fixture work");
   // The deletion is durable, not just in memory.
   assert.deepEqual((await SessionCatalog.open(fixture.options)).list().map((record) => record.id), ["kept"]);
   assert.equal(await catalog.remove("doomed"), undefined);

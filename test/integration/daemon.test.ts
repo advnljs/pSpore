@@ -345,6 +345,8 @@ describe("daemon vertical slice", () => {
     assert.equal(hello.snapshot.daemon.phase, "ready");
     await waitFor(() => Object.values(daemon.kernel.snapshot().runs).some((run) => run.source === "boot" && run.status === "running"));
     assert.equal(daemon.kernel.snapshot().daemon.phase, "ready");
+    await waitFor(() => Object.values(daemon.kernel.snapshot().sessions).some((session) =>
+      session.sessionId.startsWith("run:") && session.status === "running"));
     runtime.finishAll();
     await waitFor(() => Object.values(daemon.kernel.snapshot().runs).some((run) => run.source === "boot" && run.status === "succeeded"));
     assert.equal(Object.keys(daemon.kernel.snapshot().sessions).some((sessionId) => sessionId.startsWith("run:")), false);

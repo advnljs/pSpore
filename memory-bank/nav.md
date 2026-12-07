@@ -1,6 +1,6 @@
 # Project Navigation
 
-长程记忆的存储、更新时机与评测分工见 `docs/long-run-memory.md`，候选开发的逐轮证据见 `overall-progress.md`。
+每会话的检查点和人工笔记在 pSpore home 的 `state/session-memory/` 下，全局记忆在 `workspace/MEMORY.md`。长程记忆的存储、更新时机与评测分工见 `docs/long-run-memory.md`，候选开发的逐轮证据见 `overall-progress.md`。
 
 Windows 普通进程的命令匹配在 `src/shell/windows-process-query.ts`；内存排名工具入口是 `src/tools/process-details.ts`。系统查询和受保护 Node 分别在 `src/shell/windows-process-diagnostics.ts` 和 `src/shell/windows-protected-process-node.ts`。PowerShell 5.1 解析、普通权限和错误分支的测试在 `test/unit/windows-process-diagnostics.test.ts`。
 
