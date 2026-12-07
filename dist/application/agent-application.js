@@ -160,6 +160,18 @@ export class AgentApplication {
                     await this.#publishSnapshot(this.#view(sessionId));
                 return rootMetadata(record);
             }
+            case "session.memory.init": {
+                exactPayload(command.payload, [], command.type);
+                const sessionId = requiredSessionId(command);
+                return this.#serializeSession(sessionId, async () => {
+                    if (this.#deletingSessions.has(sessionId))
+                        throw new CommandError("session_busy", `Session is being deleted: ${sessionId}`);
+                    const directory = await this.#sessionCatalog.initializeNotes(sessionId);
+                    if (!directory)
+                        throw new CommandError("session_not_found", `Session is not in the persistent catalog: ${sessionId}`);
+                    return { directory };
+                });
+            }
             case "session.delete": {
                 exactPayload(command.payload, [], command.type);
                 const sessionId = requiredSessionId(command);

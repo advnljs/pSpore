@@ -84,11 +84,17 @@ export class SessionCatalog {
       createdAt: now,
       updatedAt: now,
     };
-    await this.#mutate((next) => {
+    await this.#mutate(async (next) => {
       if (next.has(id)) throw new Error(`Root session already exists: ${id}`);
+      await this.#initializeNotes(sessionFile);
       next.set(id, record);
     });
     return structuredClone(record);
+  }
+
+  async initializeNotes(id: string): Promise<string | undefined> {
+    const record = this.#records.get(id);
+    return record ? this.#initializeNotes(record.sessionFile) : undefined;
   }
 
   /**
@@ -220,10 +226,16 @@ export class SessionCatalog {
     return resolveSessionFile(path, { root: this.#sessionsRoot, allowMissing: true });
   }
 
-  #mutate(operation: (records: Map<string, RootSessionRecord>) => void | false): Promise<void> {
+  async #initializeNotes(sessionFile: string): Promise<string> {
+    const memory = await SessionWorkingMemory.forTranscript(sessionFile, this.#sessionsRoot);
+    await memory.initializeNotes();
+    return memory.directory;
+  }
+
+  #mutate(operation: (records: Map<string, RootSessionRecord>) => void | false | Promise<void | false>): Promise<void> {
     const task = this.#tail.then(async () => {
       const next = new Map([...this.#records].map(([id, record]) => [id, structuredClone(record)]));
-      if (operation(next) === false) return;
+      if (await operation(next) === false) return;
       await this.#write(next);
       this.#records = next;
     });

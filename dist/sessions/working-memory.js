@@ -32,6 +32,18 @@ export class SessionWorkingMemory {
         const identity = createHash("sha256").update(localPathKey(relative(root, transcript))).digest("hex");
         return new SessionWorkingMemory(join(dirname(root), "session-memory"), identity);
     }
+    async initializeNotes() {
+        if (!await this.#directoryReady(true))
+            throw new Error("Session working memory directory is unavailable");
+        const path = join(this.directory, NOTES);
+        await writeFile(path, "", { flag: "wx", mode: 0o600 }).catch(async (error) => {
+            if (errorCode(error) !== "EEXIST")
+                throw error;
+            const current = await lstat(path);
+            if (!current.isFile() || current.nlink !== 1)
+                throw new Error("Session notes are not a regular private file");
+        });
+    }
     async load() {
         const empty = { checkpoint: "", checkpointId: undefined, notes: "" };
         const ready = await this.#directoryReady(false).catch(() => undefined);
@@ -106,10 +118,6 @@ export class SessionWorkingMemory {
         const existing = await lstat(path).catch(onMissing);
         if (existing && (!existing.isFile() || existing.nlink !== 1))
             throw new Error("Session checkpoint is not a regular private file");
-        await writeFile(join(this.directory, NOTES), "", { flag: "wx", mode: 0o600 }).catch((error) => {
-            if (errorCode(error) !== "EEXIST")
-                throw error;
-        });
         const checkpoint = boundCheckpoint(previous ? `${previous}\n\n${summary}` : summary);
         await atomicWriteFile(path, `<!-- pSpore checkpoint: ${encodeURIComponent(compactionId)} -->\n${checkpoint}\n`, 0o600);
     }

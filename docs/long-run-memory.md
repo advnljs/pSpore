@@ -6,7 +6,7 @@
 
 ## 会话检查点与人工修正
 
-后台运行时，执行 `p-spore sessions` 查根会话 ID，再用 `p-spore session memory ID` 查看具体文件路径。这个只读命令也能显示首次写入时将使用的路径。
+后台运行时，执行 `p-spore sessions` 查根会话 ID，再用 `p-spore session memory ID` 查看文件路径。新建根会话时，`notes.md` 已可编辑。旧会话缺少这个文件时，运行 `p-spore session memory ID --init-notes` 创建空笔记。该命令会保留已有笔记。
 
 Pi 会话 JSONL 保存历史。pSpore 在 `state/session-memory/<会话文件标识>/` 保存 UTF-8 Markdown。标识来自会话文件在 sessions 根目录内的相对路径，后台重启仍能找到原记录。删除后重建同名会话会获得新目录。
 

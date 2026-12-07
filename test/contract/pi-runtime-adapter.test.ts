@@ -698,7 +698,7 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     const firstCheckpoint = await readFile(checkpoint, "utf8");
     assert.match(firstCheckpoint, /pending-verification-one/);
     assert.doesNotMatch(firstCheckpoint, /synthetic-short-password|Password:/);
-    assert.equal(await readFile(notes, "utf8"), "");
+    await assert.rejects(stat(notes), { code: "ENOENT" });
     await writeFile(notes, "- corrected-role-one\n- Password: another-synthetic-secret\n");
     const afterFirst = await observation(adapter, "main");
     assert.match(afterFirst, /pending-verification-one/);

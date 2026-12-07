@@ -1,5 +1,12 @@
 # Overall Progress
 
+## 2026-12-07 13:55 CST — 长程记忆候选 006 与首轮黑盒报告
+
+- 新建持久根会话时即创建可直接编辑的私有 `notes.md`，首次提问前的更正即可进入工作请求。旧会话可通过 `p-spore session memory ID --init-notes` 安全初始化，已有内容原样保留。普通轮次和后续压缩不重建已经删除的人工笔记。入口在 `src/sessions/session-catalog.ts`、`src/sessions/working-memory.ts` 及应用和 CLI 的会话命令。
+- Linux aarch64 的 `npm run check` 共 503 项，490 通过、13 平台跳过，构建通过。包含首次提示、后台重启、旧会话、人工空文件及重用 ID 的实际 Daemon/回环请求检查。3 组 × 21 轮短任务各有 21 次请求，首次 15,778 字节，与 005 相同。
+- 评测方 R1（`reports/004-round1.md`）在 macOS 进程锁垫片上用 gpt-6-luna 对照开发起点和 004。六次压缩的单样本保持分 0.74 → 0.68，评测方视作噪声；交错会话三次均值 0.41 → 0.57，波动大；全局事实 0.85 → 0.92。未见串扰或伪凭据落盘。短任务输入 +7%，长程输入 +31%、请求 +18%。报告未对 001–003 逐个计分；仅能归因到 004 累计行为。005 由评测方另测。
+- 优先级：引入同一会话的原文证据以恢复摘要遗漏的内容，限制模型输入中的重复摘要、元数据和工具定义膨胀，给长期画像指定单一来源。保留现有会话隔离和人工纠正能力。
+
 ## 2026-12-07 13:47 CST — 长程记忆候选 005
 
 - `session_checkpoint` 可在重要任务边界按修订号读写当前会话的 `progress.md`，覆盖首次压缩之前；CLI 可返回该路径。保留源对话及独立人工笔记，允许清空或纠正进展。工具、存储和 Pi 恢复路径分别见 `src/memory/session-checkpoint-tool.ts`、`src/sessions/working-memory.ts` 和 `src/pi/pi-runtime-adapter.ts`。

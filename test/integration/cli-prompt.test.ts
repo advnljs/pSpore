@@ -121,6 +121,10 @@ test("CLI locates the selected root session's memory files without creating them
           v: 1, kind: "hello_ack", id: "hello", protocolVersion: 1, instanceId: "fixture",
           streamId: "stream", latestSeq: 0, replayFromSeq: 1, snapshot: initialKernelState(),
         }));
+      } else if (frame.type === "session.memory.init") {
+        assert.equal(frame.sessionId, "demo");
+        socket.write(encodeFrame({ v: 1, kind: "response", id: "memory", commandId: frame.id, ok: true,
+          payload: { directory: memory.directory } }));
       } else {
         assert.equal(frame.type, "status.get");
         socket.write(encodeFrame({ v: 1, kind: "response", id: "status", commandId: frame.id, ok: true,
@@ -143,6 +147,8 @@ test("CLI locates the selected root session's memory files without creating them
     globalMemory: join(paths.workspace, "MEMORY.md"),
   });
   await assert.rejects(access(memory.directory), { code: "ENOENT" });
+  const initialized = await startCli(t, home, ["session", "memory", "demo", "--init-notes"]).done;
+  assert.deepEqual(initialized, found);
   const missing = await startCli(t, home, ["session", "memory", "unknown"]).done;
   assert.equal(missing.code, 1);
   assert.equal(missing.stdout, "");

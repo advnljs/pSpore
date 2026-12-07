@@ -50,12 +50,17 @@ export class SessionCatalog {
             createdAt: now,
             updatedAt: now,
         };
-        await this.#mutate((next) => {
+        await this.#mutate(async (next) => {
             if (next.has(id))
                 throw new Error(`Root session already exists: ${id}`);
+            await this.#initializeNotes(sessionFile);
             next.set(id, record);
         });
         return structuredClone(record);
+    }
+    async initializeNotes(id) {
+        const record = this.#records.get(id);
+        return record ? this.#initializeNotes(record.sessionFile) : undefined;
     }
     /**
      * Forgets a root session and deletes the transcript it owns.
@@ -198,10 +203,15 @@ export class SessionCatalog {
     async #sessionFile(path) {
         return resolveSessionFile(path, { root: this.#sessionsRoot, allowMissing: true });
     }
+    async #initializeNotes(sessionFile) {
+        const memory = await SessionWorkingMemory.forTranscript(sessionFile, this.#sessionsRoot);
+        await memory.initializeNotes();
+        return memory.directory;
+    }
     #mutate(operation) {
         const task = this.#tail.then(async () => {
             const next = new Map([...this.#records].map(([id, record]) => [id, structuredClone(record)]));
-            if (operation(next) === false)
+            if (await operation(next) === false)
                 return;
             await this.#write(next);
             this.#records = next;

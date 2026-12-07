@@ -43,6 +43,25 @@ test("retains a safe missing Pi JSONL path so the runtime can recreate it", asyn
   );
 });
 
+test("initializes editable notes only on root creation and preserves existing notes", async () => {
+  const fixture = await catalogFixture();
+  const catalog = await SessionCatalog.open(fixture.options);
+  const sessionFile = join(fixture.workspaceSessions, "existing-notes.jsonl");
+  const memory = await SessionWorkingMemory.forTranscript(sessionFile, fixture.options.sessionsRoot);
+  const notes = join(memory.directory, "notes.md");
+  await memory.initializeNotes();
+  assert.equal(await readFile(notes, "utf8"), "");
+  if (process.platform !== "win32") assert.equal((await stat(notes)).mode & 0o777, 0o600);
+  await writeFile(notes, "Keep the original correction.\n");
+  await catalog.add({ id: "main", sessionFile, cwd: fixture.cwd });
+  assert.equal(await readFile(notes, "utf8"), "Keep the original correction.\n");
+
+  await rm(notes);
+  assert.ok((await SessionCatalog.open(fixture.options)).get("main"));
+  await memory.saveCheckpoint("first-compaction", "A new checkpoint.", "");
+  await assert.rejects(stat(notes), { code: "ENOENT" });
+});
+
 test("uses the summary's title or goal and keeps an explicit rename through compaction", async () => {
   const fixture = await catalogFixture();
   const catalog = await SessionCatalog.open(fixture.options);
