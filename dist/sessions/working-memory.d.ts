@@ -27,6 +27,9 @@ export declare class SessionWorkingMemory {
     load(): Promise<WorkingMemorySnapshot>;
     readProgress(): Promise<SessionProgress>;
     replaceProgress(expectedRevision: string, text: string, signal?: AbortSignal): Promise<SessionProgress>;
+    appendProgress(text: string, signal?: AbortSignal): Promise<SessionProgress & {
+        added: boolean;
+    }>;
     /** Returns the saved digest, or undefined when newer edits keep control of the file. */
     saveCheckpoint(compactionId: string, summary: string, previous: string, expectedRevision: string | null): Promise<string | undefined>;
     remove(): Promise<void>;

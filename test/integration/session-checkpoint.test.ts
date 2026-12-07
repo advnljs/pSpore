@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import fsPromises, { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 
 import { PsporeDaemon } from "../../src/daemon/daemon.js";
@@ -316,6 +317,133 @@ test("real Pi tool calls interpret only the selected checkpoint action and prese
 
     await call({ action: "replace", revision: saved.revision, text: "" });
     assert.equal((await memory.readProgress()).text, "");
+    assert.deepEqual(api.errors, []);
+  } finally {
+    await client?.close();
+    await api.close();
+    await daemon?.stop();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("single-step checkpoint append saves a bounded session fact without losing manual progress", { timeout: 25_000 }, async () => {
+  const home = await mkdtemp(join(tmpdir(), "pspore-checkpoint-append-"));
+  const api = await articleApi();
+  let daemon: PsporeDaemon | undefined;
+  let client: ProtocolClient | undefined;
+  try {
+    const paths = await api.configure(home);
+    const connect = async () => {
+      daemon = await PsporeDaemon.start({ home });
+      client = new ProtocolClient({ socketPath: paths.socket, clientId: "checkpoint-append" });
+      await client.connect();
+    };
+    let turn = 0;
+    const inspect = async (text: string, input?: Record<string, unknown>, sessionId = "main") => {
+      const answer = `Append fixture turn ${++turn} settled.`;
+      await client!.command("session.prompt", { text }, { sessionId });
+      let response = await api.next();
+      const first = JSON.stringify(api.requests.at(-1));
+      let output = "";
+      if (input) {
+        checkpointCall(response, input, `append-${turn}`);
+        response = await api.next();
+        const messages = api.requests.at(-1)?.["messages"];
+        assert.ok(Array.isArray(messages));
+        const result = messages.findLast((message: { role?: string }) => message.role === "tool");
+        assert.ok(result);
+        const content: unknown = result.content;
+        const rendered = Array.isArray(content) ? content.map((part: { text?: string }) => part.text ?? "").join("") : content;
+        assert.equal(typeof rendered, "string");
+        output = String(rendered);
+      }
+      reply(response, answer);
+      await waitFor(() => daemon!.kernel.snapshot().sessions[sessionId]?.status === "idle"
+        && daemon!.kernel.snapshot().sessions[sessionId]?.messages.at(-1)?.text === answer, answer);
+      return { first, output };
+    };
+    const append = (text: string) => ({ action: "append", text, revision: "new", query: " ", ref: null, offset: 0 });
+
+    await connect();
+    const fact = "For this session, use the indigo folder for the shelter report.";
+    const first = await inspect(fact, append(fact));
+    assert.equal(JSON.parse(first.output).added, true);
+    assert.doesNotMatch(first.output, /indigo folder/);
+    const transcript = daemon!.kernel.snapshot().sessions["main"]?.sessionFile;
+    assert.ok(transcript);
+    const memory = await SessionWorkingMemory.forTranscript(transcript, paths.sessions);
+    const progressPath = join(memory.directory, "progress.md");
+    const notesPath = join(memory.directory, "notes.md");
+    const notes = "Manual notes stay as written.  \r\n";
+    await writeFile(notesPath, notes);
+    const firstBytes = await readFile(progressPath);
+    assert.equal(firstBytes.toString(), `- ${fact}\n`);
+    const replay = await inspect("Same confirmed fact again.", append(` - ${fact}  `));
+    assert.equal(JSON.parse(replay.output).added, false);
+    assert.equal(JSON.parse(replay.output).revision, JSON.parse(first.output).revision);
+    assert.deepEqual(await readFile(progressPath), firstBytes);
+
+    await client!.close();
+    await daemon!.stop();
+    await connect();
+    const resumed = await inspect("Continue with the current report.");
+    assert.match(resumed.first, /indigo folder/);
+    const other = await client!.command<{ sessionId: string }>("session.create", {});
+    const unrelated = await inspect("This is a different report.", { action: "read" }, other.sessionId);
+    assert.deepEqual(JSON.parse(unrelated.output), { text: "", revision: "new" });
+    assert.doesNotMatch(unrelated.first, /indigo folder/);
+
+    const prior = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("Manual progress.\r\nUse the corrected label.  ", "utf16le")]);
+    await writeFile(progressPath, prior);
+    const nextFact = "The revised trial starts on Tuesday.";
+    assert.equal(JSON.parse((await inspect("Retain the revised trial date.", append(nextFact))).output).added, true);
+    const written = Buffer.concat([prior, Buffer.from(`\r\n- ${nextFact}\r\n`, "utf16le")]);
+    assert.deepEqual(await readFile(progressPath), written);
+    for (const input of [append("password: synthetic-session-append"), append("First line.\nSecond line."), { ...append(""), text: null }]) {
+      const result = await inspect("Exercise append validation.", input);
+      assert.doesNotMatch(result.output, /synthetic-session-append/);
+      assert.match(result.output, /credential-like|one confirmed fact/);
+      assert.deepEqual(await readFile(progressPath), written);
+    }
+
+    const outsideSave = Buffer.from("A user editor saved a different confirmed decision.\n");
+    const realOpen = fsPromises.open;
+    let raced = false;
+    try {
+      fsPromises.open = async (...args) => {
+        const file = await realOpen(...args);
+        const [path, flags] = args;
+        if (!raced && typeof path === "string" && dirname(path) === memory.directory && path.endsWith(".tmp") && flags === "wx") {
+          const realSync = file.sync.bind(file);
+          file.sync = async () => {
+            await realSync();
+            await writeFile(progressPath, outsideSave);
+            raced = true;
+          };
+        }
+        return file;
+      };
+      syncBuiltinESMExports();
+      const conflict = await inspect("Append while a user editor saves.", append("This append must report a conflict."));
+      assert.ok(raced);
+      assert.match(conflict.output, /progress changed/);
+      assert.deepEqual(await readFile(progressPath), outsideSave);
+    } finally {
+      fsPromises.open = realOpen;
+      syncBuiltinESMExports();
+    }
+
+    const full = Buffer.from("Routine workshop records remain.\n".repeat(90));
+    await writeFile(progressPath, full);
+    const capacity = await inspect("Check total progress limits.", append("Additional confirmed measurements belong in the workshop log."));
+    assert.match(capacity.output, /too long/);
+    assert.deepEqual(await readFile(progressPath), full);
+    const revision = (await memory.readProgress()).revision;
+    await inspect("Clear my current saved progress.", { action: "replace", revision, text: "" });
+    const cleared = await inspect("Try to append without restarting the cleared progress.", append("Do not revive cleared progress."));
+    assert.match(cleared.output, /was cleared.*read and replace with the latest revision/);
+    assert.deepEqual(await readFile(progressPath), Buffer.alloc(0));
+    assert.equal(await readFile(notesPath, "utf8"), notes);
     assert.deepEqual(api.errors, []);
   } finally {
     await client?.close();

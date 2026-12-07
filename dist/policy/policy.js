@@ -114,7 +114,8 @@ export class PolicyEngine {
                     capability: reading ? "memory.read" : "memory.write",
                     canonicalTarget: `session:${request.sessionId}`,
                     summary: recalling ? "Read original messages in the current session"
-                        : reading ? "Read the current session checkpoint" : "Replace the current session checkpoint",
+                        : reading ? "Read the current session checkpoint"
+                            : input["action"] === "append" ? "Append a fact to the current session checkpoint" : "Replace the current session checkpoint",
                     riskReasons: [],
                 };
             }

@@ -10,7 +10,7 @@ import {
   SESSION_PROGRESS_FILE as PROGRESS,
   sessionMemoryDirectory,
 } from "../memory/memory-paths.js";
-import { filterMemoryText } from "../memory/memory-privacy.js";
+import { filterMemoryText, MEMORY_REDACTION } from "../memory/memory-privacy.js";
 import { localPathKey, readOnlyOpenFlags } from "../platform/local-filesystem.js";
 import { atomicWriteFile } from "../storage/atomic.js";
 import { mergeCompactionMemory } from "./compaction-memory.js";
@@ -110,28 +110,62 @@ export class SessionWorkingMemory {
     return viewProgress(await this.#directoryReady(false) ? await this.#read(PROGRESS) : undefined);
   }
 
-  replaceProgress(expectedRevision: string, text: string, signal?: AbortSignal): Promise<SessionProgress> {
+  async replaceProgress(expectedRevision: string, text: string, signal?: AbortSignal): Promise<SessionProgress> {
+    signal?.throwIfAborted();
+    const trimmed = validateProgressText(text);
+    const { progress } = await this.#updateProgress((file, current) => {
+      assertProgressRevision(expectedRevision, current.revision);
+      return withExistingNewlines(trimmed ? `${trimmed}\n` : "", file);
+    }, signal);
+    return progress;
+  }
+
+  async appendProgress(text: string, signal?: AbortSignal): Promise<SessionProgress & { added: boolean }> {
+    signal?.throwIfAborted();
+    const fact = progressFact(validateProgressText(text));
+    if (fact.includes(MEMORY_REDACTION)) throw new Error("Append requires the actual fact without redaction placeholders.");
+    if (!fact || /^[。.!！?？]+$/u.test(fact) || fact.includes("\n")) {
+      throw new Error("Append requires one confirmed fact on a single line.");
+    }
+    const { progress, changed } = await this.#updateProgress((file) => {
+      const original = file?.decoded?.text ?? "";
+      const normalized = normalizeMemory(original);
+      if (file && !normalized.trim()) throw new Error("Session progress was cleared. Use read and replace with the latest revision to start fresh.");
+      if (filterMemoryText(normalized) !== normalized) {
+        throw new Error("Session progress has hidden credential-like content. Edit the original locally before appending.");
+      }
+      if (normalized.split("\n").some((line) => progressFact(line) === fact)) return undefined;
+      const separator = !normalized || normalized.endsWith("\n") ? "" : "\n";
+      const content = original + withExistingNewlines(`${separator}- ${fact}\n`, file);
+      validateProgressText(content);
+      return content;
+    }, signal);
+    return { ...progress, added: changed };
+  }
+
+  #updateProgress(
+    change: (file: MemoryFile | undefined, current: SessionProgress) => string | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<{ progress: SessionProgress; changed: boolean }> {
     const previous = progressWrites.get(this.directory) ?? Promise.resolve();
     const write = previous.then(async () => {
       signal?.throwIfAborted();
-      const normalized = normalizeMemory(text);
-      if (filterMemoryText(normalized) !== normalized) throw new Error("Session progress contains credential-like content");
-      const trimmed = normalized.trim();
-      const characters = [...trimmed];
-      if (text.length > SESSION_PROGRESS_MAX_CHARS || boundedLength(characters, PROGRESS_BUDGET, 1) !== characters.length) {
-        throw new Error("Session progress is too long; shorten the checkpoint and try again");
-      }
       if (!await this.#directoryReady(true)) throw new Error("Session working memory directory is unavailable");
       const file = await this.#read(PROGRESS);
       const current = viewProgress(file);
-      assertProgressRevision(expectedRevision, current.revision);
-      const content = withExistingNewlines(trimmed ? `${trimmed}\n` : "", file);
-      if (file?.decoded?.text === content) return current;
+      const content = change(file, current);
+      if (content === undefined || file?.decoded?.text === content) return { progress: current, changed: false };
+      signal?.throwIfAborted();
       await atomicWriteFile(join(this.directory, PROGRESS), encodeUnicodeText(content, file?.decoded), 0o600, async () => {
-        assertProgressRevision(expectedRevision, (await this.readProgress()).revision);
+        assertProgressRevision(current.revision, (await this.readProgress()).revision);
         signal?.throwIfAborted();
       });
-      return this.readProgress();
+      const saved = await this.#read(PROGRESS);
+      const progress = viewProgress(saved);
+      if (saved?.decoded?.text !== content) {
+        throw new Error(`Session progress changed (revision ${progress.revision}); read it before writing again`);
+      }
+      return { progress, changed: true };
     });
     const tail = write.then(() => undefined, () => undefined).finally(() => {
       if (progressWrites.get(this.directory) === tail) progressWrites.delete(this.directory);
@@ -251,6 +285,21 @@ function viewProgress(file: MemoryFile | undefined): SessionProgress {
 
 function assertProgressRevision(expected: string, current: string): void {
   if (expected !== current) throw new Error(`Session progress changed (revision ${current}); read it before replacing it`);
+}
+
+function validateProgressText(text: string): string {
+  const normalized = normalizeMemory(text);
+  if (filterMemoryText(normalized) !== normalized) throw new Error("Session progress contains credential-like content");
+  const trimmed = normalized.trim();
+  const characters = [...trimmed];
+  if (text.length > SESSION_PROGRESS_MAX_CHARS || boundedLength(characters, PROGRESS_BUDGET, 1) !== characters.length) {
+    throw new Error("Session progress is too long; shorten the checkpoint and try again");
+  }
+  return trimmed;
+}
+
+function progressFact(text: string): string {
+  return text.trim().replace(/^(?:[-*+]|[0-9]+[.)])(?:[ \t]+|$)/, "").trim();
 }
 
 function normalizeMemory(text: string): string {

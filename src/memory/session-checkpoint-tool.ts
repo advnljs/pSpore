@@ -10,7 +10,7 @@ export const SESSION_CHECKPOINT_TOOL_NAME = "session_checkpoint";
 const REVISION_PATTERN = "^(?:new|[a-f0-9]{64})$";
 const REVISION = new RegExp(REVISION_PATTERN);
 const parameters = Type.Object({
-  action: Type.Enum(["read", "replace", "recall"], { type: "string" }),
+  action: Type.Enum(["read", "append", "replace", "recall"], { type: "string" }),
   revision: Type.Optional(Type.String({ pattern: REVISION_PATTERN })),
   text: Type.Optional(Type.String({ maxLength: SESSION_PROGRESS_MAX_CHARS })),
   query: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
@@ -19,6 +19,7 @@ const parameters = Type.Object({
 }, { additionalProperties: false });
 
 type CheckpointIntent = { action: "read" }
+  | { action: "append"; text: string }
   | { action: "replace"; revision: string; text: string }
   | ({ action: "recall" } & RecallRequest);
 
@@ -31,6 +32,7 @@ export function createSessionCheckpointTool(memory?: SessionWorkingMemory, evide
     label: "Session Checkpoint",
     description: [
       "Save milestones and corrections during multi-stage work. Skip routine checkpoints and omit credentials.",
+      "Use append with text to save one confirmed fact for this session.",
       "Read returns progress and revision (new if absent). Replace needs that revision and full text. For a requested clear, send only action, revision and empty text.",
       "Recall verifies original history. Search with a query string, open a ref string or omit both to browse. Page with an integer offset. Report missing evidence.",
     ].join(" "),
@@ -49,6 +51,11 @@ export function createSessionCheckpointTool(memory?: SessionWorkingMemory, evide
         const { text, ...metadata } = await memory.readProgress();
         return { content: [{ type: "text", text: JSON.stringify({ ...metadata, text }) }], details: metadata };
       }
+      if (params.action === "append") {
+        const { added, revision, updatedAt } = await memory.appendProgress(params.text, signal);
+        const details = { added, revision, ...(updatedAt ? { updatedAt } : {}) };
+        return { content: [{ type: "text", text: JSON.stringify(details) }], details };
+      }
       const { revision, text } = params;
       const { revision: savedRevision, updatedAt } = await memory.replaceProgress(revision, text, signal);
       const details = { revision: savedRevision, ...(updatedAt ? { updatedAt } : {}) };
@@ -61,9 +68,15 @@ export function createSessionCheckpointTool(memory?: SessionWorkingMemory, evide
 // directly uses the same checks and never infers a write from optional fields.
 function parseIntent(input: unknown): CheckpointIntent {
   if (typeof input !== "object" || input === null || Array.isArray(input) || !("action" in input)) {
-    throw new Error("Invalid session_checkpoint parameters. Supply action read, replace, or recall.");
+    throw new Error("Invalid session_checkpoint parameters. Supply action read, append, replace, or recall.");
   }
   if (input.action === "read") return { action: "read" };
+  if (input.action === "append") {
+    const text = "text" in input ? input.text : undefined;
+    if (typeof text !== "string") throw new Error("Append requires one confirmed fact as text.");
+    if (text.length > SESSION_PROGRESS_MAX_CHARS) throw new Error("Session progress is too long; shorten it and try again.");
+    return { action: "append", text };
+  }
   if (input.action === "replace") {
     const revision = "revision" in input ? input.revision : undefined;
     const text = "text" in input ? input.text : undefined;
@@ -80,7 +93,7 @@ function parseIntent(input: unknown): CheckpointIntent {
     return { action: "replace", revision, text };
   }
   if (input.action !== "recall") {
-    throw new Error("Invalid session_checkpoint parameters. Supply action read, replace, or recall.");
+    throw new Error("Invalid session_checkpoint parameters. Supply action read, append, replace, or recall.");
   }
   const ref = "ref" in input && typeof input.ref === "string" ? input.ref.trim() : "";
   const query = "query" in input && typeof input.query === "string" ? sanitizeEvidenceText(input.query) : "";

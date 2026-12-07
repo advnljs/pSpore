@@ -62,6 +62,47 @@ test("session checkpoint serializes competing edits and rejects stale revisions 
   assert.equal((await (await forSession("another")).readProgress()).revision, "new");
 });
 
+test("fact append shares the progress lock across writers and preserves an explicit clear", async (t) => {
+  const { memory, forSession } = await workingMemory(t);
+  const other = await forSession("main");
+  const [first, second] = await Promise.all([
+    memory.appendProgress("Use the northern entrance."),
+    other.appendProgress("Meet on Tuesday."),
+  ]);
+  assert.equal(first.added, true);
+  assert.equal(second.added, true);
+  assert.equal((await memory.readProgress()).text, "- Use the northern entrance.\n- Meet on Tuesday.");
+  const repeated = await memory.appendProgress(" - Meet on Tuesday.  ");
+  assert.equal(repeated.added, false);
+  assert.equal(repeated.revision, second.revision);
+  await memory.replaceProgress(repeated.revision, "");
+  await assert.rejects(other.appendProgress("Reuse the old date."), /cleared.*read and replace with the latest revision/i);
+  assert.equal((await memory.readProgress()).text, "");
+});
+
+test("fact append keeps distinct case, punctuation and spacing while replaying exact text once", async (t) => {
+  const { memory, forSession } = await workingMemory(t);
+  const facts = [
+    "Open /tmp/CaseA.md.",
+    "Open /tmp/casea.md.",
+    "Meet on Tuesday?",
+    "Meet on Tuesday.",
+    "Meet  on Tuesday.",
+    "Ｍeet on Tuesday.",
+  ];
+  for (const fact of facts) assert.equal((await memory.appendProgress(fact)).added, true);
+  const before = await memory.readProgress();
+  assert.equal(before.text, facts.map((fact) => `- ${fact}`).join("\n"));
+  const other = await forSession("main");
+  const exact = await other.appendProgress("1. Meet on Tuesday.  ");
+  assert.equal(exact.added, false);
+  assert.equal(exact.revision, before.revision);
+  for (const empty of [" - ", "*", "2.", "- ..."]) {
+    await assert.rejects(memory.appendProgress(empty), /one confirmed fact/);
+  }
+  assert.equal((await memory.readProgress()).revision, before.revision);
+});
+
 test("session checkpoint follows read and write policy with a session-specific target", async (t) => {
   const { root } = await workingMemory(t);
   const options = { workspaceRoot: root, cwd: root };
@@ -72,10 +113,16 @@ test("session checkpoint follows read and write policy with a session-specific t
     capability: "memory.read", canonicalTarget: "session:other", decision: "allow", summary: "Read the current session checkpoint", riskReasons: [],
   });
   assert.equal((await askAll.evaluate(write)).decision, "ask");
+  const append = { ...read, input: { action: "append", text: "Use the confirmed inspection date." } };
+  assert.deepEqual(await askAll.evaluate(append), {
+    capability: "memory.write", canonicalTarget: "session:other", decision: "ask",
+    summary: "Append a fact to the current session checkpoint", riskReasons: [],
+  });
   const permission = await PolicyEngine.create({ ...options, mode: "ask_risky", rules: [
     { capability: "memory.write", effect: "deny", target: "session:other" },
   ] });
   assert.equal((await permission.evaluate(write)).decision, "deny");
+  assert.equal((await permission.evaluate(append)).decision, "deny");
   assert.equal((await permission.evaluate({ ...write, sessionId: "main" })).decision, "allow");
 });
 
