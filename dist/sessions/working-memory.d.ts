@@ -2,6 +2,8 @@ export declare const SESSION_PROGRESS_MAX_CHARS = 3000;
 export interface SessionProgress {
     revision: string;
     text: string;
+    facts?: string;
+    factsIssue?: "malformed";
     cleared?: true;
     updatedAt?: string;
 }
@@ -27,6 +29,8 @@ export declare class SessionWorkingMemory {
     load(): Promise<WorkingMemorySnapshot>;
     readProgress(): Promise<SessionProgress>;
     replaceProgress(expectedRevision: string, text: string, signal?: AbortSignal): Promise<SessionProgress>;
+    clearProgress(expectedRevision: string, signal?: AbortSignal): Promise<SessionProgress>;
+    replaceProgressFacts(expectedRevision: string, text: string, signal?: AbortSignal): Promise<SessionProgress>;
     appendProgress(text: string, signal?: AbortSignal): Promise<SessionProgress & {
         added: boolean;
     }>;

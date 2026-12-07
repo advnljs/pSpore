@@ -116,7 +116,9 @@ export class PolicyEngine {
                     canonicalTarget: `session:${request.sessionId}`,
                     summary: recalling ? "Read original messages in the current session"
                         : reading ? "Read the current session checkpoint"
-                            : input["action"] === "append" ? "Append a fact to the current session checkpoint" : "Replace the current session checkpoint",
+                            : input["action"] === "append" ? "Append a fact to the current session checkpoint"
+                                : input["action"] === "replace_facts" ? "Replace confirmed facts in the current session"
+                                    : input["action"] === "clear" ? "Clear progress and facts in the current session" : "Replace the current session checkpoint",
                     riskReasons: [],
                 };
             }

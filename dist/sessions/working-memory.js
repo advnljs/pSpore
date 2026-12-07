@@ -4,10 +4,11 @@ import { lstat, mkdir, open, realpath, rm, rmdir, writeFile } from "node:fs/prom
 import { join, relative } from "node:path";
 import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js";
 import { SESSION_CHECKPOINT_FILE as CHECKPOINT, SESSION_NOTES_FILE as NOTES, SESSION_PROGRESS_FILE as PROGRESS, sessionMemoryDirectory, } from "../memory/memory-paths.js";
-import { filterMemoryText, MEMORY_REDACTION } from "../memory/memory-privacy.js";
+import { filterMemoryText, MEMORY_REDACTION, splitMemoryLines } from "../memory/memory-privacy.js";
 import { localPathKey, readOnlyOpenFlags } from "../platform/local-filesystem.js";
 import { atomicWriteFile } from "../storage/atomic.js";
 import { mergeCompactionMemory } from "./compaction-memory.js";
+import { appendFactSection, inspectProgressSections, PROGRESS_FACTS_HEADING, writeFactSection } from "./progress-sections.js";
 import { resolveSessionFile } from "./session-file.js";
 export const SESSION_PROGRESS_MAX_CHARS = 3_000;
 const MAX_FILE_BYTES = 32 * 1024;
@@ -15,6 +16,7 @@ const CHECKPOINT_BUDGET = { bytes: 6_000, tokens: 1_500 };
 const EVIDENCE_BUDGET = { bytes: 1_300, tokens: 320 };
 const NOTES_BUDGET = { bytes: 2_400, tokens: 600 };
 const PROGRESS_BUDGET = { bytes: 4_000, tokens: 850 };
+const MEMORY_TRUNCATION = "\n\n[Working memory truncated]\n\n";
 const CHECKPOINT_HEADER = /^<!-- pSpore checkpoint: ([a-zA-Z0-9_.%-]+) -->(?:\n|$)/;
 const progressWrites = new Map();
 export class SessionWorkingMemory {
@@ -76,7 +78,7 @@ export class SessionWorkingMemory {
             ...(checkpointFile ? { checkpointUpdatedAt: checkpointFile.updatedAt, checkpointDigest: checkpointFile.digest } : {}),
             notes: boundMemory(notesFile?.decoded?.text ?? "", NOTES_BUDGET),
             ...(notesFile ? { notesUpdatedAt: notesFile.updatedAt } : {}),
-            ...(progressFile?.decoded ? { progress: viewProgress(progressFile) } : {}),
+            ...(progressFile?.decoded ? { progress: viewProgress(progressFile, true) } : {}),
             readIssues,
         };
     }
@@ -85,16 +87,53 @@ export class SessionWorkingMemory {
     }
     async replaceProgress(expectedRevision, text, signal) {
         signal?.throwIfAborted();
-        const trimmed = validateProgressText(text);
+        const trimmed = validateProgressInput(text);
         const { progress } = await this.#updateProgress((file, current) => {
             assertProgressRevision(expectedRevision, current.revision);
-            return withExistingNewlines(trimmed ? `${trimmed}\n` : "", file);
+            const original = file?.decoded?.text ?? "";
+            const section = writableFactSection(original);
+            const milestones = section ? original.slice(0, section.start) + original.slice(section.end) : original;
+            if (section && normalizeMemory(milestones).trim() === trimmed)
+                return original;
+            const written = trimmed ? withExistingNewlines(`${trimmed}\n${section ? "\n" : ""}`, file) : "";
+            const content = written + (section ? original.slice(section.start, section.end) : "");
+            if (section)
+                validateProgressText(content);
+            return content;
+        }, signal);
+        return progress;
+    }
+    async clearProgress(expectedRevision, signal) {
+        if (expectedRevision === "new")
+            throw new Error("Read progress to obtain its saved revision before clearing it.");
+        const { progress } = await this.#updateProgress((file, current) => {
+            assertProgressRevision(expectedRevision, current.revision);
+            writableFactSection(file?.decoded?.text ?? "");
+            return "";
+        }, signal);
+        return progress;
+    }
+    async replaceProgressFacts(expectedRevision, text, signal) {
+        signal?.throwIfAborted();
+        const facts = validateProgressInput(text);
+        if (facts.includes(MEMORY_REDACTION) || facts.includes(MEMORY_TRUNCATION.trim())) {
+            throw new Error("Use the actual facts without redaction or truncation placeholders.");
+        }
+        const { progress } = await this.#updateProgress((file, current) => {
+            assertProgressRevision(expectedRevision, current.revision);
+            const original = file?.decoded?.text ?? "";
+            const section = writableFactSection(original);
+            if (!facts && !section)
+                return undefined;
+            const content = writeFactSection(original, section, facts);
+            validateProgressText(content);
+            return content;
         }, signal);
         return progress;
     }
     async appendProgress(text, signal) {
         signal?.throwIfAborted();
-        const fact = progressFact(validateProgressText(text));
+        const fact = progressFact(validateProgressInput(text));
         if (fact.includes(MEMORY_REDACTION))
             throw new Error("Append requires the actual fact without redaction placeholders.");
         if (!fact || /^[。.!！?？]+$/u.test(fact) || fact.includes("\n")) {
@@ -102,16 +141,13 @@ export class SessionWorkingMemory {
         }
         const { progress, changed } = await this.#updateProgress((file) => {
             const original = file?.decoded?.text ?? "";
-            const normalized = normalizeMemory(original);
-            if (file && !normalized.trim())
+            if (file && !normalizeMemory(original).trim())
                 throw new Error("Session progress was cleared. Use read and replace with the latest revision to start fresh.");
-            if (filterMemoryText(normalized) !== normalized) {
-                throw new Error("Session progress has hidden credential-like content. Edit the original locally before appending.");
-            }
-            if (normalized.split("\n").some((line) => progressFact(line) === fact))
+            const section = writableFactSection(original);
+            const facts = normalizeMemory(section?.facts ?? "");
+            if (facts.split("\n").some((line) => progressFact(line) === fact))
                 return undefined;
-            const separator = !normalized || normalized.endsWith("\n") ? "" : "\n";
-            const content = original + withExistingNewlines(`${separator}- ${fact}\n`, file);
+            const content = appendFactSection(original, section, fact);
             validateProgressText(content);
             return content;
         }, signal);
@@ -256,7 +292,7 @@ export function boundCheckpointContext(checkpoint, label, reserveEvidence) {
 export function boundEvidenceContext(excerpts) {
     return boundMemory(excerpts, EVIDENCE_BUDGET);
 }
-function viewProgress(file) {
+function viewProgress(file, combined = false) {
     if (!file)
         return { revision: "new", text: "" };
     const decoded = file.decoded;
@@ -265,8 +301,47 @@ function viewProgress(file) {
     // Keep old progress revisions stable so existing clear markers still match after an upgrade.
     const legacyBom = decoded.encoding === "utf-8" && decoded.bom ? "\uFEFF" : "";
     const revision = createHash("sha256").update(`${file.generation}\0`).update(legacyBom + decoded.text).digest("hex");
-    return { revision, updatedAt: file.updatedAt, text: boundMemory(decoded.text, PROGRESS_BUDGET),
-        ...(!decoded.text.trim() ? { cleared: true } : {}) };
+    const metadata = {
+        revision, updatedAt: file.updatedAt,
+        ...(!normalizeMemory(decoded.text).trim() ? { cleared: true } : {}),
+    };
+    const sections = inspectProgressSections(decoded.text);
+    if (!sections || sections === "malformed") {
+        return { ...metadata, text: boundMemory(decoded.text, PROGRESS_BUDGET),
+            ...(sections === "malformed" ? { factsIssue: sections } : {}) };
+    }
+    // Filter the whole file first so a credential block spanning a section boundary
+    // cannot survive in either view. Preserved lines keep the raw marker indices valid.
+    const sanitized = splitMemoryLines(filterMemoryText(decoded.text, { preserveLineNumbers: true }));
+    const [begin, end] = sections.markerLines;
+    const visible = (lines) => lines.filter((line) => line !== MEMORY_REDACTION).join("\n");
+    const factLines = sanitized.slice(begin + (sections.heading ? 2 : 1), end);
+    const label = `\n\n${PROGRESS_FACTS_HEADING}\n`;
+    const facts = boundMemory(visible(factLines), remainingBudget(PROGRESS_BUDGET, label));
+    const tail = facts ? label + facts : "";
+    const milestones = visible([...sanitized.slice(0, begin), ...sanitized.slice(end + 1)]);
+    const text = boundMemory(milestones, remainingBudget(PROGRESS_BUDGET, tail));
+    return combined
+        ? { ...metadata, text: (text + tail).trim() }
+        : { ...metadata, text, ...(facts ? { facts } : {}) };
+}
+function writableFactSection(original) {
+    const section = inspectProgressSections(original);
+    if (section === "malformed") {
+        throw new Error("The session fact markers are incomplete or repeated. Repair the original progress.md in a local editor.");
+    }
+    return section;
+}
+function validateProgressInput(text) {
+    if (inspectProgressSections(text))
+        throw new Error("Supply progress or fact text without storage markers.");
+    return validateProgressText(text);
+}
+function remainingBudget(budget, used) {
+    let units = 0;
+    for (const character of used)
+        units += Buffer.byteLength(character) === 1 ? 1 : 4;
+    return { bytes: budget.bytes - Buffer.byteLength(used), tokens: budget.tokens - Math.ceil(units / 4) };
 }
 function assertProgressRevision(expected, current) {
     if (expected !== current)
@@ -295,11 +370,15 @@ function boundMemory(text, budget) {
     if (boundedLength(characters, budget, 1) === characters.length)
         return sanitized;
     // Keep both the goal and the closing steps when a model emits a long paragraph.
-    const marker = "\n\n[Working memory truncated]\n\n";
-    const half = { bytes: Math.floor((budget.bytes - marker.length) / 2), tokens: Math.floor((budget.tokens - marker.length) / 2) };
+    if (budget.bytes < MEMORY_TRUNCATION.length || budget.tokens < MEMORY_TRUNCATION.length)
+        return "";
+    const half = {
+        bytes: Math.floor((budget.bytes - MEMORY_TRUNCATION.length) / 2),
+        tokens: Math.floor((budget.tokens - MEMORY_TRUNCATION.length) / 2),
+    };
     const head = boundedLength(characters, half, 1);
     const tail = boundedLength(characters, half, -1);
-    return characters.slice(0, head).join("").trimEnd() + marker + characters.slice(characters.length - tail).join("").trimStart();
+    return characters.slice(0, head).join("").trimEnd() + MEMORY_TRUNCATION + characters.slice(characters.length - tail).join("").trimStart();
 }
 function boundedLength(characters, budget, direction) {
     let bytes = budget.bytes;

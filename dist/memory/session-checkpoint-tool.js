@@ -7,7 +7,7 @@ export const SESSION_CHECKPOINT_TOOL_NAME = "session_checkpoint";
 const REVISION_PATTERN = "^(?:new|[a-f0-9]{64})$";
 const REVISION = new RegExp(REVISION_PATTERN);
 const parameters = Type.Object({
-    action: Type.Enum(["read", "append", "replace", "recall"], { type: "string" }),
+    action: Type.Enum(["read", "append", "replace", "replace_facts", "clear", "recall"], { type: "string" }),
     revision: Type.Optional(Type.String({ pattern: REVISION_PATTERN })),
     text: Type.Optional(Type.String({ maxLength: SESSION_PROGRESS_MAX_CHARS })),
     query: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
@@ -23,7 +23,7 @@ export function createSessionCheckpointTool(memory, evidence) {
         description: [
             "Save milestones and corrections during multi-stage work. Skip routine checkpoints and omit credentials.",
             "Use append with text to save one confirmed fact for this session.",
-            "Read returns progress and revision (new if absent). Replace needs that revision and full text. For a requested clear, send only action, revision and empty text.",
+            "Read returns milestone text, separate facts and one revision (new if absent). Replace updates milestones. Use replace_facts for facts. Both take the current revision and text. Empty text clears that part. Use clear and the saved revision to clear both.",
             "Recall verifies original history. Search with a query string, open a ref string or omit both to browse. Page with an integer offset. Report missing evidence.",
         ].join(" "),
         parameters,
@@ -39,16 +39,20 @@ export function createSessionCheckpointTool(memory, evidence) {
             if (!memory)
                 throw new Error("This session has no persistent checkpoint");
             if (params.action === "read") {
-                const { text, ...metadata } = await memory.readProgress();
-                return { content: [{ type: "text", text: JSON.stringify({ ...metadata, text }) }], details: metadata };
+                const { text, facts, ...metadata } = await memory.readProgress();
+                return { content: [{ type: "text", text: JSON.stringify({ ...metadata, text, ...(facts ? { facts } : {}) }) }], details: metadata };
             }
             if (params.action === "append") {
                 const { added, revision, updatedAt } = await memory.appendProgress(params.text, signal);
                 const details = { added, revision, ...(updatedAt ? { updatedAt } : {}) };
                 return { content: [{ type: "text", text: JSON.stringify(details) }], details };
             }
-            const { revision, text } = params;
-            const { revision: savedRevision, updatedAt } = await memory.replaceProgress(revision, text, signal);
+            const updated = params.action === "clear"
+                ? await memory.clearProgress(params.revision, signal)
+                : params.action === "replace_facts"
+                    ? await memory.replaceProgressFacts(params.revision, params.text, signal)
+                    : await memory.replaceProgress(params.revision, params.text, signal);
+            const { revision: savedRevision, updatedAt } = updated;
             const details = { revision: savedRevision, ...(updatedAt ? { updatedAt } : {}) };
             return { content: [{ type: "text", text: JSON.stringify(details) }], details };
         },
@@ -58,7 +62,7 @@ export function createSessionCheckpointTool(memory, evidence) {
 // directly uses the same checks and never infers a write from optional fields.
 function parseIntent(input) {
     if (typeof input !== "object" || input === null || Array.isArray(input) || !("action" in input)) {
-        throw new Error("Invalid session_checkpoint parameters. Supply action read, append, replace, or recall.");
+        throw new Error("Invalid session_checkpoint parameters. Supply action read, append, replace, replace_facts, clear, or recall.");
     }
     if (input.action === "read")
         return { action: "read" };
@@ -70,7 +74,17 @@ function parseIntent(input) {
             throw new Error("Session progress is too long; shorten it and try again.");
         return { action: "append", text };
     }
-    if (input.action === "replace") {
+    if (input.action === "clear") {
+        const revision = "revision" in input ? input.revision : undefined;
+        const text = "text" in input ? input.text : undefined;
+        if (typeof revision !== "string" || revision === "new" || !REVISION.test(revision)) {
+            throw new Error("Read progress to obtain its saved revision before clearing it.");
+        }
+        if (text !== undefined && text !== null && text !== "")
+            throw new Error("Clear uses the saved revision and takes no replacement text.");
+        return { action: "clear", revision };
+    }
+    if (input.action === "replace" || input.action === "replace_facts") {
         const revision = "revision" in input ? input.revision : undefined;
         const text = "text" in input ? input.text : undefined;
         if (typeof revision !== "string" || !REVISION.test(revision) || typeof text !== "string") {
@@ -84,10 +98,10 @@ function parseIntent(input) {
         if (text !== "" && !text.replace(/\u0085/g, "\n").trim()) {
             throw new Error("Replace requires nonblank progress. To clear, send empty text explicitly.");
         }
-        return { action: "replace", revision, text };
+        return { action: input.action, revision, text };
     }
     if (input.action !== "recall") {
-        throw new Error("Invalid session_checkpoint parameters. Supply action read, append, replace, or recall.");
+        throw new Error("Invalid session_checkpoint parameters. Supply action read, append, replace, replace_facts, clear, or recall.");
     }
     const ref = "ref" in input && typeof input.ref === "string" ? input.ref.trim() : "";
     const query = "query" in input && typeof input.query === "string" ? sanitizeEvidenceText(input.query) : "";

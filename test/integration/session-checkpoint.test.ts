@@ -339,19 +339,24 @@ test("single-step checkpoint append saves a bounded session fact without losing 
       await client.connect();
     };
     let turn = 0;
-    const inspect = async (text: string, input?: Record<string, unknown>, sessionId = "main") => {
+    const inspect = async (text: string, input?: Record<string, unknown>, sessionId = "main", readPath?: string) => {
       const answer = `Append fixture turn ${++turn} settled.`;
       await client!.command("session.prompt", { text }, { sessionId });
       let response = await api.next();
       const first = JSON.stringify(api.requests.at(-1));
       let output = "";
+      let continuation = "";
       if (input) {
-        checkpointCall(response, input, `append-${turn}`);
+        const id = `append-${turn}`;
+        checkpointCall(response, input, id, readPath);
         response = await api.next();
-        const messages = api.requests.at(-1)?.["messages"];
+        const request = api.requests.at(-1);
+        const messages = request?.["messages"];
         assert.ok(Array.isArray(messages));
-        const result = messages.findLast((message: { role?: string }) => message.role === "tool");
+        const result = messages.findLast((message: { role?: string; tool_call_id?: string }) =>
+          message.role === "tool" && message.tool_call_id === id);
         assert.ok(result);
+        continuation = JSON.stringify(request);
         const content: unknown = result.content;
         const rendered = Array.isArray(content) ? content.map((part: { text?: string }) => part.text ?? "").join("") : content;
         assert.equal(typeof rendered, "string");
@@ -360,7 +365,7 @@ test("single-step checkpoint append saves a bounded session fact without losing 
       reply(response, answer);
       await waitFor(() => daemon!.kernel.snapshot().sessions[sessionId]?.status === "idle"
         && daemon!.kernel.snapshot().sessions[sessionId]?.messages.at(-1)?.text === answer, answer);
-      return { first, output };
+      return { first, output, continuation };
     };
     const append = (text: string) => ({ action: "append", text, revision: "new", query: " ", ref: null, offset: 0 });
 
@@ -377,7 +382,21 @@ test("single-step checkpoint append saves a bounded session fact without losing 
     const notes = "Manual notes stay as written.  \r\n";
     await writeFile(notesPath, notes);
     const firstBytes = await readFile(progressPath);
-    assert.equal(firstBytes.toString(), `- ${fact}\n`);
+    assert.match(firstBytes.toString(), /Confirmed session facts/);
+    assert.equal((await memory.readProgress()).facts, `- ${fact}`);
+    await writeFile(join(paths.workspace, "shelter-report.txt"), "A separate ordinary tool result stays in history.");
+    const readTurn = await inspect("Read the current milestone, fact, and report.", { action: "read" }, "main", "shelter-report.txt");
+    const read = JSON.parse(readTurn.output);
+    assert.match(readTurn.continuation, /"tool_call_id":"append-2"/);
+    assert.match(readTurn.continuation, /"tool_call_id":"append-2-file"/);
+    assert.equal(read.text, "");
+    assert.equal(read.facts, `- ${fact}`);
+    const copied = await inspect("Keep the current milestone unchanged.", { action: "replace", revision: read.revision, text: read.text });
+    assert.doesNotMatch(copied.first, /"(?:id|tool_call_id)":"append-[12]"/);
+    assert.match(copied.first, /"id":"append-2-file"/);
+    assert.match(copied.first, /"tool_call_id":"append-2-file"/);
+    assert.match(copied.first, /A separate ordinary tool result stays in history/);
+    assert.deepEqual(await readFile(progressPath), firstBytes);
     const replay = await inspect("Same confirmed fact again.", append(` - ${fact}  `));
     assert.equal(JSON.parse(replay.output).added, false);
     assert.equal(JSON.parse(replay.output).revision, JSON.parse(first.output).revision);
@@ -388,17 +407,37 @@ test("single-step checkpoint append saves a bounded session fact without losing 
     await connect();
     const resumed = await inspect("Continue with the current report.");
     assert.match(resumed.first, /indigo folder/);
+    assert.doesNotMatch(resumed.first, /"(?:id|tool_call_id)":"append-[1-4]"/);
+    assert.match(resumed.first, /"tool_call_id":"append-2-file"/);
     const other = await client!.command<{ sessionId: string }>("session.create", {});
     const unrelated = await inspect("This is a different report.", { action: "read" }, other.sessionId);
     assert.deepEqual(JSON.parse(unrelated.output), { text: "", revision: "new" });
     assert.doesNotMatch(unrelated.first, /indigo folder/);
 
+    const milestone = JSON.parse((await inspect("Update our current milestone.", {
+      action: "replace", revision: JSON.parse(replay.output).revision, text: "New milestone confirmed.",
+    })).output);
+    assert.equal((await memory.readProgress()).facts, `- ${fact}`);
+    const correction = "- Use the teal folder for the shelter report.";
+    const correctionResult = await inspect("Correct the saved fact.", {
+      action: "replace_facts", revision: milestone.revision, text: correction,
+    });
+    assert.match(JSON.parse(correctionResult.output).revision, /^[a-f0-9]{64}$/);
+    const corrected = await memory.readProgress();
+    assert.equal(corrected.text, "New milestone confirmed.");
+    assert.equal(corrected.facts, correction);
+    const nextTurn = await inspect("Continue with the corrected working records.");
+    assert.equal(nextTurn.first.split(correction).length, 2, "one current fact in provider input");
+    assert.doesNotMatch(nextTurn.first, /"name":"session_checkpoint","arguments":/);
+    assert.match(nextTurn.first, /"tool_call_id":"append-2-file"/);
+
     const prior = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("Manual progress.\r\nUse the corrected label.  ", "utf16le")]);
     await writeFile(progressPath, prior);
     const nextFact = "The revised trial starts on Tuesday.";
     assert.equal(JSON.parse((await inspect("Retain the revised trial date.", append(nextFact))).output).added, true);
-    const written = Buffer.concat([prior, Buffer.from(`\r\n- ${nextFact}\r\n`, "utf16le")]);
-    assert.deepEqual(await readFile(progressPath), written);
+    const written = await readFile(progressPath);
+    assert.deepEqual(written.subarray(0, prior.length), prior);
+    assert.equal((await memory.readProgress()).facts, `- ${nextFact}`);
     for (const input of [append("password: synthetic-session-append"), append("First line.\nSecond line."), { ...append(""), text: null }]) {
       const result = await inspect("Exercise append validation.", input);
       assert.doesNotMatch(result.output, /synthetic-session-append/);
@@ -439,9 +478,60 @@ test("single-step checkpoint append saves a bounded session fact without losing 
     assert.match(capacity.output, /too long/);
     assert.deepEqual(await readFile(progressPath), full);
     const revision = (await memory.readProgress()).revision;
-    await inspect("Clear my current saved progress.", { action: "replace", revision, text: "" });
-    const cleared = await inspect("Try to append without restarting the cleared progress.", append("Do not revive cleared progress."));
+    const rejectedClear = await inspect("Attempt to clear with conflicting new text.", {
+      action: "clear", revision, text: "Unexpected replacement text.",
+    });
+    assert.match(rejectedClear.output, /takes no replacement text/);
+    assert.deepEqual(await readFile(progressPath), full);
+    const staleClear = await inspect("Attempt to clear with a stale revision.", { action: "clear", revision: "a".repeat(64) });
+    assert.match(staleClear.output, /progress changed/);
+    assert.deepEqual(await readFile(progressPath), full);
+    const originalSaveError = fsPromises.open;
+    const failureText = "Fixture storage is temporarily unavailable. Read progress before retrying.";
+    const rejectedText = "An unsaved draft label should not be replayed.";
+    const errors = [
+      `Validation failed for tool "session_checkpoint":\n  - text: invalid\n\nReceived arguments:\n${JSON.stringify({ text: rejectedText })}`,
+      `${failureText}\nAuthorization: Bearer synthetic-error-payload\n-----BEGIN PRIVATE KEY-----\nfixture-multiline-result\n-----END PRIVATE KEY-----`,
+    ];
+    try {
+      fsPromises.open = async (...args) => {
+        const [path, flags] = args;
+        if (typeof path === "string" && dirname(path) === memory.directory && path.endsWith(".tmp") && flags === "wx" && errors.length) {
+          throw new Error(errors.shift());
+        }
+        return originalSaveError(...args);
+      };
+      syncBuiltinESMExports();
+      // Simulate a legacy validation error and an IO error with sensitive diagnostics.
+      for (const _error of [...errors]) {
+        await inspect("Try saving the draft.", { action: "replace", revision, text: rejectedText });
+        assert.deepEqual(await readFile(progressPath), full);
+      }
+      assert.equal(errors.length, 0);
+    } finally {
+      fsPromises.open = originalSaveError;
+      syncBuiltinESMExports();
+    }
+    await inspect("Clear my current saved progress and confirmed facts.", { action: "clear", revision });
+    const failedCallId = `append-${turn + 1}`;
+    const cleared = await inspect("Try to append without restarting the cleared progress.", append("Do not revive cleared progress."),
+      "main", "shelter-report.txt");
     assert.match(cleared.output, /was cleared.*read and replace with the latest revision/);
+    assert.match(cleared.continuation, /Do not revive cleared progress/);
+    const afterFailure = await inspect("Continue without saved progress.");
+    assert.match(afterFailure.first, /was cleared.*read and replace with the latest revision/);
+    assert.match(afterFailure.first, /Fixture storage is temporarily unavailable. Read progress before retrying./);
+    assert.match(afterFailure.first, /Checkpoint validation failed.*selected action's inputs/);
+    assert.doesNotMatch(afterFailure.first, /synthetic-error-payload|fixture-multiline-result|synthetic-session-append/);
+    assert.doesNotMatch(afterFailure.first, /An unsaved draft label|Do not revive cleared progress|Received arguments/);
+    const history = JSON.parse(afterFailure.first).messages;
+    const batch = history.find((message: { tool_calls?: Array<{ id: string }> }) =>
+      message.tool_calls?.some((call) => call.id === failedCallId));
+    assert.deepEqual(batch.tool_calls.map((call: { id: string }) => call.id), [failedCallId, `${failedCallId}-file`]);
+    assert.deepEqual(JSON.parse(batch.tool_calls[0].function.arguments), { action: "append" });
+    assert.deepEqual(JSON.parse(batch.tool_calls[1].function.arguments), { path: "shelter-report.txt" });
+    const results = history.slice(history.indexOf(batch) + 1, history.indexOf(batch) + 3);
+    assert.deepEqual(results.map((result: { tool_call_id: string }) => result.tool_call_id), [failedCallId, `${failedCallId}-file`]);
     assert.deepEqual(await readFile(progressPath), Buffer.alloc(0));
     assert.equal(await readFile(notesPath, "utf8"), notes);
     assert.deepEqual(api.errors, []);
@@ -453,10 +543,13 @@ test("single-step checkpoint append saves a bounded session fact without losing 
   }
 });
 
-function checkpointCall(response: ServerResponse, input: Record<string, unknown>, id = "checkpoint-call"): void {
+function checkpointCall(response: ServerResponse, input: Record<string, unknown>, id = "checkpoint-call", readPath?: string): void {
+  const calls = [{ index: 0, id, type: "function",
+    function: { name: "session_checkpoint", arguments: JSON.stringify(input) } }];
+  if (readPath) calls.push({ index: 1, id: `${id}-file`, type: "function",
+    function: { name: "read", arguments: JSON.stringify({ path: readPath }) } });
   response.write(`data: ${JSON.stringify({ id: "chatcmpl-article-fixture", object: "chat.completion.chunk", created: 0, model: "article-fixture",
-    choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id, type: "function",
-      function: { name: "session_checkpoint", arguments: JSON.stringify(input) } }] }, finish_reason: null }] })}\n\n`);
+    choices: [{ index: 0, delta: { tool_calls: calls }, finish_reason: null }] })}\n\n`);
   finishTool(response);
 }
 

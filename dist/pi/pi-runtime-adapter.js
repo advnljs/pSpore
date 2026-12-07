@@ -5,6 +5,7 @@ import { convertToLlm, createAgentSessionFromServices, createAgentSessionRuntime
 import { articleDraftFromToolUpdate, articleDraftFromUpdate } from "../articles/draft.js";
 import { ArticlePreviewBus } from "../articles/preview.js";
 import { publishedArticleValue } from "../articles/publish.js";
+import { filterMemoryText } from "../memory/memory-privacy.js";
 import { SESSION_CHECKPOINT_TOOL_NAME } from "../memory/session-checkpoint-tool.js";
 import { authorizeEditPath } from "../platform/edit-path.js";
 import { compactionMemoryText, mergeCompactionMemory } from "../sessions/compaction-memory.js";
@@ -714,9 +715,9 @@ export class PiRuntimeAdapter {
                 if (memory) {
                     pi.on("session_start", () => refreshWorkingMemoryEstimate(memory));
                     pi.on("context", async ({ messages }) => {
-                        const providerMessages = messages.map(projectToolResult);
-                        const index = messages.findLastIndex((message) => message.role === "compactionSummary");
-                        const summary = messages[index];
+                        const providerMessages = projectSessionMessages(messages);
+                        const index = providerMessages.findLastIndex((message) => message.role === "compactionSummary");
+                        const summary = providerMessages[index];
                         const snapshot = await loadWorkingMemory(memory);
                         const automatic = checkpointForProgress(snapshot);
                         const reservedEvidence = await reserveEvidence();
@@ -1515,6 +1516,68 @@ function withoutCheckpointSnapshots(messages) {
             return [message];
         return content.length > 0 ? [{ ...message, content }] : [];
     });
+}
+const CHECKPOINT_STATE_ACTIONS = new Set(["read", "append", "replace", "replace_facts", "clear"]);
+function projectSessionMessages(messages) {
+    const latestUser = messages.findLastIndex((message) => message.role === "user");
+    if (latestUser <= 0)
+        return messages.map(projectToolResult);
+    const omitted = new Set();
+    const failed = new Set();
+    // Saved progress supplies the current state. Preserve prior failures with
+    // retry guidance, active tool calls/results and original recall evidence.
+    return messages.flatMap((message, index) => {
+        if (index >= latestUser)
+            return [projectToolResult(message)];
+        if (message.role === "toolResult") {
+            if (message.toolName === SESSION_CHECKPOINT_TOOL_NAME) {
+                if (omitted.delete(message.toolCallId))
+                    return [];
+                if (failed.delete(message.toolCallId))
+                    return [projectCheckpointFailure(message)];
+            }
+            return [projectToolResult(message)];
+        }
+        omitted.clear();
+        failed.clear();
+        if (message.role !== "assistant")
+            return [message];
+        const checkpointResults = new Map();
+        for (let next = index + 1; next < latestUser; next += 1) {
+            const result = messages[next];
+            if (result?.role !== "toolResult")
+                break;
+            if (result.toolName === SESSION_CHECKPOINT_TOOL_NAME)
+                checkpointResults.set(result.toolCallId, result.isError);
+        }
+        const content = message.content.flatMap((part) => {
+            if (part.type !== "toolCall" || part.name !== SESSION_CHECKPOINT_TOOL_NAME)
+                return [part];
+            const action = part.arguments?.["action"];
+            const isError = checkpointResults.get(part.id);
+            if (!CHECKPOINT_STATE_ACTIONS.has(action) || isError === undefined)
+                return [part];
+            if (isError) {
+                failed.add(part.id);
+                return [{ ...part, arguments: { action } }];
+            }
+            omitted.add(part.id);
+            return [];
+        });
+        if (omitted.size === 0 && failed.size === 0)
+            return [message];
+        return content.length ? [{ ...message, content }] : [];
+    });
+}
+function projectCheckpointFailure(message) {
+    const output = message.content.map((part) => part.type === "text" ? part.text : "").join("\n");
+    // Older Pi validation failures can include the full submitted arguments.
+    const text = output.startsWith(`Validation failed for tool "${SESSION_CHECKPOINT_TOOL_NAME}":`)
+        ? "Checkpoint validation failed. Check the selected action's inputs and read the current revision before retrying a write."
+        : filterMemoryText(output).trim();
+    return { ...message, details: undefined, content: [{
+                type: "text", text: text || "Checkpoint failed. Read the current progress before retrying a write.",
+            }] };
 }
 function projectToolResult(message) {
     if (message.role !== "toolResult")

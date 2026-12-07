@@ -150,6 +150,8 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
     assert.equal(wireText(nextMessages.at(-2)!), nextEvidence);
     assert.equal(wireText(nextMessages.at(-1)!), nextQuestion);
     assert.equal(nextMessages.filter((message) => wireText(message).startsWith("Original transcript excerpts")).length, 1);
+    assert.ok(nextMessages.some((message) => message["tool_call_id"] === "recall-by-ref"),
+      "historical source verification remains in provider history");
     const nextPrefix = commonPrefixCount(recoveredMessages, nextMessages);
     assert.equal(nextPrefix, recoveredMessages.length - 2);
     assert.ok(nextMessages.some((message) => wireText(message) === firstQuestion));

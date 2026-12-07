@@ -71,11 +71,15 @@ test("fact append shares the progress lock across writers and preserves an expli
   ]);
   assert.equal(first.added, true);
   assert.equal(second.added, true);
-  assert.equal((await memory.readProgress()).text, "- Use the northern entrance.\n- Meet on Tuesday.");
+  assert.equal((await memory.readProgress()).text, "");
+  assert.equal((await memory.readProgress()).facts, "- Use the northern entrance.\n- Meet on Tuesday.");
   const repeated = await memory.appendProgress(" - Meet on Tuesday.  ");
   assert.equal(repeated.added, false);
   assert.equal(repeated.revision, second.revision);
-  await memory.replaceProgress(repeated.revision, "");
+  const roundTrip = await memory.replaceProgress(repeated.revision, repeated.text);
+  assert.equal(roundTrip.revision, repeated.revision);
+  assert.equal(roundTrip.facts, repeated.facts);
+  await memory.clearProgress(repeated.revision);
   await assert.rejects(other.appendProgress("Reuse the old date."), /cleared.*read and replace with the latest revision/i);
   assert.equal((await memory.readProgress()).text, "");
 });
@@ -92,7 +96,7 @@ test("fact append keeps distinct case, punctuation and spacing while replaying e
   ];
   for (const fact of facts) assert.equal((await memory.appendProgress(fact)).added, true);
   const before = await memory.readProgress();
-  assert.equal(before.text, facts.map((fact) => `- ${fact}`).join("\n"));
+  assert.equal(before.facts, facts.map((fact) => `- ${fact}`).join("\n"));
   const other = await forSession("main");
   const exact = await other.appendProgress("1. Meet on Tuesday.  ");
   assert.equal(exact.added, false);
@@ -101,6 +105,87 @@ test("fact append keeps distinct case, punctuation and spacing while replaying e
     await assert.rejects(memory.appendProgress(empty), /one confirmed fact/);
   }
   assert.equal((await memory.readProgress()).revision, before.revision);
+});
+
+test("milestones and facts have separate edits under one revision and budget", async (t) => {
+  const { memory } = await workingMemory(t);
+  await memory.replaceProgress("new", "Legacy unmarked paragraph.");
+  const path = join(memory.directory, "progress.md");
+  const unmarked = encodeUnicodeText("Legacy unmarked paragraph.\r\n", { encoding: "utf-16le", bom: true });
+  await writeFile(path, unmarked);
+  const legacy = await memory.readProgress();
+  assert.equal(legacy.text, "Legacy unmarked paragraph.");
+  assert.equal(legacy.facts, undefined);
+  const appended = await memory.appendProgress("Keep sample label PORT-Q17.");
+  const original = await readFile(path);
+  assert.deepEqual(original.subarray(0, unmarked.length), unmarked);
+  assert.equal(appended.text, legacy.text);
+  assert.equal(appended.facts, "- Keep sample label PORT-Q17.");
+  assert.match((await memory.load()).progress?.text ?? "", /Legacy unmarked paragraph.*Confirmed session facts.*PORT-Q17/s);
+  const settled = await memory.replaceProgress(appended.revision, "Stage two is verified.");
+  assert.equal(settled.facts, appended.facts);
+  assert.equal(settled.text, "Stage two is verified.");
+  await assert.rejects(memory.replaceProgressFacts(appended.revision, "- Stale edit."), /progress changed/);
+  const edited = await memory.replaceProgressFacts(settled.revision, "- The corrected label is PORT-Q18.");
+  assert.equal(edited.text, settled.text);
+  assert.equal(edited.facts, "- The corrected label is PORT-Q18.");
+  assert.doesNotMatch((await memory.load()).progress?.text ?? "", /PORT-Q17/);
+  await assert.rejects(memory.replaceProgressFacts(edited.revision, "Authorization: Bearer example-fixture"), /credential-like/);
+  const full = "An observation remains unresolved. ".repeat(86);
+  await assert.rejects(memory.replaceProgressFacts(edited.revision, full), /too long/);
+  assert.equal((await memory.readProgress()).revision, edited.revision);
+
+  const withdrawn = await memory.replaceProgressFacts(edited.revision, "");
+  assert.equal(withdrawn.text, settled.text);
+  assert.equal(withdrawn.facts, undefined);
+  assert.doesNotMatch((await memory.load()).progress?.text ?? "", /PORT-Q17|PORT-Q18/);
+  assert.equal((await memory.clearProgress(withdrawn.revision)).text, "");
+  assert.equal((await memory.load()).progress?.cleared, true);
+});
+
+test("legacy milestone replacement accepts the full input character limit", async (t) => {
+  const { memory } = await workingMemory(t);
+  const text = "A confirmed marker. ".repeat(150).trimEnd() + ".";
+  assert.equal(text.length, 3_000);
+  assert.equal((await memory.replaceProgress("new", text)).text, text);
+});
+
+test("an incomplete or repeated fact marker leaves editor text visible and blocks writes", async (t) => {
+  const { memory } = await workingMemory(t);
+  const initial = await memory.replaceProgress("new", "Manual progress heading.");
+  const appended = await memory.appendProgress("This fact remains visible.");
+  const path = join(memory.directory, "progress.md");
+  const raw = await readFile(path, "utf8");
+  for (const broken of [
+    raw.replace("<!-- pSpore-session-facts:end -->", ""),
+    raw + "<!-- pSpore-session-facts:begin -->\nAnother manually recorded fact.\n",
+  ]) {
+    await writeFile(path, broken);
+    const read = await memory.readProgress();
+    assert.equal(read.factsIssue, "malformed");
+    assert.match(read.text, /This fact remains visible/);
+    assert.notEqual(read.revision, initial.revision);
+    assert.notEqual(read.revision, appended.revision);
+    await assert.rejects(memory.replaceProgress(read.revision, "Another milestone."), /local editor/);
+    await assert.rejects(memory.replaceProgressFacts(read.revision, "- A replaced fact."), /local editor/);
+    await assert.rejects(memory.clearProgress(read.revision), /local editor/);
+    assert.equal(await readFile(path, "utf8"), broken);
+  }
+});
+
+test("a credential block crossing the fact markers stays hidden from both views", async (t) => {
+  const { memory } = await workingMemory(t);
+  await memory.appendProgress("A visible label.");
+  const path = join(memory.directory, "progress.md");
+  const raw = (await readFile(path, "utf8")).replace("A visible label.", "synthetic-protected-key-payload");
+  const edited = "-----BEGIN PRIVATE KEY-----\n" + raw + "-----END PRIVATE KEY-----\nVisible progress remains.\n";
+  await writeFile(path, edited);
+  const read = await memory.readProgress();
+  assert.equal(read.text, "Visible progress remains.");
+  assert.equal(read.facts, undefined);
+  assert.equal((await memory.load()).progress?.text, "Visible progress remains.");
+  await assert.rejects(memory.appendProgress("Do not copy the sensitive block."), /credential-like/);
+  assert.equal(await readFile(path, "utf8"), edited);
 });
 
 test("session checkpoint follows read and write policy with a session-specific target", async (t) => {
@@ -123,6 +208,11 @@ test("session checkpoint follows read and write policy with a session-specific t
   ] });
   assert.equal((await permission.evaluate(write)).decision, "deny");
   assert.equal((await permission.evaluate(append)).decision, "deny");
+  for (const action of ["replace_facts", "clear"]) {
+    const request = { ...write, input: { action, revision: "a".repeat(64) } };
+    assert.equal((await askAll.evaluate(request)).capability, "memory.write");
+    assert.equal((await permission.evaluate(request)).decision, "deny");
+  }
   assert.equal((await permission.evaluate({ ...write, sessionId: "main" })).decision, "allow");
 });
 
