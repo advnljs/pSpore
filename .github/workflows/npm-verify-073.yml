@@ -50,7 +50,12 @@ jobs:
           if [[ -f .github/npm-verify-073-registry.sha256 ]]; then
             expected="$(cat .github/npm-verify-073-registry.sha256)"
             mkdir "$output/public"
-            npm view p-spore@latest version --registry="$registry" --cache "$RUNNER_TEMP/npm-latest-cache" --prefer-online | grep -Fx '0.1.73'
+            for attempt in $(seq 1 20); do
+              latest="$(npm view p-spore@latest version --registry="$registry" --cache "$RUNNER_TEMP/npm-latest-cache" --prefer-online --fetch-retries=0)" || latest=
+              if [[ "$latest" == '0.1.73' ]]; then break; fi
+              sleep 6
+            done
+            [[ "$latest" == '0.1.73' ]]
             npm pack p-spore@0.1.73 --registry="$registry" --cache "$RUNNER_TEMP/npm-download-cache" --pack-destination "$output/public" --json > "$output/public-pack.json"
             printf '%s  %s\n' "$expected" "$output/public/p-spore-0.1.73.tgz" | sha256sum --check
             source=p-spore@0.1.73
