@@ -5,14 +5,15 @@ import type { SessionEntry, SessionManager } from "@earendil-works/pi-coding-age
 import { prepareBm25Document, rankPreparedBm25, type PreparedBm25Document } from "../memory/bm25.js";
 import { filterMemoryText } from "../memory/memory-privacy.js";
 import { estimateTokens, tokenize } from "../memory/tokenizer.js";
+import { comparePassages, findEvidencePassage, fitEvidencePassage, pageEvidence, type EvidencePassage, type EvidenceSpan } from "./evidence-passages.js";
 import { chooseDirectorySources, directoryExcerptOffset } from "./source-directory.js";
 
 type Branch = Pick<SessionManager, "getLeafId" | "getEntry">;
 type EvidenceRole = "user" | "assistant";
-type Source = { role: EvidenceRole; document: PreparedBm25Document; position: number; digest: string };
+type Source = { role: EvidenceRole; document: PreparedBm25Document; position: number; digest: string; timestamp?: string };
 type BranchEntry = { id: string; source?: Source };
 type Location = { ref: string; role: EvidenceRole; position: number };
-type Quote = Location & { text: string; offset: number; nextOffset: number | null };
+type Quote = Location & { text: string; offset: number; nextOffset: number | null; timestamp?: string; partial?: true; omitted?: "oversized_grapheme" };
 
 export type RecallRequest = { query?: string; ref?: string; offset?: number };
 type RecallResult =
@@ -22,15 +23,18 @@ type RecallResult =
   | { status: "no_match" | "unavailable" };
 
 const PAGE_CHARS = 1_800;
-const RESULT_CHARS = 440;
+const RESULT_CONTEXT_CHARS = 650;
+const RESULT_BYTES = 1_100;
+const RESULT_TOKENS = 265;
 const DIRECTORY_CHARS = 125;
 const DIRECTORY_SIZE = 5;
 const QUERY_LIMIT = 4;
+const PASSAGE_CANDIDATES = 8;
 const PROMPT_QUERY_EDGE_CHARS = 600;
 // Leave room for the surrounding working-memory section heading.
 const AUTOMATIC_BYTES = 1_260;
 const AUTOMATIC_TOKENS = 305;
-const AUTOMATIC_HEADING = "Verify these historical quotes against the latest user direction.";
+const AUTOMATIC_HEADING = "Use historical quotes that support the answer. Recall by ref at nextOffset when more is needed.";
 
 /** A live projection of the active branch. Full source text stays in the native transcript. */
 export class SessionEvidence {
@@ -53,15 +57,18 @@ export class SessionEvidence {
       const source = position === undefined ? undefined : this.#entries[position]?.source;
       const text = source && this.#sourceText(source);
       if (!source || text === undefined || (offset ?? 0) >= text.length) return { status: "unavailable" };
-      return { status: "source", source: this.#quote(source, text, offset ?? 0, PAGE_CHARS) };
+      return { status: "source", source: this.#passageQuote(source, text, pageEvidence(text, offset ?? 0, PAGE_CHARS)) };
     }
     const sources = this.#sources;
     if (query !== undefined) {
       const tokens = new Set(tokenize(sanitizeEvidenceText(query)));
-      const matches = this.#rank(sources, tokens).slice(0, QUERY_LIMIT).flatMap((source) => {
-        const quote = this.#preview(source, tokens, RESULT_CHARS);
-        return quote ? [quote] : [];
-      });
+      const matches = this.#rankedPassages(sources, tokens, tokens).flatMap(({ source, text, passage }) => {
+        const span = fitEvidencePassage(text, passage, tokens, RESULT_CONTEXT_CHARS, ({ start, end }) => {
+          const quote = text.slice(start, end);
+          return Buffer.byteLength(quote) <= RESULT_BYTES && estimateTokens(quote) <= RESULT_TOKENS;
+        });
+        return span ? [this.#passageQuote(source, text, span)] : [];
+      }).slice(0, QUERY_LIMIT);
       return matches.length ? { status: "matched", sources: matches } : { status: "no_match" };
     }
     const selected = offset === undefined
@@ -90,22 +97,31 @@ export class SessionEvidence {
     const queryTail = sanitizedQuery.length > PROMPT_QUERY_EDGE_CHARS * 2 ? sanitizedQuery.slice(-PROMPT_QUERY_EDGE_CHARS)
       : sanitizedQuery.slice(PROMPT_QUERY_EDGE_CHARS);
     const tokens = new Set(tokenize(`${queryHead}\n${queryTail}`));
-    // Require at least one term that distinguishes some of the available sources.
-    // A source directory handles requests without lexical overlap.
-    const commonThreshold = Math.max(1, Math.floor(sources.length / 2));
+    const commonThreshold = Math.max(1, Math.floor(history.length / 2));
     const informative = new Set([...tokens].filter((token) =>
-      sources.filter(({ document }) => document.frequencies.has(token)).length <= commonThreshold));
+      history.filter(({ document }) => document.frequencies.has(token)).length <= commonThreshold));
     const normalizedMemory = normalizeWhitespace(currentMemory);
+    const normalizedQuery = normalizeWhitespace(sanitizedQuery);
     const parts: { text: string; position: number }[] = [];
     const included = new Set<string>();
-    for (const source of this.#rank(history, informative).slice(0, QUERY_LIMIT)) {
-      const quote = this.#preview(source, informative, 190);
-      if (!quote) continue;
+    for (const { source, text, passage } of this.#rankedPassages(history, tokens, tokens)) {
+      const nucleus = normalizeWhitespace(text.slice(passage.units[passage.first]!.start, passage.units[passage.last]!.end));
+      if (nucleus === normalizedQuery || normalizedMemory.includes(nucleus) || included.has(nucleus)) continue;
+      // A topic shared by several relevant messages can still establish a match.
+      // Require several overlapping terms when no single term is distinctive.
+      const anchors = new Set(tokenize(nucleus).filter((term) => informative.has(term)));
+      if (!anchors.size && passage.matches < Math.min(tokens.size, 3)) continue;
+      const span = fitEvidencePassage(text, passage, anchors.size ? anchors : tokens, 360, (candidate) => {
+        const part = automaticQuote(this.#passageQuote(source, text, candidate));
+        const context = [AUTOMATIC_HEADING, ...parts.map(({ text }) => text), part].join("\n\n");
+        return Buffer.byteLength(context) <= AUTOMATIC_BYTES && estimateTokens(context) <= AUTOMATIC_TOKENS;
+      });
+      if (!span || (parts.length > 0 && span.partial)) continue;
+      const quote = this.#passageQuote(source, text, span);
       const normalized = normalizeWhitespace(quote.text);
       if (!normalized || normalizedMemory.includes(normalized) || included.has(normalized)) continue;
-      const part = `[${quote.role} #${quote.position}, ref ${quote.ref}]\n${quote.text}`;
-      const context = [AUTOMATIC_HEADING, ...parts.map(({ text }) => text), part].join("\n\n");
-      if (Buffer.byteLength(context) > AUTOMATIC_BYTES || estimateTokens(context) > AUTOMATIC_TOKENS) continue;
+      const part = automaticQuote(quote);
+      included.add(nucleus);
       included.add(normalized);
       parts.push({ text: part, position: quote.position });
       if (parts.length === 2) break;
@@ -132,9 +148,11 @@ export class SessionEvidence {
       const position = this.#entries.length;
       this.#positions.set(entry.id, position);
       const visible = visibleEvidence(entry);
+      const timestamp = Date.parse(entry.timestamp);
       const source = visible && {
         role: visible.role, position, document: prepareBm25Document(entry.id, visible.text),
         digest: createHash("sha256").update(normalizeWhitespace(visible.text)).digest("hex"),
+        ...(Number.isFinite(timestamp) ? { timestamp: new Date(timestamp).toISOString() } : {}),
       };
       if (source) this.#sources.push(source);
       this.#entries.push({ id: entry.id, ...(source ? { source } : {}) });
@@ -155,22 +173,23 @@ export class SessionEvidence {
       .map(({ source }) => source);
   }
 
-  #preview(source: Source, terms: ReadonlySet<string>, length: number): Quote | undefined {
-    const text = this.#sourceText(source);
-    if (!text) return undefined;
-    let bestOffset = 0;
-    let bestScore = -1;
-    const step = Math.floor(length / 2);
-    for (let offset = 0; offset < text.length; offset += step) {
-      const sample = text.slice(offset, offset + length);
-      const score = [...new Set(tokenize(sample))].filter((term) => terms.has(term)).length;
-      if (score > bestScore) {
-        bestScore = score;
-        bestOffset = offset;
-      }
-      if (offset + length >= text.length || bestScore === terms.size) break;
-    }
-    return this.#quote(source, text, bestOffset, length);
+  #rankedPassages(sources: readonly Source[], terms: ReadonlySet<string>, questionTerms: ReadonlySet<string>):
+    { source: Source; text: string; passage: EvidencePassage }[] {
+    return this.#rank(sources, terms).slice(0, PASSAGE_CANDIDATES).flatMap((source) => {
+      const text = this.#sourceText(source);
+      const passage = text ? findEvidencePassage(text, terms, questionTerms) : undefined;
+      return text && passage ? [{ source, text, passage }] : [];
+    }).sort((left, right) => comparePassages(left.passage, right.passage));
+  }
+
+  #passageQuote(source: Source, text: string, { start, end, partial, omittedThrough }: EvidenceSpan): Quote {
+    const next = omittedThrough ?? end;
+    return {
+      ref: `${this.#refPrefix}${source.document.id}`, role: source.role, position: source.position + 1,
+      text: text.slice(start, end), offset: start, nextOffset: next < text.length ? next : null,
+      ...(source.timestamp ? { timestamp: source.timestamp } : {}), ...(partial ? { partial: true } : {}),
+      ...(omittedThrough === undefined ? {} : { omitted: "oversized_grapheme" }),
+    };
   }
 
   #quote(source: Source, text: string, offset: number, length: number): Quote {
@@ -181,6 +200,14 @@ export class SessionEvidence {
       text: text.slice(start, end), offset: start, nextOffset: end < text.length ? end : null,
     };
   }
+}
+
+function automaticQuote(quote: Quote): string {
+  const timestamp = quote.timestamp ? `, ${quote.timestamp}` : "";
+  const start = quote.offset > 0 ? `, offset ${quote.offset}` : "";
+  const next = quote.nextOffset === null ? "" : `, nextOffset ${quote.nextOffset}`;
+  const partial = quote.partial ? ", partial unit" : "";
+  return `[${quote.role} #${quote.position}${timestamp}, ref ${quote.ref}${start}${next}${partial}]\n${quote.text}`;
 }
 
 function visibleEvidence(entry: SessionEntry | undefined): { role: EvidenceRole; text: string } | undefined {

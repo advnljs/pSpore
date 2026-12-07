@@ -6,13 +6,14 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { PsporeDaemon } from "../../src/daemon/daemon.js";
+import { estimateTokens } from "../../src/memory/tokenizer.js";
 import { ProtocolClient } from "../../src/protocol/client.js";
 import { SessionWorkingMemory } from "../../src/sessions/working-memory.js";
 import { atomicWriteJson } from "../../src/storage/atomic.js";
 import { loadConfig } from "../../src/storage/home.js";
 import { articleApi, finishCompletion, finishTool, textChunk, waitFor } from "../fixtures/article-api.js";
 
-test("ordinary prompts stay lean and earlier source text survives two compactions and restart", { timeout: 25_000 }, async () => {
+test("ordinary prompts stay lean and earlier source text survives two compactions and restart", { timeout: 25_000 }, async (t) => {
   const home = await mkdtemp(join(tmpdir(), "pspore-evidence-"));
   const api = await articleApi();
   const paths = await api.configure(home);
@@ -55,7 +56,8 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
     };
 
     await connect();
-    const plan = "1. Verify the calibration log.\n2. For the heliotrope chamber, keep the copper guide because the plastic guide drifts.\n"
+    const reason = "For the heliotrope chamber, keep the copper guide because the plastic guide drifts after an extended run at steady temperature, interfering with the final inspection and invalidating the comparison even though its first reading was reliable.";
+    const plan = `1. Verify the calibration log.\n2. ${reason}\n`
       + "3. Record the inspection result.\npassword: fixture-value\n" + "More measurements follow. ".repeat(120);
     await prompt(plan);
     const first = await api.next();
@@ -79,10 +81,21 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
     await daemon!.stop();
 
     await connect();
+    const beforeUnrelated = api.requests.length;
+    await prompt("Quasar pigment zephyr?");
+    const unrelated = await api.next();
+    assert.doesNotMatch(requestText(), /Original transcript excerpts/);
+    await replyTo(unrelated, "No related evidence was supplied.");
+    assert.equal(api.requests.length, beforeUnrelated + 1);
     await prompt("Why did we choose that guide for the heliotrope chamber?");
     const recovered = await api.next();
     assert.match(requestText(), /Original transcript excerpts/);
-    assert.match(requestText(), /copper guide because the plastic guide drifts/);
+    const evidence = requestEvidence(api.requests.at(-1));
+    assert.ok(evidence.includes(reason));
+    const evidenceBytes = Buffer.byteLength(evidence);
+    const evidenceTokens = estimateTokens(evidence);
+    assert.ok(evidenceBytes <= 1_300 && evidenceTokens <= 320);
+    t.diagnostic(`Selected evidence on the compacted model request: ${evidenceBytes} bytes, ${evidenceTokens} estimated tokens`);
     assert.doesNotMatch(requestText(), /fixture-value/);
     recall(recovered, { query: "heliotrope chamber" });
     const afterRecall = await api.next();
@@ -97,6 +110,12 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
     await replyTo(afterRecall, "Recovered from the first user source.");
 
     const other = await client!.command<{ sessionId: string }>("session.create", {});
+    const beforeShort = api.requests.length;
+    await prompt("A brief standalone question.", other.sessionId);
+    const short = await api.next();
+    assert.doesNotMatch(requestText(), /Original transcript excerpts/);
+    await replyTo(short, "One ordinary response.", other.sessionId);
+    assert.equal(api.requests.length, beforeShort + 1);
     await prompt("Look in the current session for earlier sources.", other.sessionId);
     recall(await api.next(), { ref });
     const isolated = await api.next();
@@ -156,4 +175,18 @@ function readRecall(request: Record<string, unknown> | undefined): Record<string
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function requestEvidence(request: Record<string, unknown> | undefined): string {
+  const messages = request?.["messages"];
+  assert.ok(Array.isArray(messages));
+  for (const message of messages) {
+    if (!isRecord(message)) continue;
+    const content = message["content"];
+    const text = typeof content === "string" ? content
+      : Array.isArray(content) ? content.map((part: unknown) => isRecord(part) ? part["text"] : "").join("") : "";
+    const start = text.indexOf("Original transcript excerpts\n");
+    if (start >= 0) return text.slice(start).split(/\n\n(?:Automatic checkpoint|Working checkpoint)|\n<\/summary>/u)[0]!;
+  }
+  return "";
 }

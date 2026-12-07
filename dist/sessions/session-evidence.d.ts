@@ -10,6 +10,9 @@ type Quote = Location & {
     text: string;
     offset: number;
     nextOffset: number | null;
+    timestamp?: string;
+    partial?: true;
+    omitted?: "oversized_grapheme";
 };
 export type RecallRequest = {
     query?: string;

@@ -69,6 +69,84 @@ test("automatic evidence is bounded and omits already visible sources", () => {
   assert.equal(evidence.forPrompt("不相关的花园配色", firstKept, ""), "");
 });
 
+test("selects complete relevant statements ahead of a repeated question", () => {
+  const branch = SessionManager.inMemory();
+  const append = (content: string) => branch.appendMessage({ role: "user", content, timestamp: 1 });
+  const explanation = "For the riverside corridor we used hand-guided inspection after repeated trials through morning and evening shifts, across the access points and with two independent teams, because vibration made the unattended readings unreliable and altered the maintenance decision.";
+  append(explanation);
+  append("For that riverside corridor, continue using the original manual log because it distinguishes measured vibration from exterior weather.");
+  append("Why did we choose that inspection and what was the original maintenance decision for our riverside corridor again?");
+  const cutoff = append("Recent materials are available for review.");
+  const query = "Why did we choose that inspection and what was the original maintenance decision for our riverside corridor?";
+  append(query);
+  const evidence = new SessionEvidence(branch, "passages-test-scope");
+  const original = evidence.forPrompt(query, cutoff, "");
+  assert.match(original, /altered the maintenance decision\./);
+  assert.match(original, /distinguishes measured vibration from exterior weather\./);
+  assert.doesNotMatch(original, /our riverside corridor again\?/);
+  assert.ok(original.includes(explanation));
+  assert.ok(Buffer.byteLength(original) <= 1_260);
+  assert.ok(estimateTokens(original) <= 305);
+  const result = evidence.recall({ query });
+  assert.ok(result.status === "matched");
+  assert.equal(result.sources[0]?.text, explanation);
+  assert.match(result.sources[0]?.timestamp ?? "", /^\d{4}-\d{2}-\d{2}T/);
+});
+
+test("keeps adjacent ordered items and facts written as questions", () => {
+  const branch = SessionManager.inMemory();
+  const append = (content: string) => branch.appendMessage({ role: "user", content, timestamp: 1 });
+  const items = "1. Inspect the spring intake after dawn.\n2. Reopen the sluice after taking the sample.\n3. Log the result in the field notebook.";
+  append(`# Field sequence\n${items}\n\nOrdinary filler follows. ${"Continued notes. ".repeat(300)}`);
+  append("Can we reopen the sluice only after obtaining two independent samples rather than trusting the previous night's single reading?");
+  const cutoff = append("The team is ready for the following shift.");
+  const query = "How did we plan to reopen the sluice?";
+  const evidence = new SessionEvidence(branch, "structure-test-scope");
+  const original = evidence.forPrompt(query, cutoff, "");
+  assert.ok(original.includes(items));
+  assert.match(original, /two independent samples.*single reading\?/);
+  assert.doesNotMatch(original, /Ordinary filler follows/);
+  assert.match(original, /ref [^,\]]+.*nextOffset \d+/);
+});
+
+test("paginates an oversized unit with exact continuation and intact graphemes", () => {
+  const branch = SessionManager.inMemory();
+  const grapheme = "👩🏾‍🔬";
+  const original = `Calibration uses ${grapheme.repeat(310)} and concludes with a confirmed result.`;
+  branch.appendMessage({ role: "user", content: original, timestamp: 1 });
+  const cutoff = branch.appendMessage({ role: "user", content: "The calibration will be revisited.", timestamp: 2 });
+  const evidence = new SessionEvidence(branch, "unicode-test-scope");
+  const query = evidence.recall({ query: "calibration" });
+  assert.ok(query.status === "matched");
+  const source = query.sources.find(({ partial }) => partial);
+  assert.ok(source && source.nextOffset !== null);
+  assert.ok(source.text.endsWith(grapheme));
+  const page = evidence.recall({ ref: source.ref, offset: source.nextOffset });
+  assert.ok(page.status === "source");
+  assert.ok(page.source.text.startsWith(grapheme));
+  const rendered = [source.text, page.source.text];
+  let offset = page.source.nextOffset;
+  while (offset !== null) {
+    const next = evidence.recall({ ref: source.ref, offset });
+    assert.ok(next.status === "source");
+    rendered.push(next.source.text);
+    offset = next.source.nextOffset;
+  }
+  assert.equal(rendered.join(""), original);
+  const automatic = evidence.forPrompt("calibration", cutoff, "");
+  assert.match(automatic, /nextOffset \d+, partial unit/);
+
+  const oversizedGrapheme = `a${"\u0301".repeat(1_900)}`;
+  branch.appendMessage({ role: "user", content: `${oversizedGrapheme}\n\nA separate recoverable statement.`, timestamp: 3 });
+  const found = evidence.recall({ query: "recoverable" });
+  assert.ok(found.status === "matched" && found.sources[0]);
+  const skipped = evidence.recall({ ref: found.sources[0].ref });
+  assert.ok(skipped.status === "source");
+  assert.equal(skipped.source.text, "");
+  assert.equal(skipped.source.omitted, "oversized_grapheme");
+  assert.equal(skipped.source.nextOffset, oversizedGrapheme.length);
+});
+
 test("only completed assistant text and explicitly sourced user text enter new evidence", () => {
   const branch = SessionManager.inMemory();
   const assistant = {
