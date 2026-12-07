@@ -1,5 +1,12 @@
 # Overall Progress
 
+## 2026-12-07 13:27 CST — 长程记忆候选 001
+
+- 已修复后台运行期间，新建或恢复的会话继续使用启动时旧版全局记忆的问题。改动位于 `src/application/agent-application.ts`、`src/daemon/daemon.ts`。会话创建时读取文件，普通轮次不增加模型调用或新的文件读取。
+- `test/integration/daemon.test.ts` 通过真实本地协议驱动隔离 Daemon，观察运行时收到的上下文。覆盖整理工具写入、人工编辑、原会话快照、子会话和作业、新会话、恢复重试以及初始超预算拒绝。
+- 专用 Linux aarch64 VM（Node 24.22.2）执行 `npm run check` 成功。共 486 项，473 通过，13 项平台条件跳过，构建通过。长程设计记录于 `docs/long-run-memory.md`。
+- 独立黑盒结论待回传；本轮验证的范围是全局记忆的读取时机。会话检查点和全局知识整理分轮推进。
+
 ## 2026-12-07 10:50 CST — 0.1.73 公开发布并完成实装
 
 - 正式标签 `v0.1.73` 指向 `c915291`。Linux x64 与 ARM64 的 `npm run check` 均为 469 项通过、14 项按环境跳过。Linux ARM64 原生 Electron 以 1920 × 1080 核对两行顺序与预览回退，Windows 构建通过解压运行、CLI 和覆盖升级检查。 [主分支检查](https://github.com/advnljs/pSpore/actions/runs/47735606428) · [ARM64 桌面验收](https://github.com/advnljs/pSpore/actions/runs/47735606538)

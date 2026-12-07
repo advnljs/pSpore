@@ -1,5 +1,7 @@
 # Project Navigation
 
+长程记忆的存储、更新时机与评测分工见 `docs/long-run-memory.md`，候选开发的逐轮证据见 `overall-progress.md`。
+
 Windows 普通进程的命令匹配在 `src/shell/windows-process-query.ts`；内存排名工具入口是 `src/tools/process-details.ts`。系统查询和受保护 Node 分别在 `src/shell/windows-process-diagnostics.ts` 和 `src/shell/windows-protected-process-node.ts`。PowerShell 5.1 解析、普通权限和错误分支的测试在 `test/unit/windows-process-diagnostics.test.ts`。
 
 Linux 的进程快照和授权通道在 `src/shell/linux-process-diagnostics.ts`，对应测试在 `test/unit/linux-process-diagnostics.test.ts`。共享的操作系统拒绝信息在 `src/platform/host-access-error.ts`。

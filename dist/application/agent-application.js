@@ -46,6 +46,7 @@ export class AgentApplication {
     #notifications;
     #sessionCatalog;
     #sessionTemplate;
+    #loadContextFiles;
     #modelConfigured;
     #builtinTools;
     #onShutdownRequested;
@@ -73,6 +74,7 @@ export class AgentApplication {
         this.#notifications = options.notifications;
         this.#sessionCatalog = options.sessionCatalog;
         this.#sessionTemplate = options.sessionTemplate;
+        this.#loadContextFiles = options.loadContextFiles;
         this.#modelConfigured = options.modelConfigured;
         this.#builtinTools = options.builtinTools.map((tool) => ({
             name: tool.name,
@@ -648,8 +650,7 @@ export class AgentApplication {
         this.#assertModelConfigured();
         const runtime = await this.#readyRuntime();
         await runtime.create({
-            sessionId,
-            ...this.#sessionTemplate,
+            ...await this.#sessionSpec(sessionId),
             ...(cwd === undefined ? {} : { cwd }),
             ...(authorization === undefined ? {} : { authorization }),
         });
@@ -676,7 +677,7 @@ export class AgentApplication {
         }
         this.#assertModelConfigured();
         const runtime = await this.#readyRuntime();
-        const handle = await runtime.create({ sessionId, ...this.#sessionTemplate });
+        const handle = await runtime.create(await this.#sessionSpec(sessionId));
         let rootRegistered = false;
         try {
             const now = this.#clock().toISOString();
@@ -748,8 +749,7 @@ export class AgentApplication {
         this.#assertModelConfigured();
         const runtime = await this.#readyRuntime();
         await runtime.resume({
-            sessionId: record.id,
-            ...this.#sessionTemplate,
+            ...await this.#sessionSpec(record.id),
             cwd: record.cwd,
             sessionFile: record.sessionFile,
         });
@@ -767,6 +767,12 @@ export class AgentApplication {
             await this.#runtime.dispose(record.id).catch(() => undefined);
             throw error;
         }
+    }
+    async #sessionSpec(sessionId) {
+        const spec = { sessionId, ...this.#sessionTemplate };
+        if (this.#loadContextFiles)
+            spec.contextFiles = await this.#loadContextFiles();
+        return spec;
     }
     get #runtime() {
         if (!this.#loadedRuntime)

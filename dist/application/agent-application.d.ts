@@ -2,7 +2,7 @@ import { type ArticleStore } from "../articles/store.js";
 import type { AgentSessionHost } from "../agents/agent-manager.js";
 import type { AgentMessage, AgentMessageMode, AgentRecord, AgentSpawnRequest } from "../agents/types.js";
 import type { JobDefinition, RunBudget, RunRecord } from "../automation/types.js";
-import type { AgentRuntimePort, AgentSessionSpec, RuntimeEvent, SessionView } from "../domain/runtime.js";
+import type { AgentRuntimePort, AgentSessionSpec, PinnedContextFile, RuntimeEvent, SessionView } from "../domain/runtime.js";
 import type { KernelLoop } from "../kernel/loop.js";
 import type { McpHealthRecord, McpToolDescriptor } from "../mcp/types.js";
 import type { NotificationService } from "../notifications/notification-service.js";
@@ -23,6 +23,7 @@ export interface AgentApplicationOptions {
     notifications: Pick<NotificationService, "list">;
     sessionCatalog: SessionCatalog;
     sessionTemplate: Omit<AgentSessionSpec, "sessionId">;
+    loadContextFiles?: () => Promise<readonly PinnedContextFile[]>;
     modelConfigured: boolean;
     /**
      * The fixed tools every session is given. Supplied as a list rather than read

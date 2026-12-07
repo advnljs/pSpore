@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, test } from "node:test";
 
 import { AgentApplication } from "../../src/application/agent-application.js";
 import { defaultConfig } from "../../src/config/config.js";
 import { encodeUnicodeText } from "../../src/documents/plain-text.js";
-import { PsporeDaemon } from "../../src/daemon/daemon.js";
+import { PsporeDaemon, type DaemonRuntimeFactoryContext } from "../../src/daemon/daemon.js";
 import { ArticleStore } from "../../src/articles/store.js";
 import type {
   Accepted,
@@ -113,6 +114,74 @@ describe("daemon vertical slice", () => {
     await assert.rejects(access(daemon.paths.endpoint));
     await assert.rejects(access(daemon.paths.lock));
     assert.match(await readFile(join(home, "config.json"), "utf8"), /"fake"/);
+  });
+
+  test("loads current pinned memory for new sessions within the same daemon", async () => {
+    const home = await configuredHome();
+    const runtime = new FakeRuntime();
+    let curate: DaemonRuntimeFactoryContext["tools"][number] | undefined;
+    const daemon = await PsporeDaemon.start({
+      home,
+      runtimeFactory: async ({ tools }) => {
+        curate = tools.find((tool) => tool.name === "memory_curate");
+        return runtime;
+      },
+    });
+    const client = new ProtocolClient({ socketPath: daemon.paths.socket, clientId: "pinned-memory" });
+    cleanups.push(async () => {
+      await client.close();
+      await daemon.stop();
+      await rm(home, { recursive: true, force: true });
+    });
+    await client.connect();
+    const memoryPath = join(daemon.paths.workspace, "MEMORY.md");
+    const initial = "# Curated Memory\n\n- Use the blue workspace.\n";
+    await writeFile(memoryPath, initial);
+    await client.command("session.prompt", { text: "Session A private conversation" }, { sessionId: "main" });
+    await runtime.waitForIdle("main");
+    assert.deepEqual(runtime.contextFiles.get("main")?.map(({ path }) => basename(path)), [
+      "AGENTS.md", "SOUL.md", "USER.md", "MEMORY.md",
+    ]);
+    assert.equal(runtime.contextFiles.get("main")?.at(-1)?.content, initial);
+
+    assert.ok(curate);
+    await curate.execute("curate-memory", {
+      expectedSha256: createHash("sha256").update(initial).digest("hex"),
+      entries: [{ fact: "Save reports as plain text.", sources: ["session:main"] }],
+    }, undefined, undefined, {} as never);
+    const curated = await readFile(memoryPath, "utf8");
+    assert.match(curated, /Save reports as plain text\./);
+    const second = await client.command<SessionView>("session.create", { title: "Session B" });
+    assert.equal(runtime.contextFiles.get(second.sessionId)?.at(-1)?.content, curated);
+    assert.deepEqual(second.messages, []);
+
+    await writeFile(memoryPath, "overlong memory ".repeat(6_000));
+    await assert.rejects(client.command("session.create", {}), /exceeds maxPinnedTokens/);
+    await client.command("session.prompt", { text: "Continue in A" }, { sessionId: "main" });
+    await runtime.waitForIdle("main");
+    assert.equal(runtime.contextFiles.size, 2);
+    assert.equal(runtime.contextFiles.get("main")?.at(-1)?.content, initial);
+
+    const corrected = "# Curated Memory\n\n- Use the green workspace.\n";
+    await writeFile(memoryPath, corrected);
+    await client.command("job.put", {
+      job: { ...jobFile("fresh-memory"), kind: "agent", payload: { prompt: "Use the latest memory" } },
+      expectedSha256: null,
+    });
+    const run = await client.command<RunRecord>("job.run", { jobId: "fresh-memory" });
+    assert.equal(run.status, "succeeded");
+    assert.equal(runtime.contextFiles.get(`run:${run.id}`)?.at(-1)?.content, corrected);
+    assert.equal(runtime.contextFiles.get(second.sessionId)?.at(-1)?.content, curated);
+  });
+
+  test("validates pinned context at startup with no persisted sessions", async (t) => {
+    const home = await configuredHome();
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const { paths } = await initializePsporeHome(home);
+    await writeFile(join(paths.workspace, "MEMORY.md"), "overlong memory ".repeat(6_000));
+    await assert.rejects(PsporeDaemon.start({ home }), /exceeds maxPinnedTokens/);
+    await assert.rejects(access(paths.lock), { code: "ENOENT" });
+    await assert.rejects(access(paths.endpoint), { code: "ENOENT" });
   });
 
   test("parallel first sessions share runtime loading and can retry an unsuccessful load", async () => {
@@ -332,6 +401,9 @@ describe("daemon vertical slice", () => {
     await client.command("session.prompt", { text: "coordinate children", mode: "prompt" }, { sessionId: "main" });
     runtime.finishAll();
     await waitFor(() => runtime.required("main").status === "idle");
+    const parentMemory = runtime.contextFiles.get("main")?.at(-1)?.content;
+    const childMemory = "# Curated Memory\n\n- Store current results under reports.\n";
+    await writeFile(join(daemon.paths.workspace, "MEMORY.md"), childMemory);
 
     const budget = {
       maxTurns: 2,
@@ -354,7 +426,10 @@ describe("daemon vertical slice", () => {
       workspaceMode: "shared-read",
       budget,
     });
-    await waitFor(() => [first.id, second.id].every((id) => daemon.kernel.snapshot().agents[id]?.status === "running"));
+    await waitFor(() => [first.sessionId, second.sessionId].every((id) => daemon.kernel.snapshot().sessions[id]?.status === "running"));
+    assert.equal(runtime.contextFiles.get(first.sessionId)?.at(-1)?.content, childMemory);
+    assert.equal(runtime.contextFiles.get(second.sessionId)?.at(-1)?.content, childMemory);
+    assert.equal(runtime.contextFiles.get("main")?.at(-1)?.content, parentMemory);
 
     await client.command("agent.send", {
       agentId: first.id,
@@ -408,6 +483,56 @@ describe("daemon vertical slice", () => {
     assert.deepEqual(restored?.messages.map((message) => message.text), ["remember this history", "fake reply"]);
     assert.equal(restored?.status, "idle");
     assert.match(await readFile(second.paths.sessionCatalog, "utf8"), new RegExp(created.sessionId));
+  });
+
+  test("refreshes pinned memory when a persisted session is retried in the same daemon", async (t) => {
+    const home = await configuredHome();
+    const first = await PsporeDaemon.start({
+      home,
+      runtimeFactory: async ({ paths }) => new FakeRuntime(true, paths.sessions),
+    });
+    const firstClient = new ProtocolClient({ socketPath: first.paths.socket, clientId: "pinned-resume-setup" });
+    let second: PsporeDaemon | undefined;
+    let secondClient: ProtocolClient | undefined;
+    cleanups.push(async () => {
+      await firstClient.close();
+      await first.stop();
+      await secondClient?.close();
+      await second?.stop();
+      await rm(home, { recursive: true, force: true });
+    });
+    await firstClient.connect();
+    await firstClient.command("session.prompt", { text: "Preserve this history" }, { sessionId: "main" });
+    await waitFor(() => first.kernel.snapshot().sessions["main"]?.messages.at(-1)?.text === "fake reply");
+    await firstClient.close();
+    await first.stop();
+
+    const memoryPath = join(first.paths.workspace, "MEMORY.md");
+    const initial = "# Curated Memory\n\n- Original startup note.\n";
+    await writeFile(memoryPath, initial);
+    const runtime = new FakeRuntime(true, first.paths.sessions);
+    const resume = runtime.resume.bind(runtime);
+    const attempts: ResumeSessionSpec[] = [];
+    t.mock.method(runtime, "resume", async (spec: ResumeSessionSpec) => {
+      attempts.push(spec);
+      if (attempts.length === 1) throw new Error("temporary restore failure");
+      return resume(spec);
+    });
+    second = await PsporeDaemon.start({ home, runtimeFactory: async () => runtime });
+    secondClient = new ProtocolClient({ socketPath: second.paths.socket, clientId: "pinned-resume-retry" });
+    const hello = await secondClient.connect();
+    assert.match(hello.snapshot.daemon.error ?? "", /temporary restore failure/);
+    assert.equal(attempts[0]?.contextFiles?.at(-1)?.content, initial);
+
+    const corrected = "# Curated Memory\n\n- Corrected startup note.\n";
+    await writeFile(memoryPath, corrected);
+    await secondClient.command("session.prompt", { text: "Continue with corrected memory" }, { sessionId: "main" });
+    await runtime.waitForIdle("main");
+    assert.equal(attempts.length, 2);
+    assert.equal(attempts[1]?.contextFiles?.at(-1)?.content, corrected);
+    assert.deepEqual(runtime.required("main").messages.map(({ text }) => text), [
+      "Preserve this history", "fake reply", "Continue with corrected memory", "fake reply",
+    ]);
   });
 
   test("desktop and TUI keep the selected conversation during graceful shutdown and reconnect", async () => {
@@ -1131,6 +1256,7 @@ describe("daemon vertical slice", () => {
 class FakeRuntime implements AgentRuntimePort {
   promptCalls = 0;
   readonly drafts = new Map<string, ArticleDraftView>();
+  readonly contextFiles = new Map<string, AgentSessionSpec["contextFiles"]>();
   readonly #listeners = new Map<string, Set<(event: RuntimeEvent) => void>>();
   readonly #snapshots = new Map<string, SessionView>();
   readonly #autoSettle: boolean;
@@ -1150,6 +1276,7 @@ class FakeRuntime implements AgentRuntimePort {
   }
 
   async create(spec: AgentSessionSpec): Promise<AgentHandle> {
+    this.contextFiles.set(spec.sessionId, spec.contextFiles);
     let snapshot = baseSnapshot(spec);
     let sessionFile: string | undefined;
     if (this.#persistenceRoot) {

@@ -269,11 +269,13 @@ export class PsporeDaemon {
                     },
                 });
             };
-            const context = await new PinnedContextLoader({
+            const loadContextFiles = async () => (await new PinnedContextLoader({
                 workspaceRoot: paths.workspace,
                 pinnedFiles: config.context.pinnedFiles,
                 maxPinnedTokens: config.context.maxPinnedTokens,
-            }).load();
+            }).load()).files;
+            // Keep startup validation even when there is no session to restore.
+            await loadContextFiles();
             const currentWorkspaceId = workspaceId(paths.workspace);
             const sessionCatalog = await SessionCatalog.open({
                 path: paths.sessionCatalog,
@@ -311,8 +313,8 @@ export class PsporeDaemon {
                             thinking: config.model.thinking,
                         }),
                     systemPrompt: coreToolSystemPrompt(),
-                    contextFiles: context.files,
                 },
+                loadContextFiles,
                 clock,
                 idFactory,
                 onError: (error) => void markDegraded(kernel, event, error),

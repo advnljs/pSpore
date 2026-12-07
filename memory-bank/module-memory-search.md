@@ -1,5 +1,9 @@
 # Module: Memory and Search
 
+## 2026-12-07 固定上下文的读取时机
+
+Daemon 启动以及应用创建或恢复 runtime 时调用 `PinnedContextLoader`。同一后台中新建的会话使用当前的 `MEMORY.md` 与配置内的其他固定文件。已打开会话继续使用自己的快照。约束、存储设计与验证方式见 `docs/long-run-memory.md`。
+
 独立文件搜索入口为 `src/memory/standalone-search.ts`。Windows 使用已有 Node exact，POSIX 使用 ripgrep。共享索引和文件工具从 `src/platform/local-filesystem.ts` 获取路径比较、glob 与打开标志。回归测试见 `test/integration/host-filesystem.test.ts`。
 
 ## 模块职责
