@@ -17,6 +17,10 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Run isolated session regressions
+        run: |
+          npm ci
+          timeout 70s node_modules/.bin/tsx --test test/unit/session-catalog.test.ts test/integration/context-compaction.test.ts
       - name: Prepare verified package and clean prefix
         shell: bash
         run: |
