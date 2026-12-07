@@ -1184,7 +1184,7 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
       ],
     });
     const memoryService = new MemoryService({ workspaceRoot: root });
-    const user = "# Background\n\nThe original profile was Cedar.\n";
+    const user = "# Background\n\nThe original profile was Cedar.\npassword =\n  synthetic-private-profile-value\n";
     const facts = [
       "Use the Orchard profile from now on. It supersedes Cedar.",
       "Use plain text for reports.",
@@ -1225,7 +1225,7 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.match(systemPrompt, /USER\.md">\n# Background\n\nThe original profile was Cedar/);
     assert.match(systemPrompt, /MEMORY\.md">\n# Curated Memory/);
     for (const fact of facts) assert.ok(systemPrompt.includes(`- ${fact}\n`));
-    assert.doesNotMatch(systemPrompt, /pSpore-memory-entry|session:decision-|run:review-/);
+    assert.doesNotMatch(systemPrompt, /pSpore-memory-entry|session:decision-|run:review-|synthetic-private-profile-value/);
     const projected = files.at(-1)?.content;
     assert.ok(projected);
     assert.ok(Buffer.byteLength(memory) - Buffer.byteLength(projected) > 600);

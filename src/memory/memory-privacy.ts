@@ -13,15 +13,22 @@ const SECRET_SIGNATURES = [
   /[A-Za-z0-9+/_-]{256,}={0,2}/,
 ];
 
+export const MEMORY_REDACTION = "[Credential-like memory omitted]";
+const LINE_BREAK = /\r\n|[\r\n\u0085\u2028\u2029]/u;
+const LINE_PARTS = new RegExp(`(${LINE_BREAK.source})`, "u");
+
+export function splitMemoryLines(text: string): string[] {
+  return text.split(LINE_BREAK);
+}
+
 export function filterMemoryText(text: string, options: { preserveLineNumbers?: boolean } = {}): string {
-  const lines = text.split(/(?<=\n)/);
+  const parts = text.split(LINE_PARTS);
   let inPem = false;
   let pendingIndent: number | undefined;
   let blockIndent: number | undefined;
   let terminator: string | undefined;
 
-  const keepLine = (line: string): boolean => {
-    const body = line.replace(/\r?\n$/, "");
+  const keepLine = (body: string): boolean => {
     const trimmed = body.trim();
 
     if (inPem || PEM_START.test(body)) {
@@ -56,8 +63,14 @@ export function filterMemoryText(text: string, options: { preserveLineNumbers?: 
     }
     return !SECRET_SIGNATURES.some((pattern) => pattern.test(body));
   };
-  if (!options.preserveLineNumbers) return lines.filter(keepLine).join("");
-  return lines.map((line) => keepLine(line) ? line : line.replace(/[^\r\n]+/, "[Credential-like memory omitted]")).join("");
+  const filtered: string[] = [];
+  for (let index = 0; index < parts.length; index += 2) {
+    const body = parts[index] ?? "";
+    const ending = parts[index + 1] ?? "";
+    if (keepLine(body)) filtered.push(body, ending);
+    else if (options.preserveLineNumbers) filtered.push(body ? MEMORY_REDACTION : "", ending);
+  }
+  return filtered.join("");
 }
 
 function indentation(line: string): number {

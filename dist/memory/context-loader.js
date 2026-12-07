@@ -4,10 +4,11 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { decodeUnicodeText } from "../documents/plain-text.js";
 import { localPathKey } from "../platform/local-filesystem.js";
 import { renderCuratedMemory } from "./curated-memory.js";
+import { GLOBAL_MEMORY_FILE, memoryFileKind, memoryPathMatcher, USER_MEMORY_FILE } from "./memory-paths.js";
 import { filterMemoryText } from "./memory-privacy.js";
 import { estimateTokens } from "./tokenizer.js";
-const FIRST = ["AGENTS.md", "SOUL.md", "USER.md"];
-export const GLOBAL_MEMORY_FILE = "MEMORY.md";
+export { GLOBAL_MEMORY_FILE } from "./memory-paths.js";
+const FIRST = ["AGENTS.md", "SOUL.md", USER_MEMORY_FILE];
 const DEFAULT_MAX_FILE_BYTES = 512 * 1024;
 const SENSITIVE_NAMES = /(^|\/)(\.env(?:\.|$)|credentials?|secrets?|\.ssh|\.gnupg)(\/|$)|\.(?:pem|key|p12|pfx)$/i;
 export class PinnedContextLoader {
@@ -36,13 +37,7 @@ export class PinnedContextLoader {
         const files = [];
         const diagnostics = [];
         const seen = new Set();
-        const memoryPath = join(workspace, GLOBAL_MEMORY_FILE);
-        const canonicalMemory = await realpath(memoryPath).catch((error) => {
-            if (!isNodeError(error) || error.code !== "ENOENT")
-                throw error;
-            return memoryPath;
-        });
-        const memoryKey = localPathKey(canonicalMemory);
+        const classifyMemory = await memoryPathMatcher(this.#options);
         let estimatedTokens = 0;
         let memoryTokens;
         for (const configured of ordered) {
@@ -54,6 +49,8 @@ export class PinnedContextLoader {
             }
             catch (error) {
                 if (isNodeError(error) && error.code === "ENOENT") {
+                    if (preview && memoryFileKind({ workspaceRoot: workspace }, candidate) === "curated")
+                        memoryTokens ??= 0;
                     diagnostics.push({ path: candidate, status: "missing", estimatedTokens: 0 });
                     continue;
                 }
@@ -71,16 +68,16 @@ export class PinnedContextLoader {
             const metadata = await stat(canonical);
             if (!metadata.isFile())
                 throw new Error(`Pinned context is not a regular file: ${configured}`);
-            const isMemory = fileKey === memoryKey;
+            const kind = classifyMemory(candidate, canonical, metadata);
+            const isMemory = kind === "curated";
             const maxFileBytes = this.#options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
             if (metadata.size > maxFileBytes && !(preview && isMemory)) {
                 throw new Error(`Pinned context exceeds ${maxFileBytes} bytes: ${configured}`);
             }
             const diskBytes = await readFile(canonical);
-            const diskContent = diskBytes.toString("utf8");
-            const memory = isMemory ? memorySnapshot(diskBytes) : undefined;
-            const content = memory?.content ?? diskContent;
-            const sha256 = createHash("sha256").update(isMemory ? diskBytes : diskContent).digest("hex");
+            const memory = kind ? memorySnapshot(diskBytes, isMemory) : undefined;
+            const content = memory?.content ?? diskBytes.toString("utf8");
+            const sha256 = createHash("sha256").update(diskBytes).digest("hex");
             const fileTokens = memory?.budgetTokens ?? estimateTokens(content);
             if (isMemory)
                 memoryTokens = fileTokens;
@@ -115,12 +112,12 @@ export function orderPinnedFiles(files) {
     const middle = unique.filter((name) => !FIRST.includes(name) && name !== GLOBAL_MEMORY_FILE).sort((left, right) => left.localeCompare(right));
     return [...first, ...middle, ...(unique.includes(GLOBAL_MEMORY_FILE) ? [GLOBAL_MEMORY_FILE] : [])];
 }
-function memorySnapshot(bytes) {
+function memorySnapshot(bytes, curated = true) {
     const decoded = decodeUnicodeText(bytes);
     if (!decoded)
-        throw new Error("MEMORY.md must be valid Unicode text");
+        throw new Error(curated ? "MEMORY.md must be valid Unicode text" : "Pinned memory files must be valid Unicode text");
     const stored = filterMemoryText(decoded.text);
-    const projected = renderCuratedMemory(decoded.text);
+    const projected = curated ? renderCuratedMemory(decoded.text) : decoded.text;
     const content = projected === decoded.text ? stored : filterMemoryText(projected);
     // Budget the full stored text and the model view. Hiding metadata cannot grow the allowance.
     const budgetTokens = Math.max(estimateTokens(stored), estimateTokens(content));

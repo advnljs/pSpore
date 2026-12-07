@@ -253,6 +253,7 @@ export class PsporeDaemon {
       });
       const pinnedContext = new PinnedContextLoader({
         workspaceRoot: paths.workspace,
+        sessionsRoot: paths.sessions,
         pinnedFiles: config.context.pinnedFiles,
         maxPinnedTokens: config.context.maxPinnedTokens,
       });
@@ -261,6 +262,8 @@ export class PsporeDaemon {
       await articles.ready();
       const coreToolOptions = {
         workspaceRoot: paths.workspace,
+        sessionsRoot: paths.sessions,
+        pinnedContext,
         shell,
         defaultShellTimeoutMs: config.shell.defaultTimeoutMs,
         maxShellOutputBytes: config.shell.maxOutputBytes,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
@@ -53,7 +53,7 @@ describe("incremental exact and BM25 search", () => {
     assert.equal(session[0]?.scope, "sessions");
     const excluded = await search.search({ query: "SEARCH_SECRET_NEVER", maxResults: 5, maxReturnedTokens: 500 });
     assert.deepEqual(excluded, []);
-    assert.equal(JSON.parse(await readFile(cache, "utf8")).version, 2);
+    assert.equal(JSON.parse(await readFile(cache, "utf8")).version, 3);
 
     await new Promise((resolve) => setTimeout(resolve, 5));
     await writeFile(notes, "# Runtime\n\nCrash recovery uses an unknown state marker.\n", { mode: 0o600 });
@@ -61,6 +61,56 @@ describe("incremental exact and BM25 search", () => {
     assert.equal(refreshed[0]?.path, notes);
     const removed = await search.search({ query: "durable approval", mode: "exact", maxResults: 5, maxReturnedTokens: 500 });
     assert.deepEqual(removed, []);
+  });
+
+  test("clears an older cache and filters complete memory documents and transcript messages before indexing", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "pspore-search-memory-")));
+    roots.push(root);
+    const workspace = join(root, "workspace");
+    const sessionsRoot = join(root, "sessions");
+    const memoryDirectory = join(workspace, "memory", "2026", "01");
+    await Promise.all([mkdir(memoryDirectory, { recursive: true }), mkdir(sessionsRoot)]);
+    const cachePath = join(root, "cache.json");
+    const userPath = join(workspace, "USER.md");
+    const daily = join(memoryDirectory, "01.md");
+    const transcript = join(sessionsRoot, "session.jsonl");
+    const demo = "synthetic-hidden-search-value";
+    const protectedText = `password =\r  ${demo}\n\u2029Plain report format.\r\n`;
+    const unicodeBytes = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(protectedText, "utf16le")]);
+    await writeFile(userPath, unicodeBytes);
+    await writeFile(daily, protectedText);
+    await writeFile(transcript, JSON.stringify({
+      type: "message", message: { role: "user", content: [
+        { type: "text", text: "password =" }, { type: "text", text: `  ${demo}\n\nPlain report format.` },
+      ] },
+    }) + "\n");
+    await writeFile(join(workspace, "ordinary.ts"), 'const text = "password = synthetic-unrelated-value";\n');
+    const original = await stat(userPath);
+    const contentSha256 = createHash("sha256").update(unicodeBytes).digest("hex");
+    await writeFile(cachePath, JSON.stringify({
+      version: 2,
+      files: { [userPath]: {
+        path: userPath, scope: "workspace", size: original.size, mtimeMs: original.mtimeMs, contentSha256,
+        chunks: [{
+          id: "legacy", path: userPath, scope: "workspace", contentSha256, mtimeMs: original.mtimeMs, line: 1, text: demo,
+        }],
+      } },
+    }));
+    const search = new SearchService({ workspaceRoot: workspace, sessionsRoot, cachePath });
+    const query = { mode: "exact", maxResults: 10, maxReturnedTokens: 500 } as const;
+    assert.deepEqual(await search.search({ ...query, query: demo }), []);
+    const hits = await search.search({ ...query, query: "Plain report format" });
+    assert.equal(hits.length, 3);
+    for (const path of [userPath, daily]) assert.equal(hits.find((hit) => hit.path === path)?.line, 4);
+    assert.equal(hits.find((hit) => hit.path === userPath)?.contentSha256, contentSha256);
+    assert.equal(hits.find((hit) => hit.path === transcript)?.line, 1);
+    assert.doesNotMatch(JSON.stringify(hits), new RegExp(demo));
+    const persisted = await readFile(cachePath, "utf8");
+    assert.equal(JSON.parse(persisted).version, 3);
+    assert.doesNotMatch(persisted, new RegExp(demo));
+    assert.match(persisted, /synthetic-unrelated-value/);
+    assert.equal(await readFile(daily, "utf8"), protectedText);
+    assert.deepEqual(await readFile(userPath), unicodeBytes);
   });
 
   test("ignores a malformed trailing JSONL record but fails closed on a malformed middle record", async () => {
@@ -136,6 +186,6 @@ test("searches PowerShell UTF-16 output with exact lines and raw-byte source has
   assert.match(hit?.snippet ?? "", /项目 配置/);
   assert.equal(hit?.contentSha256, createHash("sha256").update(source).digest("hex"));
   const persisted = JSON.parse(await readFile(cachePath, "utf8")) as { version: number; files: Record<string, unknown> };
-  assert.equal(persisted.version, 2);
+  assert.equal(persisted.version, 3);
   assert.deepEqual(Object.keys(persisted.files), [path]);
 });

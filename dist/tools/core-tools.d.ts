@@ -1,8 +1,11 @@
 import { type ToolDefinition } from "../pi/define-tool.js";
+import type { PinnedContextLoader } from "../memory/context-loader.js";
 import type { SearchService } from "../memory/search-service.js";
 import { type ShellService } from "../shell/shell-service.js";
 export interface CoreToolOptions {
     workspaceRoot: string;
+    sessionsRoot?: string;
+    pinnedContext?: Pick<PinnedContextLoader, "validateMemoryUpdate">;
     shell: ShellService;
     defaultShellTimeoutMs: number;
     maxShellOutputBytes: number;

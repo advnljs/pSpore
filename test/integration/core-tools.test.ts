@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 
+import { PinnedContextLoader } from "../../src/memory/context-loader.js";
 import { MemoryService } from "../../src/memory/memory-service.js";
 import { SearchService } from "../../src/memory/search-service.js";
+import { SessionWorkingMemory } from "../../src/sessions/working-memory.js";
 import { ShellService } from "../../src/shell/shell-service.js";
 import { createCoreTools } from "../../src/tools/core-tools.js";
 import { buildZip } from "../fixtures/documents.js";
@@ -189,6 +191,93 @@ describe("core tools", () => {
     assert.ok((await readFile(path, "utf8")).startsWith(initial));
   });
 
+  test("protects known memory files while allowing safe manual corrections and unrelated file access", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pspore-private-memory-tools-"));
+    roots.push(root);
+    const workspace = join(root, "workspace");
+    const sessionsRoot = join(root, "state", "sessions");
+    await mkdir(join(workspace, "memory", "2026", "01"), { recursive: true });
+    await mkdir(join(sessionsRoot, "workspace"), { recursive: true });
+    const session = await SessionWorkingMemory.forTranscript(join(sessionsRoot, "workspace", "fixture.jsonl"), sessionsRoot);
+    await session.initializeNotes();
+    const { read, edit, document } = fileTools(workspace, undefined, { sessionsRoot });
+    const userPath = join(workspace, "USER.md");
+    const logPath = join(workspace, "memory", "2026", "01", "01.md");
+    const paths = [
+      userPath,
+      logPath,
+      ...["notes.md", "progress.md", "checkpoint.md"].map((name) => join(session.directory, name)),
+    ];
+    const demo = "private-fixture-example";
+    const initial = `First row.\rpassword =\u0085  ${demo}\u2029Use plain text.\r\n`;
+    const encoded = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(initial, "utf16le")]);
+    const sha256 = createHash("sha256").update(encoded).digest("hex");
+    for (const path of paths) {
+      await writeFile(path, encoded);
+      const page = await execute(read, { path, offset: 3, limit: 2 });
+      assert.match(text(page), /3: \[Credential-like memory omitted\]\n4: Use plain text\./);
+      assert.doesNotMatch(text(page), new RegExp(demo));
+      assert.equal((page.details as { sha256: string }).sha256, sha256);
+      await assert.rejects(execute(edit, { path, expectedSha256: sha256, content: "Use a different format.\n" }), /hidden content.*local editor/);
+      await assert.rejects(execute(edit, { path, expectedSha256: sha256, content: "[Credential-like memory omitted]\n" }), /hidden content/);
+      assert.deepEqual(await readFile(path), encoded);
+    }
+    assert.doesNotMatch(text(await execute(document, { path: logPath })), new RegExp(demo));
+    const alias = join(root, "profile-copy-link.md");
+    await link(userPath, alias);
+    assert.doesNotMatch(text(await execute(read, { path: alias })), new RegExp(demo));
+
+    const source = join(workspace, "source.txt");
+    await writeFile(source, initial);
+    const ordinary = await execute(read, { path: source, offset: 1, limit: 1 });
+    assert.match(text(ordinary), new RegExp(demo));
+    await execute(edit, { path: source, expectedSha256: createHash("sha256").update(initial).digest("hex"), content: initial });
+
+    const safe = "Use compact reports.\r\n";
+    const safeBytes = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(safe, "utf16le")]);
+    await writeFile(userPath, safeBytes);
+    const safeHash = createHash("sha256").update(safeBytes).digest("hex");
+    await assert.rejects(execute(edit, {
+      path: userPath, expectedSha256: safeHash, content: `password: ${demo}\n`,
+    }), (error: Error) => /omit credentials/.test(error.message) && !error.message.includes(demo));
+    await assert.rejects(execute(edit, {
+      path: userPath, expectedSha256: safeHash, content: "[Credential-like memory omitted]\n",
+    }), /redaction placeholders/);
+    assert.deepEqual(await readFile(userPath), safeBytes);
+    await execute(edit, { path: userPath, expectedSha256: safeHash, content: "Use concise reports.\n" });
+    assert.deepEqual(await readFile(userPath), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("Use concise reports.\r\n", "utf16le")]));
+  });
+
+  test("checks the aggregate pinned budget when edit writes MEMORY.md", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pspore-edit-memory-budget-"));
+    roots.push(root);
+    const pinnedContext = new PinnedContextLoader({
+      workspaceRoot: root, pinnedFiles: ["AGENTS.md", "MEMORY.md"], maxPinnedTokens: 30,
+    });
+    const { edit } = fileTools(root, undefined, { pinnedContext });
+    const path = join(root, "MEMORY.md");
+    await writeFile(join(root, "AGENTS.md"), "字".repeat(24));
+    const unsafeSize = "例".repeat(18);
+    await assert.rejects(execute(edit, { path, expectedSha256: "missing", content: unsafeSize }), /pinned context token budget/);
+    await assert.rejects(readFile(path), { code: "ENOENT" });
+    const initial = "Keep this.\n";
+    await writeFile(path, initial);
+    const expectedSha256 = createHash("sha256").update(initial).digest("hex");
+    await assert.rejects(execute(edit, { path, expectedSha256, content: unsafeSize }), /pinned context token budget/);
+    assert.equal(await readFile(path, "utf8"), initial);
+    await execute(edit, { path, expectedSha256, content: "Checked.\n" });
+    assert.equal(await readFile(path, "utf8"), "Checked.\n");
+
+    const externalSave = "Outside editor changed this.\n";
+    const concurrent = fileTools(root, undefined, {
+      pinnedContext: { validateMemoryUpdate: async () => { await writeFile(path, externalSave); } },
+    }).edit;
+    await assert.rejects(execute(concurrent, {
+      path, expectedSha256: createHash("sha256").update("Checked.\n").digest("hex"), content: "Another change.\n",
+    }), /Edit conflict/);
+    assert.equal(await readFile(path, "utf8"), externalSave);
+  });
+
   test("marks dated memory and session search results as historical without relabeling current files", async () => {
     const root = await mkdtemp(join(tmpdir(), "pspore-memory-source-"));
     roots.push(root);
@@ -246,13 +335,14 @@ describe("core tools", () => {
   });
 });
 
-function fileTools(root: string, maxReadBytes?: number) {
+function fileTools(root: string, maxReadBytes?: number, extra: { sessionsRoot?: string; pinnedContext?: Pick<PinnedContextLoader, "validateMemoryUpdate"> } = {}) {
   const tools = createCoreTools({
     workspaceRoot: root,
     shell: new ShellService({ artifactRoot: join(root, "artifacts") }),
     defaultShellTimeoutMs: 2_000,
     maxShellOutputBytes: 16_384,
     ...(maxReadBytes === undefined ? {} : { maxReadBytes }),
+    ...extra,
   });
   const byName = (name: string) => {
     const tool = tools.find((candidate) => candidate.name === name);

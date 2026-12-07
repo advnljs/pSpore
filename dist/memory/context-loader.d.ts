@@ -1,4 +1,5 @@
 import type { PinnedContextFile } from "../domain/runtime.js";
+export { GLOBAL_MEMORY_FILE } from "./memory-paths.js";
 export interface PinnedFileDiagnostic {
     path: string;
     status: "loaded" | "missing";
@@ -13,11 +14,11 @@ export interface PinnedContextSnapshot {
 }
 export interface PinnedContextLoaderOptions {
     workspaceRoot: string;
+    sessionsRoot?: string;
     pinnedFiles: readonly string[];
     maxPinnedTokens: number;
     maxFileBytes?: number;
 }
-export declare const GLOBAL_MEMORY_FILE = "MEMORY.md";
 export declare class PinnedContextLoader {
     #private;
     constructor(options: PinnedContextLoaderOptions);

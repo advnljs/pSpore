@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
@@ -59,6 +59,32 @@ describe("pinned context loader", () => {
       new PinnedContextLoader({ workspaceRoot: root, pinnedFiles: ["../secret.md"], maxPinnedTokens: 100 }).load(),
       /without traversal/,
     );
+  });
+
+  test("filters pinned user and dated memory before budgeting and keeps original byte hashes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pspore-pinned-private-"));
+    roots.push(root);
+    const user = join(root, "USER.md");
+    const log = join(root, "memory", "2026", "01", "01.md");
+    const alias = join(root, "profile-alias.md");
+    const agents = join(root, "AGENTS.md");
+    const bytes = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(
+      "Use Markdown.\r\npassword =\r\n  synthetic-pinned-private\r\n", "utf16le",
+    )]);
+    await mkdir(join(root, "memory", "2026", "01"), { recursive: true });
+    await Promise.all([writeFile(user, bytes), writeFile(log, bytes), writeFile(agents, "password: ordinary-policy-example\n")]);
+    await link(user, alias);
+    const snapshot = await new PinnedContextLoader({
+      workspaceRoot: root, pinnedFiles: ["USER.md", "AGENTS.md", "memory/2026/01/01.md", "profile-alias.md"], maxPinnedTokens: 50,
+    }).load();
+    assert.equal(snapshot.files[0]?.content, "password: ordinary-policy-example\n");
+    for (const file of snapshot.files.slice(1)) {
+      assert.equal(file.content, "Use Markdown.\r\n");
+      assert.equal(snapshot.diagnostics.find((item) => item.path === file.path)?.sha256,
+        createHash("sha256").update(bytes).digest("hex"));
+    }
+    assert.deepEqual(await readFile(user), bytes);
+    assert.deepEqual(await readFile(log), bytes);
   });
 
   test("projects managed facts, keeps handwritten Markdown, and budgets disk metadata", async () => {

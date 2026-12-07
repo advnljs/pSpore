@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 
 import { PinnedContextLoader } from "../../src/memory/context-loader.js";
-import { filterMemoryText } from "../../src/memory/memory-privacy.js";
+import { filterMemoryText, MEMORY_REDACTION, splitMemoryLines } from "../../src/memory/memory-privacy.js";
 import { MemoryService } from "../../src/memory/memory-service.js";
 import { createMemoryTools } from "../../src/memory/memory-tools.js";
 
@@ -310,6 +310,19 @@ describe("memory service", () => {
 });
 
 describe("memory privacy filter", () => {
+  test("uses original CR and Unicode line boundaries for multiline credentials and line preservation", () => {
+    const text = "Keep the opening.\rpassword =\r  synthetic-cr-value\u2028Keep this line.\u2029"
+      + "-----BEGIN PRIVATE KEY-----\u0085synthetic-pem-value\u2028-----END PRIVATE KEY-----\r"
+      + "Keep the ending.\r\n";
+    const clean = "Keep the opening.\rKeep this line.\u2029Keep the ending.\r\n";
+    assert.equal(filterMemoryText(clean), clean);
+    assert.equal(filterMemoryText(text), clean);
+    const masked = filterMemoryText(text, { preserveLineNumbers: true });
+    assert.equal(masked, `Keep the opening.\r${MEMORY_REDACTION}\r${MEMORY_REDACTION}\u2028Keep this line.\u2029`
+      + `${MEMORY_REDACTION}\u0085${MEMORY_REDACTION}\u2028${MEMORY_REDACTION}\rKeep the ending.\r\n`);
+    assert.equal(splitMemoryLines(masked).length, splitMemoryLines(text).length);
+  });
+
   test("omits common signed tokens, short passwords, inline auth, and multiline credential values before truncation", () => {
     const text = [
       "The token budget is 4,000. Keep the Basic authentication docs.",

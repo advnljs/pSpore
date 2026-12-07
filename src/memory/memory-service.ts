@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { defaultConfig } from "../config/config.js";
 import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js";
 import { atomicWriteFile } from "../storage/atomic.js";
-import { GLOBAL_MEMORY_FILE, PinnedContextLoader } from "./context-loader.js";
+import { PinnedContextLoader } from "./context-loader.js";
 import { inspectMemory, type ManagedEntry, normalizeFactForDedup } from "./curated-memory.js";
+import { GLOBAL_MEMORY_FILE } from "./memory-paths.js";
 import { filterMemoryText } from "./memory-privacy.js";
 
 export interface MemorySource {

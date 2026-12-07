@@ -1,16 +1,14 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, rm, rmdir, writeFile } from "node:fs/promises";
-import { dirname, join, relative } from "node:path";
+import { join, relative } from "node:path";
 import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js";
+import { SESSION_CHECKPOINT_FILE as CHECKPOINT, SESSION_NOTES_FILE as NOTES, SESSION_PROGRESS_FILE as PROGRESS, sessionMemoryDirectory, } from "../memory/memory-paths.js";
 import { filterMemoryText } from "../memory/memory-privacy.js";
 import { localPathKey, readOnlyOpenFlags } from "../platform/local-filesystem.js";
 import { atomicWriteFile } from "../storage/atomic.js";
 import { mergeCompactionMemory } from "./compaction-memory.js";
 import { resolveSessionFile } from "./session-file.js";
-const CHECKPOINT = "checkpoint.md";
-const NOTES = "notes.md";
-const PROGRESS = "progress.md";
 export const SESSION_PROGRESS_MAX_CHARS = 3_000;
 const MAX_FILE_BYTES = 32 * 1024;
 const CHECKPOINT_BUDGET = { bytes: 6_000, tokens: 1_500 };
@@ -33,7 +31,7 @@ export class SessionWorkingMemory {
         const root = await realpath(sessionsRoot);
         const transcript = await resolveSessionFile(sessionFile, { root, allowMissing: true });
         const identity = createHash("sha256").update(localPathKey(relative(root, transcript))).digest("hex");
-        return new SessionWorkingMemory(join(dirname(root), "session-memory"), identity);
+        return new SessionWorkingMemory(sessionMemoryDirectory(root), identity);
     }
     async initializeNotes() {
         if (!await this.#directoryReady(true))

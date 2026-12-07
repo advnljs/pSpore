@@ -5,8 +5,8 @@ import { defineTool } from "../pi/define-tool.js";
 import { Type } from "typebox";
 import { DEFAULT_MAX_DOCUMENT_BYTES, extractDocument, UnsupportedDocumentError, } from "../documents/extract.js";
 import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js";
-import { GLOBAL_MEMORY_FILE } from "../memory/context-loader.js";
-import { filterMemoryText } from "../memory/memory-privacy.js";
+import { existingRealPath, memoryFileKind, memoryPathMatcher } from "../memory/memory-paths.js";
+import { filterMemoryText, MEMORY_REDACTION, splitMemoryLines } from "../memory/memory-privacy.js";
 import { searchStandaloneText } from "../memory/standalone-search.js";
 import { localPathKey, readOnlyOpenFlags } from "../platform/local-filesystem.js";
 import { explainHostAccessError } from "../platform/host-access-error.js";
@@ -86,6 +86,16 @@ export function createCoreTools(options) {
     const maxDocumentBytes = options.maxDocumentBytes ?? DEFAULT_MAX_DOCUMENT_BYTES;
     const maxSearchOutputBytes = options.maxSearchOutputBytes ?? 256 * 1024;
     const pendingEdits = new Map();
+    const protectedMemoryKind = async (path, metadata) => {
+        const direct = memoryFileKind(options, path);
+        if (direct)
+            return direct;
+        const canonical = await existingRealPath(path);
+        if (!canonical && !metadata)
+            return undefined;
+        const classify = await memoryPathMatcher(options);
+        return classify(path, canonical ?? path, metadata ?? await stat(canonical ?? path));
+    };
     const list = defineTool({
         name: "list",
         label: "List directory",
@@ -132,12 +142,9 @@ export function createCoreTools(options) {
             const decoded = decodeUnicodeText(content);
             if (!decoded)
                 throw unreadableText(path);
-            const memoryPath = resolve(options.workspaceRoot, GLOBAL_MEMORY_FILE);
-            const memoryMetadata = await stat(memoryPath).catch(() => undefined);
-            const isMemory = localPathKey(path) === localPathKey(memoryPath) ||
-                (metadata.ino !== 0 && memoryMetadata?.dev === metadata.dev && memoryMetadata.ino === metadata.ino);
-            const text = isMemory ? filterMemoryText(decoded.text, { preserveLineNumbers: true }) : decoded.text;
-            const lines = text.split(/\r?\n/);
+            const memoryKind = await protectedMemoryKind(path, metadata);
+            const text = memoryKind ? filterMemoryText(decoded.text, { preserveLineNumbers: true }) : decoded.text;
+            const lines = memoryKind ? splitMemoryLines(text) : text.split(/\r?\n/);
             const offset = params.offset ?? 1;
             const limit = params.limit ?? 400;
             const selected = lines.slice(offset - 1, offset - 1 + limit);
@@ -146,7 +153,8 @@ export function createCoreTools(options) {
             const provenance = logDate ? `source: dated memory log (${logDate}), historical record\n` : "";
             const sha256 = hash(content);
             if (params.expectedSha256 !== undefined && params.expectedSha256 !== sha256) {
-                throw new Error(`Read conflict for ${path}: expected ${params.expectedSha256}, current ${sha256}`);
+                const expected = memoryKind ? "" : `expected ${params.expectedSha256}, `;
+                throw new Error(`Read conflict for ${path}: ${expected}current ${sha256}`);
             }
             return {
                 content: [
@@ -198,13 +206,16 @@ export function createCoreTools(options) {
                 throw error;
             }
             throwIfAborted(signal);
-            const total = extracted.text.length;
-            const chunk = extracted.text.slice(offset, offset + limit);
+            const memoryKind = await protectedMemoryKind(path);
+            const text = memoryKind ? filterMemoryText(extracted.text, { preserveLineNumbers: true }) : extracted.text;
+            const sections = memoryKind ? [] : extracted.sections;
+            const total = text.length;
+            const chunk = text.slice(offset, offset + limit);
             const header = [
                 `path: ${path}`,
                 `format: ${extracted.format} (${extracted.formatLabel})`,
                 ...(extracted.encoding === undefined ? [] : [`encoding: ${extracted.encoding}`]),
-                ...(extracted.sections.length > 0 ? [`sections: ${extracted.sections.length}`] : []),
+                ...(sections.length > 0 ? [`sections: ${sections.length}`] : []),
                 `characters: ${offset + 1}-${offset + chunk.length} of ${total}`,
                 ...(offset + chunk.length < total
                     ? [`more: pass offset=${offset + chunk.length} to continue`]
@@ -241,16 +252,36 @@ export function createCoreTools(options) {
             const edit = (pendingEdits.get(lockKey) ?? Promise.resolve()).then(async () => {
                 throwIfAborted(signal);
                 const current = await currentFile(target, maxReadBytes, signal);
+                const memoryKind = memoryFileKind(options, path) ?? await protectedMemoryKind(target, current.metadata);
                 if (params.expectedSha256 !== current.sha256) {
-                    throw new Error(`Edit conflict for ${path}: expected ${params.expectedSha256}, current ${current.sha256}. Read the file again.`);
+                    const expected = memoryKind ? "" : `expected ${params.expectedSha256}, `;
+                    throw new Error(`Edit conflict for ${path}: ${expected}current ${current.sha256}. Read the file again.`);
                 }
                 const decoded = current.content === undefined ? undefined : decodeUnicodeText(current.content);
                 if (current.content !== undefined && decoded === undefined)
                     throw unreadableText(path);
                 const replacement = decoded && usesCrLf(decoded.text) ? params.content.replace(/\r?\n/g, "\r\n") : params.content;
+                if (memoryKind) {
+                    if (decoded && filterMemoryText(decoded.text) !== decoded.text) {
+                        const alternative = memoryKind === "curated" ? " or use memory_curate for managed entries" : "";
+                        throw new Error(`This memory file has hidden content. Edit the original in a local editor${alternative}.`);
+                    }
+                    if (filterMemoryText(replacement) !== replacement || replacement.includes(MEMORY_REDACTION)) {
+                        throw new Error("Memory edits must omit credentials and redaction placeholders.");
+                    }
+                }
                 const content = encodeUnicodeText(replacement, decoded);
+                if (memoryKind === "curated") {
+                    await options.pinnedContext?.validateMemoryUpdate(current.content ?? Buffer.alloc(0), content);
+                }
                 throwIfAborted(signal);
-                await atomicWriteFile(target, content, current.mode);
+                await atomicWriteFile(target, content, current.mode, memoryKind ? async () => {
+                    const latest = await currentFile(target, maxReadBytes, signal);
+                    if (latest.sha256 !== current.sha256) {
+                        throw new Error(`Edit conflict for ${path}: current ${latest.sha256}. Read the file again.`);
+                    }
+                    throwIfAborted(signal);
+                } : undefined);
                 const sha256 = hash(content);
                 return {
                     content: [{ type: "text", text: `Updated ${path} (${content.byteLength} bytes, sha256 ${sha256})` }],
@@ -409,7 +440,7 @@ export function createCoreShellTool(options, currentUserInput, platform = proces
 async function currentFile(path, maxBytes, signal) {
     try {
         const { content, metadata } = await readFileSnapshot(path, maxBytes, signal);
-        return { sha256: hash(content), mode: metadata.mode & 0o777, content };
+        return { sha256: hash(content), mode: metadata.mode & 0o777, content, metadata };
     }
     catch (error) {
         if (isNodeError(error) && error.code === "ENOENT") {
