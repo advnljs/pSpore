@@ -600,15 +600,25 @@ export class AgentApplication {
             }
         });
     }
-    async createAgentSession(sessionId, cwd, authorization) {
+    agentForkPoint(sessionId) {
+        if (!this.hasAgentSession(sessionId))
+            return undefined;
+        return this.#loadedRuntime?.forkPoint?.(sessionId);
+    }
+    async createAgentSession(sessionId, cwd, authorization, fork) {
+        let forked = false;
         await this.#serializeSession(sessionId, async () => {
-            await this.#ensureSession(sessionId, cwd, authorization);
+            // A parent closed since the spawn leaves nothing to copy: the task starts fresh.
+            const forkFrom = fork && this.hasAgentSession(fork.sessionId) ? fork : undefined;
+            const handle = await this.#ensureSession(sessionId, cwd, authorization, forkFrom);
+            forked = handle?.forkedFrom !== undefined;
             const { sessionFile } = this.#runtime.snapshot(sessionId);
             if (sessionFile) {
                 const path = await this.#sessionCatalog.resolveTranscript(sessionFile);
                 this.#childTranscripts.set(sessionId, { path, closed: false });
             }
         });
+        return { forked };
     }
     hasAgentSession(sessionId) {
         return this.#sessions.has(sessionId) && !this.#deletingSessions.has(sessionId);
@@ -684,18 +694,20 @@ export class AgentApplication {
         await Promise.all([...this.#sessions].map(async (sessionId) => this.#disposeSession(sessionId)));
         await this.#sessionCatalog.idle();
     }
-    async #ensureSession(sessionId, cwd, authorization) {
+    async #ensureSession(sessionId, cwd, authorization, forkFrom) {
         if (this.#sessions.has(sessionId))
-            return;
+            return undefined;
         this.#assertModelConfigured();
         const runtime = await this.#readyRuntime();
-        await runtime.create({
+        const handle = await runtime.create({
             sessionId,
             ...this.#sessionTemplate,
             ...(cwd === undefined ? {} : { cwd }),
             ...(authorization === undefined ? {} : { authorization }),
+            ...(forkFrom === undefined ? {} : { forkFrom }),
         });
         await this.#attachSession(sessionId);
+        return handle;
     }
     async #ensureRootSession(sessionId) {
         if (this.#sessions.has(sessionId)) {

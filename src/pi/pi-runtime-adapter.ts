@@ -1,13 +1,14 @@
-import { mkdir, open, realpath, writeFile } from "node:fs/promises";
+import { mkdir, open, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
-import type { Model } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Model, ToolResultMessage } from "@earendil-works/pi-ai";
 import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
   createAgentSessionServices,
   createSyntheticSourceInfo,
+  CURRENT_SESSION_VERSION,
   ModelRuntime,
   SessionManager,
   SettingsManager,
@@ -21,6 +22,8 @@ import {
   type CreateAgentSessionRuntimeFactory,
   type InlineExtension,
   type LoadSkillsResult,
+  type SessionEntry,
+  type SessionHeader,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 
@@ -37,6 +40,7 @@ import type {
   RuntimeEventType,
   RuntimeMessage,
   RuntimeCompaction,
+  SessionForkPoint,
   SessionId,
   SessionMetadata,
   ToolGate,
@@ -140,6 +144,12 @@ interface SessionRecord {
 
 type BranchMessageEntry = { type: "message"; id: string; message: unknown };
 const CONTEXT_RESUME_MESSAGE = "pspore-context-resume";
+/**
+ * The result a forked conversation shows for a tool call its source had not
+ * finished at the fork point. The real result reaches only the source.
+ */
+const FORK_PENDING_TOOL_RESULT = "Still pending in the parent conversation when this child task was forked from it. "
+  + "Its result goes to the parent, not to this child task.";
 const COMPACTION_TITLE_INSTRUCTIONS = "In addition to the regular summary, include a single line `Session title: <title>`. "
   + "Write a concise title for the main task in the user's language.";
 const COMPACTION_PREVIEW_INSTRUCTIONS = "Add a separate line `Session summary: <one sentence>` for the session list. "
@@ -199,11 +209,51 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
 
   async create(spec: AgentSessionSpec): Promise<AgentHandle> {
     this.#assertNewSession(spec.sessionId);
-    const normalized = await this.#normalizeSpec(spec);
+    const { forkFrom, ...fresh } = spec;
+    const normalized = await this.#normalizeSpec(fresh);
     const sessionDir = join(this.#sessionRoot, normalized.workspaceId);
     await mkdir(sessionDir, { recursive: true, mode: 0o700 });
-    const sessionManager = SessionManager.create(normalized.cwd, sessionDir);
-    return this.#openRuntime(normalized, sessionManager);
+    const forkFile = forkFrom && await this.#writeForkedSession(forkFrom, normalized.cwd, sessionDir);
+    if (!forkFrom || !forkFile) return this.#openRuntime(normalized, SessionManager.create(normalized.cwd, sessionDir));
+    try {
+      const handle = await this.#openRuntime(normalized, SessionManager.open(forkFile, sessionDir, normalized.cwd));
+      return { ...handle, forkedFrom: forkFrom.sessionId };
+    } catch (error) {
+      await rm(forkFile, { force: true }).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  forkPoint(sessionId: SessionId): SessionForkPoint | undefined {
+    const entryId = this.#sessions.get(sessionId)?.runtime.session.sessionManager.getLeafId();
+    return entryId ? { sessionId, entryId } : undefined;
+  }
+
+  /**
+   * Writes the source conversation, from its first entry to the fork point, as
+   * a new transcript. The source's session keeps its own file and leaf.
+   */
+  async #writeForkedSession(point: SessionForkPoint, cwd: string, sessionDir: string): Promise<string | undefined> {
+    const source = this.#sessions.get(point.sessionId)?.runtime.session.sessionManager;
+    if (!source?.getEntry(point.entryId)) return undefined;
+    const now = this.#clock();
+    const entries = forkedBranch(source.getBranch(point.entryId), now);
+    if (entries.length === 0) return undefined;
+    const id = randomUUID();
+    const timestamp = now.toISOString();
+    const sourceFile = source.getSessionFile();
+    const header: SessionHeader = {
+      type: "session",
+      version: CURRENT_SESSION_VERSION,
+      id,
+      timestamp,
+      cwd,
+      ...(sourceFile ? { parentSession: sourceFile } : {}),
+    };
+    const file = join(sessionDir, `${timestamp.replace(/[:.]/g, "-")}_${id}.jsonl`);
+    const contents = [header, ...entries].map((entry) => JSON.stringify(entry)).join("\n") + "\n";
+    await writeFile(file, contents, { flag: "wx", mode: 0o600 });
+    return file;
   }
 
   async resume(spec: ResumeSessionSpec): Promise<AgentHandle> {
@@ -1437,6 +1487,62 @@ function withResolvedSkills(base: LoadSkillsResult, resolved: readonly SessionSk
     });
   }
   return { skills, diagnostics };
+}
+
+/**
+ * The path to a fork point as a standalone conversation. Labels are bookmarks
+ * in the source's tree, so the copy drops them and relinks the path, as Pi's
+ * own branch export does. When the source was still waiting on tool calls, each
+ * gets a placeholder result: a conversation must answer every tool call before
+ * it can continue, and the real results belong to the source.
+ */
+function forkedBranch(branch: readonly SessionEntry[], now: Date): SessionEntry[] {
+  const entries: SessionEntry[] = [];
+  let parentId: string | null = null;
+  for (const entry of branch) {
+    if (entry.type === "label") continue;
+    entries.push({ ...entry, parentId });
+    parentId = entry.id;
+  }
+  const lastAssistant = entries.findLastIndex((entry) => entry.type === "message" && entry.message.role === "assistant");
+  const assistant = entries[lastAssistant];
+  if (assistant?.type !== "message" || assistant.message.role !== "assistant") return entries;
+  const message: AssistantMessage = assistant.message;
+  if (message.stopReason !== "toolUse") return entries;
+  const answered = new Set<string>();
+  for (const entry of entries.slice(lastAssistant + 1)) {
+    if (entry.type !== "message") continue;
+    // Anything but tool results after the call means the source already moved past it.
+    if (entry.message.role !== "toolResult") return entries;
+    answered.add(entry.message.toolCallId);
+  }
+  const ids = new Set(entries.map((entry) => entry.id));
+  for (const call of message.content) {
+    if (call.type !== "toolCall" || answered.has(call.id)) continue;
+    const id = unusedEntryId(ids);
+    const result: ToolResultMessage = {
+      role: "toolResult",
+      toolCallId: call.id,
+      toolName: call.name,
+      content: [{ type: "text", text: FORK_PENDING_TOOL_RESULT }],
+      isError: false,
+      timestamp: now.getTime(),
+    };
+    entries.push({ type: "message", id, parentId, timestamp: now.toISOString(), message: result });
+    parentId = id;
+  }
+  return entries;
+}
+
+/** Pi's entry id shape: eight hex characters, unique within the transcript. */
+function unusedEntryId(used: Set<string>): string {
+  for (;;) {
+    const id = randomUUID().replaceAll("-", "").slice(0, 8);
+    if (!used.has(id)) {
+      used.add(id);
+      return id;
+    }
+  }
 }
 
 function toBranchMessage(entry: BranchMessageEntry): RuntimeMessage {

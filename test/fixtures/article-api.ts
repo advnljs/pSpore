@@ -53,9 +53,9 @@ export async function articleApi() {
   };
 }
 
-export function toolChunk(response: ServerResponse, id: string, args: string, first = true): void {
+export function toolChunk(response: ServerResponse, id: string, args: string, first = true, name = "article"): void {
   chunk(response, { tool_calls: [{ index: 0, ...(first ? { id, type: "function" } : {}),
-    function: { ...(first ? { name: "article" } : {}), arguments: args } }] });
+    function: { ...(first ? { name } : {}), arguments: args } }] });
 }
 
 export function finishTool(response: ServerResponse): void {

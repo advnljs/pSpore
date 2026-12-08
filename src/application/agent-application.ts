@@ -6,11 +6,13 @@ import { AgentDeleteError, type AgentSessionHost } from "../agents/agent-manager
 import type { AgentDeletion, AgentMessage, AgentMessageMode, AgentRecord, AgentSpawnRequest } from "../agents/types.js";
 import type { JobDefinition, RunBudget, RunRecord } from "../automation/types.js";
 import type {
+  AgentHandle,
   AgentRuntimePort,
   AgentSessionSpec,
   ArticleDraftView,
   RootSessionMetadata,
   RuntimeEvent,
+  SessionForkPoint,
   SessionId,
   SessionMetadata,
   SessionView,
@@ -704,19 +706,30 @@ export class AgentApplication implements AgentSessionHost {
     });
   }
 
+  agentForkPoint(sessionId: string): SessionForkPoint | undefined {
+    if (!this.hasAgentSession(sessionId)) return undefined;
+    return this.#loadedRuntime?.forkPoint?.(sessionId);
+  }
+
   async createAgentSession(
     sessionId: string,
     cwd: string,
     authorization: NonNullable<AgentSessionSpec["authorization"]>,
-  ): Promise<void> {
+    fork?: SessionForkPoint,
+  ): Promise<{ forked: boolean }> {
+    let forked = false;
     await this.#serializeSession(sessionId, async () => {
-      await this.#ensureSession(sessionId, cwd, authorization);
+      // A parent closed since the spawn leaves nothing to copy: the task starts fresh.
+      const forkFrom = fork && this.hasAgentSession(fork.sessionId) ? fork : undefined;
+      const handle = await this.#ensureSession(sessionId, cwd, authorization, forkFrom);
+      forked = handle?.forkedFrom !== undefined;
       const { sessionFile } = this.#runtime.snapshot(sessionId);
       if (sessionFile) {
         const path = await this.#sessionCatalog.resolveTranscript(sessionFile);
         this.#childTranscripts.set(sessionId, { path, closed: false });
       }
     });
+    return { forked };
   }
 
   hasAgentSession(sessionId: string): boolean {
@@ -798,17 +811,20 @@ export class AgentApplication implements AgentSessionHost {
     sessionId: SessionId,
     cwd?: string,
     authorization?: AgentSessionSpec["authorization"],
-  ): Promise<void> {
-    if (this.#sessions.has(sessionId)) return;
+    forkFrom?: SessionForkPoint,
+  ): Promise<AgentHandle | undefined> {
+    if (this.#sessions.has(sessionId)) return undefined;
     this.#assertModelConfigured();
     const runtime = await this.#readyRuntime();
-    await runtime.create({
+    const handle = await runtime.create({
       sessionId,
       ...this.#sessionTemplate,
       ...(cwd === undefined ? {} : { cwd }),
       ...(authorization === undefined ? {} : { authorization }),
+      ...(forkFrom === undefined ? {} : { forkFrom }),
     });
     await this.#attachSession(sessionId);
+    return handle;
   }
 
   async #ensureRootSession(sessionId: SessionId): Promise<void> {

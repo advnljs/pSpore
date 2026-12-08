@@ -1024,4 +1024,78 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.doesNotMatch(prompt, /USER_COPY_SENTINEL/);
     assert.doesNotMatch(prompt, /MANUAL_ONLY_SENTINEL/);
   });
+
+  test("forks a live conversation at its pending tool calls into an independent session", async () => {
+    let point: ReturnType<PiRuntimeAdapter["forkPoint"]>;
+    const probe = (name: string, text: string, onRun: () => void = () => undefined) => defineTool({
+      name, label: name, description: "Fork fixture tool", parameters: Type.Object({}), executionMode: "sequential",
+      execute: async () => {
+        onRun();
+        return { content: [{ type: "text" as const, text }], details: undefined };
+      },
+    });
+    const spawn = probe("spawn_probe", "PARENT_ONLY_SPAWN_RESULT", () => {
+      point = adapter.forkPoint("main");
+    });
+    const other = probe("other_probe", "PARENT_ONLY_OTHER_RESULT");
+    const { adapter, faux, root } = await fixture({ createTools: () => [spawn, other] });
+    const childRequests: string[] = [];
+    faux.setResponses([
+      fauxAssistantMessage([fauxText("Splitting off the review."), fauxToolCall(spawn.name, {}), fauxToolCall(other.name, {})],
+        { stopReason: "toolUse" }),
+      fauxAssistantMessage("PARENT_CONTINUED_AFTER_FORK"),
+      (context) => {
+        childRequests.push(JSON.stringify(context.messages));
+        return fauxAssistantMessage("CHILD_REPORT");
+      },
+    ]);
+    const parent = await adapter.create({ ...spec(root), enabledTools: [spawn.name, other.name] });
+    await adapter.prompt("main", "Review the release notes in a child task.");
+    await adapter.waitForIdle("main");
+    assert.ok(point && parent.sessionFile);
+    assert.equal(point.sessionId, "main");
+    const parentBytes = await readFile(parent.sessionFile);
+
+    // The parent has moved on since the fork point; the child still starts there.
+    const child = await adapter.create({ ...spec(root), sessionId: "child", forkFrom: point });
+    assert.equal(child.forkedFrom, "main");
+    assert.ok(child.sessionFile && child.sessionFile !== parent.sessionFile);
+    const [headerLine] = (await readFile(child.sessionFile, "utf8")).split("\n");
+    assert.equal(JSON.parse(headerLine ?? "{}").parentSession, parent.sessionFile);
+    const inherited = adapter.branch("child");
+    assert.deepEqual(inherited.map((message) => message.role), ["user", "assistant", "toolResult", "toolResult"]);
+    assert.ok(inherited.slice(2).every((message) => message.text.startsWith("Still pending in the parent conversation")));
+    assert.ok(inherited.every((message) => !/PARENT_ONLY|PARENT_CONTINUED/.test(message.text)));
+    // Usage comes with the copied messages; callers that budget a fork subtract it.
+    assert.ok(adapter.snapshot("child").usage.output > 0);
+
+    await adapter.prompt("child", "CHILD_DIRECTIVE");
+    await adapter.waitForIdle("child");
+    assert.equal(childRequests.length, 1);
+    const request = childRequests[0] ?? "";
+    assert.match(request, /Review the release notes in a child task\./);
+    assert.match(request, /Splitting off the review\./);
+    assert.match(request, /Still pending in the parent conversation/);
+    assert.match(request, /CHILD_DIRECTIVE/);
+    assert.doesNotMatch(request, /PARENT_ONLY_SPAWN_RESULT|PARENT_ONLY_OTHER_RESULT|PARENT_CONTINUED_AFTER_FORK/);
+    assert.equal(adapter.branch("child").at(-1)?.text, "CHILD_REPORT");
+    assert.ok(adapter.branch("main").every((message) => !/CHILD_/.test(message.text)));
+    assert.deepEqual(await readFile(parent.sessionFile), parentBytes);
+  });
+
+  test("starts an empty session when the fork source is no longer live", async () => {
+    const { adapter, faux, root } = await fixture();
+    faux.setResponses([fauxAssistantMessage("source reply")]);
+    await adapter.create(spec(root));
+    await adapter.prompt("main", "source turn");
+    await adapter.waitForIdle("main");
+    const point = adapter.forkPoint("main");
+    assert.ok(point);
+    assert.equal(adapter.forkPoint("missing"), undefined);
+    await adapter.dispose("main");
+
+    const child = await adapter.create({ ...spec(root), sessionId: "child", forkFrom: point });
+    assert.equal(child.forkedFrom, undefined);
+    assert.deepEqual(adapter.branch("child"), []);
+  });
 });

@@ -1,5 +1,12 @@
 # Overall Progress
 
+## 2026-12-08 09:45 CST — Fork 式子任务实现与本地验证（0.1.75 源码）
+
+- 子任务改为 fork 方式：派生时记下父会话末端条目，启动时复制到该位置的对话，未答复的工具调用补占位结果，再发送说明 fork 身份和目标的任务消息。父会话已关闭或运行时不支持时，保留原空会话与原任务消息。预算、结果用量和摘要扣除继承部分。`agent_spawn` 工具说明、README 中英文和详细设计同步说明。其他子任务行为未改。
+- 主要文件：`src/agents/agent-manager.ts`、`src/application/agent-application.ts`、`src/pi/pi-runtime-adapter.ts`、`src/domain/runtime.ts`、`src/agents/agent-tools.ts`；测试 `test/integration/agent-manager.test.ts`、`test/contract/pi-runtime-adapter.test.ts`、`test/integration/agent-fork.test.ts`。
+- macOS 宿主检查：类型检查与构建通过，构建后的 CLI 报告 `0.1.75`。AgentManager 新增 2 项、Pi 契约新增 2 项用例通过；用量基线和摘要过滤的变异检查均被新用例捕获。真实 Daemon 用例需要 Linux `/proc`，在本地临时 darwin 锁补丁（未提交）下与既有子任务删除用例共 3 项通过。同补丁的全量测试 496 项中 16 项失败，干净 `origin/main` 在 macOS 上同样失败这 16 项，属既有平台差异。Linux 完整检查待 CI。
+
+
 ## 2026-12-08 08:38 CST — 0.1.74 发布源码准备
 
 - 从公开主分支纳入已验收的桌面子任务管理、工作区计数和宽屏布局。同步 `package.json`、`package-lock.json` 与 `src/version.ts`，重新生成 `dist/`。除版本声明外，产品源码、回归测试和构建结果与原验收提交一致。

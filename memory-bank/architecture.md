@@ -1,5 +1,10 @@
 # Architecture
 
+## 2026-12-08 子任务以 fork 方式启动
+
+子任务启动时复制父会话在派生时刻的对话，作为自己 transcript 的开头；父子会话随后各自追加，互不写对方文件。与父会话一致的系统提示词和工具列表让提供方前缀缓存可以复用。fork 点由 AgentManager 在派生时取得，会话复制由运行时端口的可选能力（`forkPoint`、`AgentSessionSpec.forkFrom`）完成；不支持的运行时或已关闭的父会话回退为空会话。`AgentRecord` 和客户端协议未变。
+
+
 ## 2026-12-07 桌面子任务与工作区状态
 
 子任务的生命周期由 Daemon 的 AgentManager 管理。桌面提交目标子任务 ID，Daemon 核实任务状态及会话文件归属，完成删除后向所有已连接客户端发布带 `deletedAgentId` 的 `session.closed` 增量。普通会话关闭仍保留已结束的子任务记录。根会话独立累计已生成的子任务数量，删除历史记录不会恢复可用预算。

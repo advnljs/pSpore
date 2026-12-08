@@ -2,7 +2,7 @@ import { type ArticleStore } from "../articles/store.js";
 import { type AgentSessionHost } from "../agents/agent-manager.js";
 import type { AgentDeletion, AgentMessage, AgentMessageMode, AgentRecord, AgentSpawnRequest } from "../agents/types.js";
 import type { JobDefinition, RunBudget, RunRecord } from "../automation/types.js";
-import type { AgentRuntimePort, AgentSessionSpec, RuntimeEvent, SessionView } from "../domain/runtime.js";
+import type { AgentRuntimePort, AgentSessionSpec, RuntimeEvent, SessionForkPoint, SessionView } from "../domain/runtime.js";
 import type { KernelLoop } from "../kernel/loop.js";
 import type { McpHealthRecord, McpToolDescriptor } from "../mcp/types.js";
 import type { NotificationService } from "../notifications/notification-service.js";
@@ -100,7 +100,10 @@ export declare class AgentApplication implements AgentSessionHost {
     setMcp(mcp: McpControl): void;
     setResources(resources: ResourceControl): void;
     executeAgentRun(run: RunRecord, signal: AbortSignal): Promise<SessionView>;
-    createAgentSession(sessionId: string, cwd: string, authorization: NonNullable<AgentSessionSpec["authorization"]>): Promise<void>;
+    agentForkPoint(sessionId: string): SessionForkPoint | undefined;
+    createAgentSession(sessionId: string, cwd: string, authorization: NonNullable<AgentSessionSpec["authorization"]>, fork?: SessionForkPoint): Promise<{
+        forked: boolean;
+    }>;
     hasAgentSession(sessionId: string): boolean;
     startAgentPrompt(sessionId: string, text: string): Promise<void>;
     sendAgentMessage(sessionId: string, text: string, mode: AgentMessageMode): Promise<void>;

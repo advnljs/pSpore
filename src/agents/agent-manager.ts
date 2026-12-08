@@ -3,7 +3,7 @@ import { realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
 import type { RunBudget } from "../automation/types.js";
-import type { AgentSessionSpec, SessionView, RuntimeEvent } from "../domain/runtime.js";
+import type { AgentSessionSpec, RuntimeEvent, RuntimeUsage, SessionForkPoint, SessionView } from "../domain/runtime.js";
 import { estimateTokens } from "../memory/tokenizer.js";
 import type {
   AgentDeletion,
@@ -16,7 +16,18 @@ import type {
 } from "./types.js";
 
 export interface AgentSessionHost {
-  createAgentSession(sessionId: string, cwd: string, authorization: NonNullable<AgentSessionSpec["authorization"]>): Promise<void>;
+  /** Where a child forked from this session now would start; absent when the host cannot fork it. */
+  agentForkPoint?(sessionId: string): SessionForkPoint | undefined;
+  /**
+   * Opens a child task's session. Given a fork point the session should start
+   * from a copy of that conversation; `forked` reports whether it did.
+   */
+  createAgentSession(
+    sessionId: string,
+    cwd: string,
+    authorization: NonNullable<AgentSessionSpec["authorization"]>,
+    fork?: SessionForkPoint,
+  ): Promise<{ forked: boolean } | void>;
   hasAgentSession(sessionId: string): boolean;
   startAgentPrompt(sessionId: string, text: string): Promise<void>;
   sendAgentMessage(sessionId: string, text: string, mode: AgentMessageMode): Promise<void>;
@@ -114,6 +125,8 @@ export class AgentManager {
   readonly #active = new Map<string, ActiveAgent>();
   readonly #deletions = new Map<string, Promise<AgentDeletion>>();
   readonly #deferred = new Map<string, DeferredRecord>();
+  /** Where each queued child forks its parent's conversation, fixed when it is spawned. */
+  readonly #forkPoints = new Map<string, SessionForkPoint>();
   readonly #queue: string[] = [];
   readonly #recipientSequences = new Map<string, number>();
   readonly #mailboxes = new Map<string, AgentMessage[]>();
@@ -193,6 +206,9 @@ export class AgentManager {
     assertBudgetWithin(input.budget, root.budget, `root ${root.id}`);
     const id = this.#idFactory();
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) throw new Error(`Generated agent id is invalid: ${id}`);
+    // Like a fork, the child inherits the parent's conversation as it stands at
+    // the spawn, even if it waits in the queue while the parent moves on.
+    const fork = this.#host.agentForkPoint?.(this.#agents.get(input.parentId)?.sessionId ?? input.parentId);
     const record: AgentRecord = {
       version: 1,
       id,
@@ -208,6 +224,7 @@ export class AgentManager {
       createdAt: this.#clock().toISOString(),
     };
     this.#agents.set(id, record);
+    if (fork) this.#forkPoints.set(id, fork);
     root.spawnedChildren += 1;
     this.#deferred.set(id, deferredRecord());
     this.#queue.push(id);
@@ -373,23 +390,31 @@ export class AgentManager {
     const running = this.#updateAgent(initial.id, { status: "running", startedAt: this.#clock().toISOString() });
     const root = this.#rootContext(running.rootId);
     const agentPath = [...root.agentPath, ...this.#ancestry(running.id)];
+    const fork = this.#forkPoints.get(running.id);
+    this.#forkPoints.delete(running.id);
     let counters = emptyCounters();
     let violation: Error | undefined;
     let unsubscribe: () => void = () => undefined;
     const abort = () => void this.#host.abortAgentSession(running.sessionId, "agent task aborted");
     try {
-      await this.#host.createAgentSession(running.sessionId, running.cwd, {
+      const opened = await this.#host.createAgentSession(running.sessionId, running.cwd, {
         agentPath,
         ...(root.jobId === undefined ? {} : { jobId: root.jobId }),
         allowedApprovalScopes: root.jobId === undefined ? ["once", "session"] : ["once", "session", "job"],
         ...(running.workspaceMode === "shared-read"
           ? { deniedCapabilities: [...READ_ONLY_DENIED_CAPABILITIES] }
           : {}),
-      });
+      }, fork);
+      const forked = opened?.forked === true;
+      // A fork starts with the parent's messages and their usage. Budgets,
+      // results and the summary only count what the child itself does.
+      const start = this.#host.snapshotAgentSession(running.sessionId);
+      const baseline = start.usage;
+      const firstOwnMessage = start.messageOffset + start.messages.length;
       unsubscribe = this.#host.subscribeAgentSession(running.sessionId, (event) => {
         if (event.type === "run.started") counters.turns += 1;
         if (event.type === "tool.started") counters.toolCalls += 1;
-        const usage = this.#host.snapshotAgentSession(running.sessionId).usage;
+        const usage = usageSince(this.#host.snapshotAgentSession(running.sessionId).usage, baseline);
         counters = { ...counters, input: usage.input, output: usage.output, cost: usage.costUsd };
         const reason = budgetViolation(running.budget, counters);
         if (!reason || violation) return;
@@ -398,25 +423,26 @@ export class AgentManager {
       });
       signal.addEventListener("abort", abort, { once: true });
       if (signal.aborted) throw signal.reason;
-      await this.#host.startAgentPrompt(
-        running.sessionId,
-        `${running.objective}\n\nReturn a concise result with summary, evidence references, changed files, and open questions. Stay within the delegated budget and workspace mode.`,
-      );
+      await this.#host.startAgentPrompt(running.sessionId, taskPrompt(running.objective, forked));
       await this.#host.waitForAgentIdle(running.sessionId);
       if (violation) throw violation;
       if (signal.aborted) throw signal.reason;
       await this.cancelChildren(running.id, `parent agent ${running.id} completed`);
       const snapshot = this.#host.snapshotAgentSession(running.sessionId);
+      const usage = usageSince(snapshot.usage, baseline);
       counters = {
         ...counters,
-        input: snapshot.usage.input,
-        output: snapshot.usage.output,
-        cost: snapshot.usage.costUsd,
+        input: usage.input,
+        output: usage.output,
+        cost: usage.costUsd,
       };
       const finalViolation = budgetViolation(running.budget, counters);
       if (finalViolation) throw new AgentBudgetError(finalViolation);
-      const summary = snapshot.messages.filter((message) => message.role === "assistant").at(-1)?.text ?? "Agent completed.";
-      return await this.#finish(running, "succeeded", { summary, snapshot, counters });
+      const summary = snapshot.messages
+        .slice(Math.max(0, firstOwnMessage - snapshot.messageOffset))
+        .filter((message) => message.role === "assistant")
+        .at(-1)?.text ?? "Agent completed.";
+      return await this.#finish(running, "succeeded", { summary, usage, counters });
     } catch (error) {
       await this.cancelChildren(running.id, `parent agent ${running.id} stopped`).catch(() => undefined);
       const normalized = toError(error);
@@ -433,9 +459,10 @@ export class AgentManager {
   async #finish(
     record: AgentRecord,
     status: Extract<AgentStatus, "succeeded" | "failed" | "cancelled" | "budget_exhausted">,
-    input: { summary: string; error?: string; snapshot?: SessionView; counters: BudgetCounters },
+    input: { summary: string; error?: string; usage?: RuntimeUsage; counters: BudgetCounters },
   ): Promise<AgentRecord> {
-    const usage = input.snapshot?.usage ?? {
+    this.#forkPoints.delete(record.id);
+    const usage = input.usage ?? {
       input: input.counters.input,
       output: input.counters.output,
       cacheRead: 0,
@@ -620,6 +647,36 @@ function assertBudgetWithin(child: RunBudget, ceiling: RunBudget, path: string):
   if (ceiling.maxCostUsd !== undefined && (child.maxCostUsd === undefined || child.maxCostUsd > ceiling.maxCostUsd)) {
     throw new Error(`Agent maxCostUsd exceeds ${path} ceiling`);
   }
+}
+
+/**
+ * The task message a child starts with. A forked child already holds the
+ * parent's conversation, so it is told it is the fork and not the parent;
+ * a child that starts empty gets the objective alone, as before.
+ */
+function taskPrompt(objective: string, forked: boolean): string {
+  const report = "Return a concise result with summary, evidence references, changed files, and open questions. "
+    + "Stay within the delegated budget and workspace mode.";
+  if (!forked) return `${objective}\n\n${report}`;
+  return [
+    "You are a child task forked from the conversation above. That conversation is your context, not your role: "
+      + "you are not the parent agent, the parent keeps working on its own, and it sees only your final reply.",
+    `Your objective:\n${objective}`,
+    "Work on this objective directly with your own tools instead of delegating it to another child task. "
+      + "Do not wait for or ask the user; if something blocks you, stop and report what is missing. "
+      + report,
+  ].join("\n\n");
+}
+
+function usageSince(usage: RuntimeUsage, baseline: RuntimeUsage): RuntimeUsage {
+  return {
+    input: Math.max(0, usage.input - baseline.input),
+    output: Math.max(0, usage.output - baseline.output),
+    cacheRead: Math.max(0, usage.cacheRead - baseline.cacheRead),
+    cacheWrite: Math.max(0, usage.cacheWrite - baseline.cacheWrite),
+    total: Math.max(0, usage.total - baseline.total),
+    costUsd: Math.max(0, usage.costUsd - baseline.costUsd),
+  };
 }
 
 function budgetViolation(budget: RunBudget, counters: BudgetCounters): string | undefined {

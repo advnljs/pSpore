@@ -25,6 +25,18 @@ export interface AgentSessionSpec {
         allowedApprovalScopes: readonly ("once" | "session" | "job")[];
         deniedCapabilities?: readonly string[];
     };
+    /**
+     * Start from a copy of another live session's conversation as it stood at
+     * `entryId`, the way a forked child task inherits its parent's context. A
+     * runtime that cannot fork, or no longer holds that conversation, starts the
+     * session empty and leaves `AgentHandle.forkedFrom` unset.
+     */
+    forkFrom?: SessionForkPoint;
+}
+/** A position in a live session's conversation that a new session can start from. */
+export interface SessionForkPoint {
+    sessionId: SessionId;
+    entryId: string;
 }
 export interface ResumeSessionSpec extends AgentSessionSpec {
     sessionFile: string;
@@ -33,6 +45,8 @@ export interface AgentHandle {
     sessionId: SessionId;
     upstreamSessionId: string;
     sessionFile?: string;
+    /** Set when the session started from a copy of this session's conversation. */
+    forkedFrom?: SessionId;
 }
 export interface Accepted {
     accepted: true;
@@ -219,6 +233,11 @@ export interface ToolGate {
 export interface AgentRuntimePort {
     create(spec: AgentSessionSpec): Promise<AgentHandle>;
     resume(spec: ResumeSessionSpec): Promise<AgentHandle>;
+    /**
+     * The newest entry of a live session's conversation: where a fork taken now
+     * would start. Absent on runtimes that cannot fork sessions.
+     */
+    forkPoint?(sessionId: SessionId): SessionForkPoint | undefined;
     prompt(sessionId: SessionId, input: string, commandId?: string, origin?: PromptOrigin): Promise<Accepted>;
     steer(sessionId: SessionId, input: string, commandId?: string, origin?: PromptOrigin): Promise<Accepted>;
     followUp(sessionId: SessionId, input: string, commandId?: string, origin?: PromptOrigin): Promise<Accepted>;

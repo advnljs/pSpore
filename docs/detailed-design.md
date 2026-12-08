@@ -665,7 +665,7 @@ type JobDefinition = JobBase & (
 
 ### 14.1 模型
 
-每个 subagent 使用独立 Pi `AgentSession`、独立 context window 和 mailbox；首版在同一 Daemon 进程内运行，避免为每条消息启动子进程。`PiRuntimeAdapter` 保留 future subprocess/worker isolation 实现。
+每个 subagent 使用独立 Pi `AgentSession`、独立 context window 和 mailbox；首版在同一 Daemon 进程内运行，避免为每条消息启动子进程。子任务以 fork 方式启动：派生时记下父会话当时的末端条目，启动时把父会话到该位置的对话复制为子任务自己的 transcript，父会话尚未完成的工具调用以占位结果补齐，随后追加说明其 fork 身份和目标的任务消息。父会话已不在内存时，子任务以空会话和原有任务消息启动。预算、结果用量和摘要只计子任务自身的工作。`PiRuntimeAdapter` 保留 future subprocess/worker isolation 实现。
 
 ```ts
 interface AgentTask {

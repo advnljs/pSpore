@@ -55,7 +55,10 @@ export function createAgentTools(sessionId: string, manager: () => AgentManager)
   const spawn = defineTool<typeof spawnParameters, { agent: AgentRecord }>({
     name: "agent_spawn",
     label: "Spawn Agent",
-    description: "Create a bounded child agent and return immediately. Delegate a finite objective and explicit budget.",
+    description: "Fork this conversation into a bounded child agent and return immediately. The child starts with a copy of "
+      + "the conversation so far, so the objective can be a short directive: what to do, its scope, and what to report. "
+      + "It works in the background within the explicit budget and workspace mode; only its final result comes back to "
+      + "you as a message, never its tool output.",
     parameters: spawnParameters,
     executionMode: "sequential",
     execute: async (_toolCallId, params, signal) => {

@@ -1,8 +1,16 @@
 import type { RunBudget } from "../automation/types.js";
-import type { AgentSessionSpec, SessionView, RuntimeEvent } from "../domain/runtime.js";
+import type { AgentSessionSpec, RuntimeEvent, SessionForkPoint, SessionView } from "../domain/runtime.js";
 import type { AgentDeletion, AgentMessage, AgentMessageMode, AgentRecord, AgentSpawnRequest } from "./types.js";
 export interface AgentSessionHost {
-    createAgentSession(sessionId: string, cwd: string, authorization: NonNullable<AgentSessionSpec["authorization"]>): Promise<void>;
+    /** Where a child forked from this session now would start; absent when the host cannot fork it. */
+    agentForkPoint?(sessionId: string): SessionForkPoint | undefined;
+    /**
+     * Opens a child task's session. Given a fork point the session should start
+     * from a copy of that conversation; `forked` reports whether it did.
+     */
+    createAgentSession(sessionId: string, cwd: string, authorization: NonNullable<AgentSessionSpec["authorization"]>, fork?: SessionForkPoint): Promise<{
+        forked: boolean;
+    } | void>;
     hasAgentSession(sessionId: string): boolean;
     startAgentPrompt(sessionId: string, text: string): Promise<void>;
     sendAgentMessage(sessionId: string, text: string, mode: AgentMessageMode): Promise<void>;

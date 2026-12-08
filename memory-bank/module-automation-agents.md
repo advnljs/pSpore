@@ -1,5 +1,12 @@
 # Module: Automation and Agents
 
+## 2026-12-08 Fork 式子任务
+
+`AgentManager.spawn` 用 `AgentSessionHost.agentForkPoint` 记下父会话当时的末端条目，排队等待的子任务也从这个位置开始。`#run` 把它传给 `createAgentSession`；`AgentApplication` 只在父会话仍挂在内存时转交 `forkFrom`，`PiRuntimeAdapter.create` 据此把父会话到该条目的路径写成新的 JSONL（去掉 label、重新串联，header 的 `parentSession` 指向父文件），尚未答复的工具调用补占位 `toolResult`，再用 `SessionManager.open` 打开。
+
+运行时报告 `forkedFrom` 后，子任务的首条消息说明它是 fork 出来的子任务、不是父 agent，写出目标，并要求直接完成、不再转派同一目标、遇阻即报告。无法 fork 时保留原任务消息。Pi 的 `getSessionStats` 会累计复制来的消息用量，所以 `#run` 以打开会话时的用量和消息数为基线：预算计数、`result.usage` 和摘要只取子任务自己的部分。会话视图里的累计用量仍包括继承部分。
+
+
 ## 单独删除已结束子任务
 
 桌面通过受校验的 `agent.delete` 命令指定子任务 ID。AgentManager 拒绝删除正在运行或排队的目标；仍有活动后代时，等其结束后再删除。应用只处理本次运行时已确认归属的会话文件，保留父会话已接收的结果、兄弟任务及共享工作区产物。根会话的子任务预算按已生成数量累计。新的根会话有自己的预算。

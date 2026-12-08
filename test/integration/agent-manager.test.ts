@@ -6,7 +6,14 @@ import { afterEach, describe, test } from "node:test";
 
 import { AgentDeleteError, AgentManager, type AgentSessionHost } from "../../src/agents/agent-manager.js";
 import type { AgentMessageMode } from "../../src/agents/types.js";
-import type { AgentSessionSpec, SessionView, RuntimeEvent } from "../../src/domain/runtime.js";
+import type {
+  AgentSessionSpec,
+  RuntimeEvent,
+  RuntimeMessage,
+  RuntimeUsage,
+  SessionForkPoint,
+  SessionView,
+} from "../../src/domain/runtime.js";
 
 const roots: string[] = [];
 afterEach(async () => Promise.all(roots.splice(0).map(async (root) => rm(root, { recursive: true, force: true }))));
@@ -195,6 +202,62 @@ describe("subagent tree and duplex mailbox", () => {
     assert.equal(agents.list().find((agent) => agent.id === child.id)?.status, "cancelled");
     await agents.stop();
   });
+  test("forks each child from its parent's conversation at the spawn and budgets only the child's own work", async () => {
+    const root = await workspace();
+    const host = new FakeHost();
+    host.addForkableRoot("main", [
+      { role: "user", text: "Plan the release." },
+      { role: "assistant", text: "PARENT_ANSWER" },
+    ], usage(900, 450));
+    const agents = await AgentManager.create({
+      workspaceRoot: root,
+      host,
+      maxConcurrentAgents: 1,
+      idFactory: sequence("fork"),
+      clock: () => new Date("2026-08-10T00:00:00.000Z"),
+    });
+    const first = await agents.spawn(task("main", root, "check the changelog"));
+    const queued = await agents.spawn(task("main", root, "check the tests"));
+    host.advance("main");
+    await host.waitForStarts(1);
+
+    assert.deepEqual(host.forks.get(first.sessionId), { sessionId: "main", entryId: "main-leaf-0" });
+    const prompt = host.prompts.get(first.sessionId) ?? "";
+    assert.match(prompt, /^You are a child task forked from the conversation above\./);
+    assert.match(prompt, /Your objective:\ncheck the changelog\n/);
+    assert.match(prompt, /Return a concise result with summary, evidence references, changed files, and open questions\./);
+
+    // The inherited 900/450 tokens would break a 1000/500 budget; only the child's 200/100 count.
+    host.finish(first.sessionId, "CHANGELOG_OK", usage(200, 100));
+    const [finished] = await agents.join([first.id], 1_000);
+    assert.equal(finished?.status, "succeeded");
+    assert.equal(finished?.result?.summary, "CHANGELOG_OK");
+    assert.deepEqual(finished?.result?.usage, usage(200, 100));
+
+    // The queued child forks where the parent stood when it was spawned, not when it starts.
+    await host.waitForStarts(2);
+    assert.deepEqual(host.forks.get(queued.sessionId), { sessionId: "main", entryId: "main-leaf-0" });
+    host.settle(queued.sessionId);
+    const [settled] = await agents.join([queued.id], 1_000);
+    assert.equal(settled?.status, "succeeded");
+    assert.equal(settled?.result?.summary, "Agent completed.");
+    await agents.stop();
+  });
+
+  test("keeps the original task prompt when the parent conversation cannot be forked", async () => {
+    const root = await workspace();
+    const host = new FakeHost();
+    host.addRoot("main");
+    const agents = await AgentManager.create({ workspaceRoot: root, host, maxConcurrentAgents: 1, idFactory: sequence("plain") });
+    const child = await agents.spawn(task("main", root, "inspect alpha"));
+    await host.waitForStarts(1);
+    assert.equal(host.forks.get(child.sessionId), undefined);
+    assert.equal(host.prompts.get(child.sessionId), "inspect alpha\n\nReturn a concise result with summary, evidence references, "
+      + "changed files, and open questions. Stay within the delegated budget and workspace mode.");
+    host.finish(child.sessionId, "alpha result");
+    await agents.join([child.id], 1_000);
+    await agents.stop();
+  });
 });
 
 class FakeHost implements AgentSessionHost {
@@ -203,6 +266,9 @@ class FakeHost implements AgentSessionHost {
   beforeClose?: (sessionId: string) => Promise<void>;
   readonly sent: Array<{ sessionId: string; text: string; mode: AgentMessageMode }> = [];
   readonly authorizations = new Map<string, NonNullable<AgentSessionSpec["authorization"]>>();
+  readonly forks = new Map<string, SessionForkPoint | undefined>();
+  readonly prompts = new Map<string, string>();
+  readonly #forkable = new Map<string, { leaf: number }>();
   readonly #snapshots = new Map<string, SessionView>();
   readonly #listeners = new Map<string, Set<(event: RuntimeEvent) => void>>();
   readonly #idle = new Map<string, { promise: Promise<void>; resolve: () => void }>();
@@ -211,13 +277,42 @@ class FakeHost implements AgentSessionHost {
     this.#snapshots.set(sessionId, snapshot(sessionId, "/workspace"));
   }
 
+  /** A root whose conversation children can fork, like a live Pi session. */
+  addForkableRoot(sessionId: string, messages: RuntimeMessage[], used: RuntimeUsage): void {
+    this.#snapshots.set(sessionId, { ...snapshot(sessionId, "/workspace"), messages, messageCount: messages.length, usage: used });
+    this.#forkable.set(sessionId, { leaf: 0 });
+  }
+
+  advance(sessionId: string): void {
+    const forkable = this.#forkable.get(sessionId);
+    if (forkable) forkable.leaf += 1;
+  }
+
+  agentForkPoint(sessionId: string): SessionForkPoint | undefined {
+    const forkable = this.#forkable.get(sessionId);
+    return forkable ? { sessionId, entryId: `${sessionId}-leaf-${forkable.leaf}` } : undefined;
+  }
+
   async createAgentSession(
     sessionId: string,
     cwd: string,
     authorization: NonNullable<AgentSessionSpec["authorization"]>,
-  ): Promise<void> {
-    this.#snapshots.set(sessionId, snapshot(sessionId, cwd));
+    fork?: SessionForkPoint,
+  ): Promise<{ forked: boolean } | void> {
+    this.forks.set(sessionId, fork);
     this.authorizations.set(sessionId, structuredClone(authorization));
+    const source = fork ? this.#snapshots.get(fork.sessionId) : undefined;
+    if (!source) {
+      this.#snapshots.set(sessionId, snapshot(sessionId, cwd));
+      return;
+    }
+    this.#snapshots.set(sessionId, {
+      ...snapshot(sessionId, cwd),
+      messages: structuredClone(source.messages),
+      messageCount: source.messages.length,
+      usage: structuredClone(source.usage),
+    });
+    return { forked: true };
   }
 
   hasAgentSession(sessionId: string): boolean {
@@ -234,6 +329,7 @@ class FakeHost implements AgentSessionHost {
       messages: [...current.messages, { role: "user", text }],
     });
     this.started.push(sessionId);
+    this.prompts.set(sessionId, text);
     this.emit(sessionId, "run.started");
   }
 
@@ -274,13 +370,21 @@ class FakeHost implements AgentSessionHost {
     this.deletedSessions.push(sessionId);
   }
 
-  finish(sessionId: string, summary: string): void {
+  finish(sessionId: string, summary: string, used = usage(0, 0)): void {
     const current = this.required(sessionId);
     this.#snapshots.set(sessionId, {
       ...current,
       status: "idle",
       messages: [...current.messages, { role: "assistant", text: summary }],
+      usage: addUsage(current.usage, used),
     });
+    this.emit(sessionId, "run.settled");
+    this.#idle.get(sessionId)?.resolve();
+  }
+
+  /** Ends a run that produced no reply of its own. */
+  settle(sessionId: string): void {
+    this.#snapshots.set(sessionId, { ...this.required(sessionId), status: "idle" });
     this.emit(sessionId, "run.settled");
     this.#idle.get(sessionId)?.resolve();
   }
@@ -337,6 +441,21 @@ function snapshot(sessionId: string, cwd: string): SessionView {
     messageOffset: 0,
     queue: { steering: [], followUp: [] },
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, costUsd: 0 },
+  };
+}
+
+function usage(input: number, output: number): RuntimeUsage {
+  return { input, output, cacheRead: 0, cacheWrite: 0, total: input + output, costUsd: 0 };
+}
+
+function addUsage(left: RuntimeUsage, right: RuntimeUsage): RuntimeUsage {
+  return {
+    input: left.input + right.input,
+    output: left.output + right.output,
+    cacheRead: left.cacheRead + right.cacheRead,
+    cacheWrite: left.cacheWrite + right.cacheWrite,
+    total: left.total + right.total,
+    costUsd: left.costUsd + right.costUsd,
   };
 }
 
