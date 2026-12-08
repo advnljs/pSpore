@@ -1,5 +1,13 @@
 # Overall Progress
 
+## 2026-12-08 10:00 CST — 0.1.75 公开发布并完成实装（含补发 npm 0.1.74）
+
+- 正式标签 `v0.1.75` 指向 `d3c6845`（PR advnljs/pSpore#3 随 `main` 快进合并）。PR 的 Linux CI：`npm run check` 496 项中 482 通过、0 失败、14 项按环境跳过，提交的 `dist/` 与构建一致。Release 首次运行时 ARM64 包的 Electron 冒烟在 `test/desktop/task-controls.mjs` 等待菜单焦点超时；该脚本使用渲染层假数据，不经过子任务 fork 逻辑，同一提交在 `main` 的 ARM64 打包成功，重跑失败作业后通过。GitHub Release 于 01:43 UTC 公开，16 个资产中 8 个包的 GitHub 摘要与各自 `.sha256` 一致。 [Release 运行](https://github.com/advnljs/pSpore/actions/runs/47962968399)
+- npm 发布前：0.1.75 tarball 由 Git 跟踪的 `package.json`、`README.md`、`LICENSE`、`dist/` 生成，708 个条目逐字节一致，SHA-256 `4ae9500932d15ba80eb9ca6607945b54f910384d3650e28bbb430a1b5d7962bc`（macOS 与 Linux 打包相同）。Linux 验证工作流通过 43 项 fork 相关回归、全新 prefix 双 CLI 与隔离 Daemon。
+- 用户选择先发 0.1.74 再发 0.1.75。另一会话 08:56 发起的 0.1.74 npm 登录一直未完成授权，用户随后指示由本会话发布。0.1.74 候选包与从 `v0.1.74` 重新打包的结果 SHA-256 相同（`b6cda3657a0a6ac963db2cd765d19874290b41df90f4e47d38b2304f5ff092a8`）。经用户在 npm 网页完成登录与两次发布确认，0.1.74、0.1.75 依次发布。
+- npm 发布后：registry `latest` 为 0.1.75；两版的 `shasum` 与 `integrity` 均与本地候选一致。超过两分钟后，本机从 registry 全新安装 `p-spore@latest` 得到 0.1.75，`pspore`、`p-spore` 正常。Linux 验证工作流从 registry 下载 0.1.75，SHA-256 校验通过，全新 prefix 下双 CLI 和隔离 Daemon（启动、status、sessions、jobs、停止并清理 socket）通过。 [registry 复验](https://github.com/advnljs/pSpore/actions/runs/47966985845)
+
+
 ## 2026-12-08 09:45 CST — Fork 式子任务实现与本地验证（0.1.75 源码）
 
 - 子任务改为 fork 方式：派生时记下父会话末端条目，启动时复制到该位置的对话，未答复的工具调用补占位结果，再发送说明 fork 身份和目标的任务消息。父会话已关闭或运行时不支持时，保留原空会话与原任务消息。预算、结果用量和摘要扣除继承部分。`agent_spawn` 工具说明、README 中英文和详细设计同步说明。其他子任务行为未改。
