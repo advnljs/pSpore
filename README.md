@@ -292,9 +292,12 @@ p-spore notifications
 
 A child agent works on one bounded task, with its own budget and read access shared with its
 parent. Like a fork, it starts with a copy of the conversation it was started from, so it already
-knows the context; afterwards it works on its own, and only its final result returns to the parent.
-You can message it while it works, wait for it, or cancel it along with any agents it
-started. In the desktop session list, open the **⋯** menu on a finished child task and choose **Delete child task**. Confirm to remove that task and its transcript. The parent keeps the result it received, and sibling tasks remain available.
+knows the context; afterwards it works on its own as a separate session. That session opens with the
+brief its parent sent and shows only the child's own work, and it stays readable after the task ends.
+The parent shows one record for each task it dispatched; select it to open the child. When an agent
+delegated the task, only the final result returns to that agent; a task you start yourself reports to
+you in its own session. You can message a running task, wait for it, or cancel it along with any agents
+it started. In the desktop session list, open the **⋯** menu on a finished child task and choose **Delete child task**. Confirm to remove that task and its transcript. The parent keeps the result it received, and sibling tasks remain available.
 
 ```bash
 p-spore agent spawn "inspect the workspace API"

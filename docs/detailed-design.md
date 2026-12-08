@@ -665,7 +665,11 @@ type JobDefinition = JobBase & (
 
 ### 14.1 模型
 
-每个 subagent 使用独立 Pi `AgentSession`、独立 context window 和 mailbox；首版在同一 Daemon 进程内运行，避免为每条消息启动子进程。子任务以 fork 方式启动：派生时记下父会话当时的末端条目，启动时把父会话到该位置的对话复制为子任务自己的 transcript，父会话尚未完成的工具调用以占位结果补齐，随后追加说明其 fork 身份和目标的任务消息。父会话已不在内存时，子任务以空会话和原有任务消息启动。预算、结果用量和摘要只计子任务自身的工作。`PiRuntimeAdapter` 保留 future subprocess/worker isolation 实现。
+每个 subagent 使用独立 Pi `AgentSession`、独立 context window 和 mailbox；首版在同一 Daemon 进程内运行，避免为每条消息启动子进程。子任务以 fork 方式启动：派生时记下父会话当时的末端条目，启动时把父会话到该位置的对话复制为子任务自己的 transcript，父会话尚未完成的工具调用以占位结果补齐，随后追加说明其 fork 身份和目标的任务消息。父会话已不在内存时，子任务以空会话和原有任务消息启动。预算、结果用量和摘要只计子任务自身的工作。
+
+复制出的对话之后写入一条 `custom` 条目 `pspore.fork`，标出子任务自己的 transcript 从哪里开始：模型 context 仍包含继承的对话，但 `branch()`、`messageCount`、`transcript()` 只看该标记之后的条目，因此子会话以父 Agent 派发的任务消息开头，只显示自己的工作。`SessionForkPoint.messageCount` 记下派发时父会话的消息数，存为 `AgentRecord.parentMessageCount`，客户端据此把派发记录放在父会话对应位置。
+
+`AgentRecord.origin` 区分来源：`agent.spawn` 命令为 `user`，`agent_spawn` 工具为 `agent`（缺省按 `agent`）。只有 `agent` 来源的子任务在结束时把结果交回父会话，格式为 `<child-task-result id="…" status="…">` 包裹的 JSON，整体不超过 8 000 字符，超长时缩短 summary；客户端按标签识别并隐藏这条消息，改为显示一条派发记录。子任务 runtime 关闭时，Daemon 广播带 `retired: true` 的只读 `session.snapshot`（状态归为 idle/failed、队列清空）而不是 `session.closed`，子会话在任务删除前一直可打开查看；`agent.deleted` 才移除该视图。`PiRuntimeAdapter` 保留 future subprocess/worker isolation 实现。
 
 ```ts
 interface AgentTask {

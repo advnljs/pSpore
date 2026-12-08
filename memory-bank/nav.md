@@ -2,6 +2,8 @@
 
 Fork 式子任务：`test/integration/agent-manager.test.ts` 用假宿主检查派生时刻的 fork 点、首条消息和用量基线；`test/contract/pi-runtime-adapter.test.ts` 检查 Pi 会话复制与占位工具结果；`test/integration/agent-fork.test.ts` 用真实 Daemon 和本地模型接口覆盖命令派生与 `agent_spawn` 工具派生（需要 Linux `/proc`）。
 
+子会话与派发记录：`src/agents/child-result.ts`（回送消息格式与识别）；`test/unit/desktop-conversation.test.ts` 覆盖 brief/dispatch 行的位置；`test/desktop/child-sessions.mjs` 在 Linux Electron 里检查派发记录、只读子会话、返回父会话和慢帧下的会话切换（`PSPORE_DESKTOP_SHOTS=<目录>` 保存截图）。
+
 `test/integration/desktop-agent-deletion.test.ts` 覆盖两个客户端、真实 Pi 子任务和重启后的文件状态。`test/desktop/task-controls.mjs` 检查 Linux Electron 键盘菜单、确认框、选择和运行计数；常规入口是 `npm run test:electron`。
 
 Windows 普通进程的命令匹配在 `src/shell/windows-process-query.ts`；内存排名工具入口是 `src/tools/process-details.ts`。系统查询和受保护 Node 分别在 `src/shell/windows-process-diagnostics.ts` 和 `src/shell/windows-protected-process-node.ts`。PowerShell 5.1 解析、普通权限和错误分支的测试在 `test/unit/windows-process-diagnostics.test.ts`。

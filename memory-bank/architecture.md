@@ -1,5 +1,10 @@
 # Architecture
 
+## 2026-12-08 子任务作为独立会话呈现（0.1.76）
+
+子任务的模型 context 仍继承父会话（fork），但它的可见 transcript 从 `pspore.fork` 标记之后开始，客户端把它当成独立会话：开头是父 Agent 派发的任务说明，结束后保留只读视图直到任务被删除。结果回送区分来源：Agent 委派的任务把带标签的结果交回该 Agent，人发起的任务只在自己的会话里给出结果。客户端用标签识别回送消息，在父会话里替换为一条派发记录。协议新增 `AgentRecord.origin`、`AgentRecord.parentMessageCount`、`SessionForkPoint.messageCount` 和 `SessionMetadata.retired`，均为可选字段，旧客户端忽略。
+
+
 ## 2026-12-08 子任务以 fork 方式启动
 
 子任务启动时复制父会话在派生时刻的对话，作为自己 transcript 的开头；父子会话随后各自追加，互不写对方文件。与父会话一致的系统提示词和工具列表让提供方前缀缓存可以复用。fork 点由 AgentManager 在派生时取得，会话复制由运行时端口的可选能力（`forkPoint`、`AgentSessionSpec.forkFrom`）完成；不支持的运行时或已关闭的父会话回退为空会话。`AgentRecord` 和客户端协议未变。

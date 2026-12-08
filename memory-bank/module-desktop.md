@@ -1,5 +1,15 @@
 # Module: Electron Desktop
 
+## 子会话、派发记录与会话切换（0.1.76）
+
+- `conversationRows(messages, offset, running, tasks)` 新增两类行：`brief`（子会话第 0 条消息，显示为「父 Agent 派发」，正文是任务目标，带「← 回到父会话」）和 `dispatch`（父会话里每个子任务一条记录，按 `parentMessageCount` 插在派发那一轮之后；锚点早于已加载窗口则跳过，恰在窗口前一条则放在窗口开头，无锚点放末尾）。
+- 带 `<child-task-result>` 标签的回送消息不渲染；记录已删除的任务显示为不可点的「任务记录已不在」。
+- `childTaskRows` 只取 `parentId` 为当前会话、且创建时间不早于根会话的子任务。卡片点击 `selectSession(agent.sessionId)`；子会话无视图时按钮禁用。
+- 已结束的子会话（`retired` 或任务终态）禁用发送，占位提示改为只读说明，`submitComposer` 直接提示不提交。
+- 会话切换：`motion.ts` 设置 `ticker.lagSmoothing(0)`，消息与 hero 入场只做位移不改透明度。原因是 autoAlpha 入场加 GSAP 默认 lagSmoothing（单帧超过 500 ms 只推进 33 ms），慢机器上内容长时间保持透明。
+- 回归：`test/desktop/child-sessions.mjs`（Linux Electron，1920 × 1080；`PSPORE_DESKTOP_SHOTS` 指定目录时保存截图），由 `scripts/electron-smoke.mjs` 在 `task-controls.mjs` 之后运行。
+
+
 ## 子任务操作、工作区计数与对话宽度
 
 已结束的子任务行提供「⋯ → 删除子任务」。确认前可以取消；当前查看的子任务结束或被删除时，桌面优先回到可用的父会话。删除其他子任务保留当前选择。工作区「运行中任务」合计正在运行的根会话、子任务和自动化运行；根会话单独执行压缩也计入。子任务和自动化的底层会话视图只计一次。「自动化运行」另显示排队或运行数与账本总数。

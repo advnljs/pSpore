@@ -1,5 +1,14 @@
 # Module: Automation and Agents
 
+## 2026-12-08 子任务独立会话与结果回送（0.1.76）
+
+- `AgentRecord.origin`：`agent.spawn` 命令写 `user`，`agent_spawn` 工具写 `agent`，旧记录缺省按 `agent`。`#finish` 只在 `origin !== "user"` 时把结果发回父会话。
+- 回送消息由 `src/agents/child-result.ts` 的 `childResultMessage` 生成：`<child-task-result id="…" status="…">\n{json}\n</child-task-result>`，总长不超过 `MAX_AGENT_MESSAGE_CHARS`（8 000），超长时只缩短 summary 并注明可用 `agent_join` 取全文。`parseChildResultMessage` 只认开头标签，供桌面和 TUI 识别。
+- `AgentRecord.parentMessageCount` 取自 `SessionForkPoint.messageCount`，标出派发时父会话的消息数。
+- Pi 适配器在复制出的对话后追加 `custom` 条目 `pspore.fork`；`#branchEntries` 跳过最后一个标记之前的条目，子会话的 `branch()`、`messageCount`、`transcript()` 只含自己的消息，模型 context 不变。
+- `AgentApplication.closeAgentSession` 关闭子任务 runtime 时发布 `retired: true` 的只读 `session.snapshot`（运行中的压缩丢弃，状态 idle，失败保持 failed，队列清空），不再发 `session.closed`；`agent.deleted` 才删除该视图。
+
+
 ## 2026-12-08 Fork 式子任务
 
 `AgentManager.spawn` 用 `AgentSessionHost.agentForkPoint` 记下父会话当时的末端条目，排队等待的子任务也从这个位置开始。`#run` 把它传给 `createAgentSession`；`AgentApplication` 只在父会话仍挂在内存时转交 `forkFrom`，`PiRuntimeAdapter.create` 据此把父会话到该条目的路径写成新的 JSONL（去掉 label、重新串联，header 的 `parentSession` 指向父文件），尚未答复的工具调用补占位 `toolResult`，再用 `SessionManager.open` 打开。
