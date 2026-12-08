@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 
 import { AgentDeleteError, AgentManager, type AgentSessionHost } from "../../src/agents/agent-manager.js";
+import { childResultMessage, MAX_AGENT_MESSAGE_CHARS, parseChildResultMessage } from "../../src/agents/child-result.js";
 import type { AgentMessageMode } from "../../src/agents/types.js";
 import type {
   AgentSessionSpec,
@@ -221,7 +222,7 @@ describe("subagent tree and duplex mailbox", () => {
     host.advance("main");
     await host.waitForStarts(1);
 
-    assert.deepEqual(host.forks.get(first.sessionId), { sessionId: "main", entryId: "main-leaf-0" });
+    assert.deepEqual(host.forks.get(first.sessionId), { sessionId: "main", entryId: "main-leaf-0", messageCount: 2 });
     const prompt = host.prompts.get(first.sessionId) ?? "";
     assert.match(prompt, /^You are a child task forked from the conversation above\./);
     assert.match(prompt, /Your objective:\ncheck the changelog\n/);
@@ -236,12 +237,46 @@ describe("subagent tree and duplex mailbox", () => {
 
     // The queued child forks where the parent stood when it was spawned, not when it starts.
     await host.waitForStarts(2);
-    assert.deepEqual(host.forks.get(queued.sessionId), { sessionId: "main", entryId: "main-leaf-0" });
+    assert.deepEqual(host.forks.get(queued.sessionId), { sessionId: "main", entryId: "main-leaf-0", messageCount: 2 });
     host.settle(queued.sessionId);
     const [settled] = await agents.join([queued.id], 1_000);
     assert.equal(settled?.status, "succeeded");
     assert.equal(settled?.result?.summary, "Agent completed.");
     await agents.stop();
+  });
+
+  test("returns a result only to an agent that delegated it, and records where each task was dispatched", async () => {
+    const root = await workspace();
+    const host = new FakeHost();
+    host.addForkableRoot("main", [
+      { role: "user", text: "Plan the release." },
+      { role: "assistant", text: "PARENT_ANSWER" },
+    ], usage(10, 5));
+    const agents = await AgentManager.create({ workspaceRoot: root, host, maxConcurrentAgents: 2, idFactory: sequence("origin") });
+    const mine = await agents.spawn({ ...task("main", root, "a task the user started"), origin: "user" });
+    const delegated = await agents.spawn({ ...task("main", root, "a task the agent delegated"), origin: "agent" });
+    assert.equal(mine.origin, "user");
+    assert.equal(mine.parentMessageCount, 2);
+    assert.equal(delegated.origin, "agent");
+    assert.equal(delegated.parentMessageCount, 2);
+    await host.waitForStarts(2);
+
+    host.finish(mine.sessionId, "USER_TASK_RESULT");
+    host.finish(delegated.sessionId, "DELEGATED_RESULT");
+    const joined = await agents.join([mine.id, delegated.id], 1_000);
+    assert.deepEqual(joined.map((agent) => agent.result?.summary), ["USER_TASK_RESULT", "DELEGATED_RESULT"]);
+    await waitFor(() => host.sent.some((entry) => entry.sessionId === "main"));
+    await agents.stop();
+
+    // The person reads their own task in its session; only the delegating agent is woken.
+    const delivered = host.sent.filter((entry) => entry.sessionId === "main");
+    assert.equal(delivered.length, 1);
+    const [entry] = delivered;
+    assert.equal(entry?.mode, "next");
+    assert.deepEqual(parseChildResultMessage(entry?.text ?? ""), { agentId: delegated.id, status: "succeeded" });
+    const body = /^<child-task-result [^>]+>\n([\s\S]*)\n<\/child-task-result>$/.exec(entry?.text ?? "")?.[1];
+    assert.equal(JSON.parse(body ?? "{}").summary, "DELEGATED_RESULT");
+    assert.ok(host.sent.every((sent) => !sent.text.includes("USER_TASK_RESULT")));
   });
 
   test("keeps the original task prompt when the parent conversation cannot be forked", async () => {
@@ -290,7 +325,8 @@ class FakeHost implements AgentSessionHost {
 
   agentForkPoint(sessionId: string): SessionForkPoint | undefined {
     const forkable = this.#forkable.get(sessionId);
-    return forkable ? { sessionId, entryId: `${sessionId}-leaf-${forkable.leaf}` } : undefined;
+    const messageCount = this.#snapshots.get(sessionId)?.messages.length ?? 0;
+    return forkable ? { sessionId, entryId: `${sessionId}-leaf-${forkable.leaf}`, messageCount } : undefined;
   }
 
   async createAgentSession(
@@ -479,3 +515,25 @@ async function waitFor(predicate: () => boolean, timeoutMs = 1_000): Promise<voi
     await new Promise((resolve) => setTimeout(resolve, 2));
   }
 }
+
+test("a delivered child result names its task and fits the mailbox however long the reply", () => {
+  const result = {
+    status: "succeeded" as const,
+    summary: `"quoted"\n${"长".repeat(20_000)}`,
+    evidenceRefs: [],
+    changedFiles: [],
+    openQuestions: [],
+    usage: usage(1, 1),
+  };
+  const message = childResultMessage("task-1", result);
+  assert.ok(message.length <= MAX_AGENT_MESSAGE_CHARS);
+  assert.deepEqual(parseChildResultMessage(message), { agentId: "task-1", status: "succeeded" });
+  const body = JSON.parse(/^<child-task-result [^>]+>\n([\s\S]*)\n<\/child-task-result>$/.exec(message)?.[1] ?? "{}") as { summary: string };
+  assert.match(body.summary, /^"quoted"\n长/);
+  assert.match(body.summary, /\n\[Shortened\. agent_join returns the full result\.\]$/);
+  const short = childResultMessage("task-2", { ...result, summary: "done" });
+  assert.equal(JSON.parse(/\n([\s\S]*)\n/.exec(short)?.[1] ?? "{}").summary, "done");
+  // Text that merely resembles a result is still the user's.
+  assert.equal(parseChildResultMessage('<child-task-result id="x" status="maybe">\n{}'), undefined);
+  assert.equal(parseChildResultMessage('say <child-task-result id="x" status="succeeded">\n{}'), undefined);
+});

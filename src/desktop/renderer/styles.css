@@ -1318,3 +1318,48 @@ mark.session-find-hit.current { background: color-mix(in srgb, var(--accent) 36%
     transition-duration: 0.01ms !important;
   }
 }
+
+/* A child task in its parent's conversation: one record that opens its own session. */
+.message.child-dispatch { margin-bottom: 22px; }
+.child-dispatch-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 11px 14px;
+  border: 1px solid color-mix(in srgb, var(--honey) 34%, var(--border-soft));
+  border-left: 3px solid var(--honey);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--surface-soft) 86%, var(--honey-soft));
+  color: var(--text-soft);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+.child-dispatch-card:hover:not(:disabled),
+.child-dispatch-card:focus-visible { border-color: var(--honey); background: color-mix(in srgb, var(--surface-soft) 70%, var(--honey-soft)); }
+.child-dispatch-card:disabled { cursor: default; opacity: 0.72; }
+.child-dispatch-mark { color: var(--honey); font: 700 16px/1 var(--font-mono); }
+.child-dispatch-copy { display: grid; gap: 4px; min-width: 0; }
+.child-dispatch-label,
+.child-dispatch-note { color: var(--faint); font: 600 11px/1.2 var(--font-mono); letter-spacing: 0.08em; }
+.child-dispatch-label { text-transform: uppercase; }
+.child-dispatch-objective { overflow: hidden; color: var(--text); font-size: 14.5px; font-weight: 600; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+.child-dispatch-go { color: var(--muted); font: 600 12px/1 var(--font-mono); white-space: nowrap; }
+.child-dispatch-card:disabled .child-dispatch-go { visibility: hidden; }
+
+/* A child's opening message: what its parent agent asked it to do. */
+.message.parent-brief .role-dot { background: var(--honey); }
+.message.parent-brief .message-body {
+  padding: 13px 15px;
+  border-left: 2px solid color-mix(in srgb, var(--honey) 55%, transparent);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: color-mix(in srgb, var(--surface-soft) 80%, var(--honey-soft));
+}
+.parent-brief-back { order: 3; padding: 3px 8px; font: 600 11px/1.2 var(--font-mono); letter-spacing: 0.04em; text-transform: none; }
+.message.parent-brief .message-meta::after { order: 2; }
+.child-dispatch-card .status-chip.succeeded { border-color: color-mix(in srgb, var(--live) 38%, var(--border)); color: var(--live); background: var(--live-soft); }
+.child-dispatch-card .status-chip.cancelled,
+.child-dispatch-card .status-chip.budget_exhausted { border-color: color-mix(in srgb, var(--honey) 38%, var(--border)); color: var(--honey); background: var(--honey-soft); }

@@ -4,6 +4,8 @@ import type { RuntimeUsage } from "../domain/runtime.js";
 export type AgentStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled" | "budget_exhausted";
 export type AgentWorkspaceMode = "shared-read" | "shared-write";
 export type AgentMessageMode = "steer" | "follow_up" | "next";
+/** Who started a child task: a person from a client, or the parent agent's own tool call. */
+export type AgentOrigin = "user" | "agent";
 
 export interface AgentResult {
   status: Extract<AgentStatus, "succeeded" | "failed" | "cancelled" | "budget_exhausted">;
@@ -27,6 +29,10 @@ export interface AgentRecord {
   budget: RunBudget;
   status: AgentStatus;
   createdAt: string;
+  /** Absent on records from before 0.1.76, which behave as agent-started. */
+  origin?: AgentOrigin;
+  /** Messages the parent's transcript showed when this task was dispatched. */
+  parentMessageCount?: number;
   startedAt?: string;
   finishedAt?: string;
   result?: AgentResult;
@@ -55,6 +61,7 @@ export interface AgentMessage {
 
 export interface AgentSpawnRequest {
   parentId: string;
+  origin?: AgentOrigin;
   objective: string;
   cwd: string;
   workspaceMode: AgentWorkspaceMode;

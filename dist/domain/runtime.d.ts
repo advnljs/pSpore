@@ -37,6 +37,8 @@ export interface AgentSessionSpec {
 export interface SessionForkPoint {
     sessionId: SessionId;
     entryId: string;
+    /** Transcript messages the source shows up to the fork point. */
+    messageCount?: number;
 }
 export interface ResumeSessionSpec extends AgentSessionSpec {
     sessionFile: string;
@@ -141,6 +143,8 @@ export interface SessionMetadata {
     usage: RuntimeUsage;
     rootSession?: RootSessionMetadata;
     lastError?: string;
+    /** A finished child task: its runtime is closed and this view is kept for reading. */
+    retired?: true;
 }
 /**
  * What the daemon broadcasts: session metadata plus a bounded tail of the

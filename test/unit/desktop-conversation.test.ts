@@ -68,3 +68,53 @@ test("displayed tool inputs retain parameters and reuse credential redaction", (
   assert.doesNotMatch(text, /fixture-private-value|fixture-token/);
   assert.equal(JSON.parse(text).arguments.apiKey, "[redacted]");
 });
+
+test("shows each child task as one record after the message it followed, not as a user turn", () => {
+  const delivered = `<child-task-result id="task-b" status="succeeded">\n{"status":"succeeded","summary":"B done"}\n</child-task-result>`;
+  const messages: RuntimeMessage[] = [
+    { role: "user", text: "split this" },
+    { role: "assistant", text: "", toolCalls: [{ id: "call-1", name: "agent_spawn", input: "{}" }] },
+    { role: "toolResult", text: "{}", toolCallId: "call-1", toolName: "agent_spawn" },
+    { role: "assistant", text: "Started task B." },
+    { role: "user", text: "and later this" },
+    { role: "assistant", text: "Done." },
+    { role: "user", text: delivered },
+    { role: "assistant", text: "B reported back." },
+  ];
+  const rows = conversationRows(messages, 0, false, {
+    dispatched: [
+      { agentId: "task-a", objective: "user task", after: 3 },
+      { agentId: "task-b", objective: "delegated task", after: 1 },
+      { agentId: "task-c", objective: "unanchored task" },
+    ],
+  });
+  assert.deepEqual(rows.map((row) => row.key), [
+    "message:0", "process:1", "dispatch:task-b", "message:3", "dispatch:task-a", "message:4", "message:5", "message:7", "dispatch:task-c",
+  ]);
+  assert.equal(conversationRowText(rows[2]!), "delegated task");
+  // A result from a task no longer on record still shows as one record, with its status.
+  const orphan = conversationRows(messages, 0, false);
+  assert.deepEqual(orphan.filter((row) => row.kind === "dispatch"), [
+    { kind: "dispatch", key: "dispatch:task-b", agentId: "task-b", text: "", status: "succeeded" },
+  ]);
+  assert.ok(orphan.every((row) => row.kind !== "message" || !row.entry.message.text.startsWith("<child-task-result")));
+  // A record anchored in history that is not loaded waits for that page; one anchored just before it leads the window.
+  const window = conversationRows(messages.slice(4), 4, false, {
+    dispatched: [{ agentId: "old", objective: "old", after: 1 }, { agentId: "edge", objective: "edge", after: 3 }],
+  });
+  assert.deepEqual(window.map((row) => row.key).slice(0, 2), ["dispatch:edge", "message:4"]);
+  assert.ok(window.every((row) => row.key !== "dispatch:old"));
+});
+
+test("opens a child's conversation with the brief its parent dispatched", () => {
+  const rows = conversationRows([
+    { role: "user", text: "You are a child task forked from the conversation above...\n\nYour objective:\ncheck it" },
+    { role: "assistant", text: "Checked." },
+  ], 0, false, { brief: { agentId: "task-1", objective: "check it" } });
+  assert.equal(rows[0]?.kind, "brief");
+  assert.equal(rows[0]?.key, "brief:task-1");
+  assert.equal(conversationRowText(rows[0]!), "check it");
+  // Only the opening message is the brief: later input is the user's.
+  const later = conversationRows([{ role: "user", text: "more" }], 5, false, { brief: { agentId: "task-1", objective: "check it" } });
+  assert.equal(later[0]?.kind, "message");
+});

@@ -2,7 +2,7 @@ import { mkdir, open, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
-import type { AssistantMessage, Model, ToolResultMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Model, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
 import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
@@ -148,6 +148,8 @@ const CONTEXT_RESUME_MESSAGE = "pspore-context-resume";
  * The result a forked conversation shows for a tool call its source had not
  * finished at the fork point. The real result reaches only the source.
  */
+/** Marks where a forked child's own transcript begins after its inherited context. */
+const FORK_ENTRY_TYPE = "pspore.fork";
 const FORK_PENDING_TOOL_RESULT = "Still pending in the parent conversation when this child task was forked from it. "
   + "Its result goes to the parent, not to this child task.";
 const COMPACTION_TITLE_INSTRUCTIONS = "In addition to the regular summary, include a single line `Session title: <title>`. "
@@ -225,8 +227,9 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   }
 
   forkPoint(sessionId: SessionId): SessionForkPoint | undefined {
-    const entryId = this.#sessions.get(sessionId)?.runtime.session.sessionManager.getLeafId();
-    return entryId ? { sessionId, entryId } : undefined;
+    const record = this.#sessions.get(sessionId);
+    const entryId = record?.runtime.session.sessionManager.getLeafId();
+    return record && entryId ? { sessionId, entryId, messageCount: this.#branchEntries(record).length } : undefined;
   }
 
   /**
@@ -237,11 +240,11 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     const source = this.#sessions.get(point.sessionId)?.runtime.session.sessionManager;
     if (!source?.getEntry(point.entryId)) return undefined;
     const now = this.#clock();
-    const entries = forkedBranch(source.getBranch(point.entryId), now);
+    const sourceFile = source.getSessionFile();
+    const entries = forkedBranch(source.getBranch(point.entryId), now, { sessionId: point.sessionId, ...(sourceFile ? { file: sourceFile } : {}) });
     if (entries.length === 0) return undefined;
     const id = randomUUID();
     const timestamp = now.toISOString();
-    const sourceFile = source.getSessionFile();
     const header: SessionHeader = {
       type: "session",
       version: CURRENT_SESSION_VERSION,
@@ -627,10 +630,14 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     return this.#branchEntries(this.#record(sessionId)).map(toBranchMessage);
   }
 
+  /**
+   * The messages this session shows. A forked child task carries its parent's
+   * conversation as model context only: its transcript starts after the fork.
+   */
   #branchEntries(record: SessionRecord): readonly BranchMessageEntry[] {
-    return record.runtime.session.sessionManager
-      .getBranch()
-      .filter((entry) => entry.type === "message") as unknown as readonly BranchMessageEntry[];
+    const branch = record.runtime.session.sessionManager.getBranch();
+    const fork = branch.findLastIndex((entry) => entry.type === "custom" && entry.customType === FORK_ENTRY_TYPE);
+    return branch.slice(fork + 1).filter((entry) => entry.type === "message") as unknown as readonly BranchMessageEntry[];
   }
 
   #firstUserText(record: SessionRecord, entries: readonly BranchMessageEntry[]): string | undefined {
@@ -1496,30 +1503,15 @@ function withResolvedSkills(base: LoadSkillsResult, resolved: readonly SessionSk
  * gets a placeholder result: a conversation must answer every tool call before
  * it can continue, and the real results belong to the source.
  */
-function forkedBranch(branch: readonly SessionEntry[], now: Date): SessionEntry[] {
+function forkedBranch(branch: readonly SessionEntry[], now: Date, source: { sessionId: string; file?: string }): SessionEntry[] {
   const entries: SessionEntry[] = [];
-  let parentId: string | null = null;
   for (const entry of branch) {
     if (entry.type === "label") continue;
-    entries.push({ ...entry, parentId });
-    parentId = entry.id;
+    entries.push({ ...entry, parentId: entries.at(-1)?.id ?? null });
   }
-  const lastAssistant = entries.findLastIndex((entry) => entry.type === "message" && entry.message.role === "assistant");
-  const assistant = entries[lastAssistant];
-  if (assistant?.type !== "message" || assistant.message.role !== "assistant") return entries;
-  const message: AssistantMessage = assistant.message;
-  if (message.stopReason !== "toolUse") return entries;
-  const answered = new Set<string>();
-  for (const entry of entries.slice(lastAssistant + 1)) {
-    if (entry.type !== "message") continue;
-    // Anything but tool results after the call means the source already moved past it.
-    if (entry.message.role !== "toolResult") return entries;
-    answered.add(entry.message.toolCallId);
-  }
+  if (entries.length === 0) return entries;
   const ids = new Set(entries.map((entry) => entry.id));
-  for (const call of message.content) {
-    if (call.type !== "toolCall" || answered.has(call.id)) continue;
-    const id = unusedEntryId(ids);
+  for (const call of pendingToolCalls(entries)) {
     const result: ToolResultMessage = {
       role: "toolResult",
       toolCallId: call.id,
@@ -1528,10 +1520,35 @@ function forkedBranch(branch: readonly SessionEntry[], now: Date): SessionEntry[
       isError: false,
       timestamp: now.getTime(),
     };
-    entries.push({ type: "message", id, parentId, timestamp: now.toISOString(), message: result });
-    parentId = id;
+    entries.push({ type: "message", id: unusedEntryId(ids), parentId: entries.at(-1)?.id ?? null, timestamp: now.toISOString(), message: result });
   }
+  // Everything above is inherited context; the child's own transcript starts here.
+  entries.push({
+    type: "custom",
+    customType: FORK_ENTRY_TYPE,
+    data: { sessionId: source.sessionId, ...(source.file ? { sessionFile: source.file } : {}) },
+    id: unusedEntryId(ids),
+    parentId: entries.at(-1)?.id ?? null,
+    timestamp: now.toISOString(),
+  });
   return entries;
+}
+
+/** Calls of the source's last assistant turn that had no result yet at the fork. */
+function pendingToolCalls(entries: readonly SessionEntry[]): ToolCall[] {
+  const lastAssistant = entries.findLastIndex((entry) => entry.type === "message" && entry.message.role === "assistant");
+  const assistant = entries[lastAssistant];
+  if (assistant?.type !== "message" || assistant.message.role !== "assistant") return [];
+  const message: AssistantMessage = assistant.message;
+  if (message.stopReason !== "toolUse") return [];
+  const answered = new Set<string>();
+  for (const entry of entries.slice(lastAssistant + 1)) {
+    if (entry.type !== "message") continue;
+    // Anything but tool results after the call means the source already moved past it.
+    if (entry.message.role !== "toolResult") return [];
+    answered.add(entry.message.toolCallId);
+  }
+  return message.content.filter((call): call is ToolCall => call.type === "toolCall" && !answered.has(call.id));
 }
 
 /** Pi's entry id shape: eight hex characters, unique within the transcript. */

@@ -2,6 +2,10 @@ export declare const EASE_OUT = "expo.out";
 export declare const EASE_SOFT = "power3.out";
 export declare const EASE_IN = "power2.in";
 export declare function introChoreography(topbar: HTMLElement, panels: HTMLElement[]): void;
+/**
+ * Messages settle into place without ever being hidden: a conversation must be
+ * readable on the first frame after it is opened, however slowly frames come.
+ */
 export declare function animateMessagesIn(targets: Element[], staggered: boolean): void;
 export declare function animateTranscriptHero(target: Element | null): void;
 export declare function showOverlayMotion(overlay: HTMLElement, dialog: HTMLElement): void;

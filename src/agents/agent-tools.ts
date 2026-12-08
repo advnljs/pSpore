@@ -66,6 +66,7 @@ export function createAgentTools(sessionId: string, manager: () => AgentManager)
       const agents = manager();
       const agent = await agents.spawn({
         parentId: agents.parentIdForSession(sessionId),
+        origin: "agent",
         objective: params.objective,
         cwd: params.cwd,
         workspaceMode: params.workspaceMode,

@@ -62,16 +62,16 @@ test("deletes one completed Pi child across clients, retaining parent and siblin
     const mainFile = snapshot().sessions["main"]?.sessionFile;
     assert.ok(firstFile && mainFile);
     reply(firstResponse, "Target child returned its synthetic report.");
-    const parentContinuation = await api.next();
-    assert.match(JSON.stringify(api.requests.at(-1)?.["messages"]), /Target child returned its synthetic report/);
-    reply(parentContinuation, "The target report is included in the parent result.");
-    await waitFor(() => snapshot().agents[first.id]?.status === "succeeded" && !snapshot().sessions[first.sessionId] &&
-      snapshot().sessions["main"]?.messages.at(-1)?.text === "The target report is included in the parent result.", "child retired and its result delivered");
+    // A task the user started stays readable in its own session and does not wake the parent.
+    await waitFor(() => snapshot().agents[first.id]?.status === "succeeded" && snapshot().sessions[first.sessionId]?.retired === true,
+      "child finished and kept readable");
+    assert.equal(snapshot().sessions["main"]?.messages.at(-1)?.text, "Ready to coordinate the tasks.");
 
     for (const connected of [control, peer]) {
       const state = await status(connected);
       assert.equal(state.agents[first.id]?.result?.summary, "Target child returned its synthetic report.");
       assert.equal(state.agents[second.id]?.status, "running");
+      assert.equal(state.sessions[first.sessionId]?.messages.at(-1)?.text, "Target child returned its synthetic report.");
     }
     const parentBytes = await readFile(mainFile);
     const siblingBytes = await readFile(secondFile);
@@ -98,19 +98,18 @@ test("deletes one completed Pi child across clients, retaining parent and siblin
     for (const connected of [control, peer]) {
       const state = await status(connected);
       assert.equal(state.agents[first.id], undefined);
+      assert.equal(state.sessions[first.sessionId], undefined);
       assert.equal(state.agents[second.id]?.status, "running");
-      assert.ok(state.sessions["main"]?.messages.some((message) => message.text.includes("Target child returned its synthetic report.")));
+      assert.ok(state.sessions["main"]?.messages.every((message) => !message.text.includes("Target child returned its synthetic report.")));
     }
     await assert.rejects(access(firstFile), { code: "ENOENT" });
     assert.deepEqual(await readFile(mainFile), parentBytes);
     assert.deepEqual(await readFile(secondFile), siblingBytes);
 
     reply(secondContinuation, "The sibling finished its independent work.");
-    const siblingReport = await api.next();
-    assert.match(JSON.stringify(api.requests.at(-1)?.["messages"]), /sibling finished its independent work/);
-    reply(siblingReport, "Both tasks have been handled.");
-    await waitFor(() => snapshot().agents[second.id]?.status === "succeeded" && !snapshot().sessions[second.sessionId] &&
-      snapshot().sessions["main"]?.messages.at(-1)?.text === "Both tasks have been handled.", "sibling result delivered");
+    await waitFor(() => snapshot().agents[second.id]?.status === "succeeded" && snapshot().sessions[second.sessionId]?.retired === true,
+      "sibling finished and kept readable");
+    assert.equal(api.requests.length, 4);
     await control.close();
     client = undefined;
     await peer.close();
@@ -121,7 +120,7 @@ test("deletes one completed Pi child across clients, retaining parent and siblin
     const restarted = client = new ProtocolClient({ socketPath: daemon.paths.socket, clientId: "after-child-delete" });
     await restarted.connect();
     assert.equal((await status(restarted)).agents[first.id], undefined);
-    assert.ok((await status(restarted)).sessions["main"]?.messages.some((message) => message.text === "Both tasks have been handled."));
+    assert.ok((await status(restarted)).sessions["main"]?.messages.some((message) => message.text === "Ready to coordinate the tasks."));
     await assert.rejects(access(firstFile), { code: "ENOENT" });
     await access(secondFile);
     await access(mainFile);

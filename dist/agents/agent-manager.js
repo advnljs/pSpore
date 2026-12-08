@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { estimateTokens } from "../memory/tokenizer.js";
+import { childResultMessage, MAX_AGENT_MESSAGE_CHARS } from "./child-result.js";
 const TERMINAL = new Set(["succeeded", "failed", "cancelled", "budget_exhausted"]);
 const READ_ONLY_DENIED_CAPABILITIES = [
     "fs.write",
@@ -127,6 +128,7 @@ export class AgentManager {
         // Like a fork, the child inherits the parent's conversation as it stands at
         // the spawn, even if it waits in the queue while the parent moves on.
         const fork = this.#host.agentForkPoint?.(this.#agents.get(input.parentId)?.sessionId ?? input.parentId);
+        const origin = input.origin ?? "agent";
         const record = {
             version: 1,
             id,
@@ -140,6 +142,8 @@ export class AgentManager {
             budget: structuredClone(input.budget),
             status: "queued",
             createdAt: this.#clock().toISOString(),
+            origin,
+            ...(fork?.messageCount === undefined ? {} : { parentMessageCount: fork.messageCount }),
         };
         this.#agents.set(id, record);
         if (fork)
@@ -165,7 +169,7 @@ export class AgentManager {
             correlationId: input.correlationId ?? this.#idFactory(),
             priority: input.priority ?? "normal",
             mode: input.mode,
-            text: boundedText(input.text, "agent message", 8_000),
+            text: boundedText(input.text, "agent message", MAX_AGENT_MESSAGE_CHARS),
             tokenEstimate: estimateTokens(input.text),
             ts: this.#clock().toISOString(),
         };
@@ -403,14 +407,18 @@ export class AgentManager {
             ...(input.error === undefined ? {} : { error: input.error }),
         });
         this.#deferred.get(record.id)?.resolve(structuredClone(finished));
-        await this.send({
-            senderId: record.id,
-            recipientId: "parent",
-            text: JSON.stringify(result),
-            mode: "next",
-            priority: "high",
-            correlationId: record.id,
-        }).catch(() => undefined);
+        // A task a person started is theirs to read in its own session. Only an
+        // agent that delegated the work is woken with the result, as a fork reports.
+        if (record.origin !== "user") {
+            await this.send({
+                senderId: record.id,
+                recipientId: "parent",
+                text: childResultMessage(record.id, result),
+                mode: "next",
+                priority: "high",
+                correlationId: record.id,
+            }).catch(() => undefined);
+        }
         return finished;
     }
     #updateAgent(id, patch) {
@@ -583,7 +591,7 @@ function taskPrompt(objective, forked) {
         return `${objective}\n\n${report}`;
     return [
         "You are a child task forked from the conversation above. That conversation is your context, not your role: "
-            + "you are not the parent agent, the parent keeps working on its own, and it sees only your final reply.",
+            + "you are not the parent agent, and the parent keeps working on its own. Your final reply is your result.",
         `Your objective:\n${objective}`,
         "Work on this objective directly with your own tools instead of delegating it to another child task. "
             + "Do not wait for or ask the user; if something blocks you, stop and report what is missing. "

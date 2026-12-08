@@ -1,3 +1,4 @@
+import { parseChildResultMessage } from "../../agents/child-result.js";
 import { Input, decodeKittyPrintable, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, } from "@earendil-works/pi-tui";
 import { formatDuration } from "../shared/activity.js";
 import { formatTokens, kernelMetrics, presentSessions, shortId } from "../shared/presentation.js";
@@ -370,6 +371,13 @@ function renderMessage(message, width, color) {
     if (normalizedRole.includes("tool"))
         return [];
     const agent = normalizedRole.includes("assistant");
+    // A child task's result returned to its parent agent is a record, not something the user typed.
+    const delivered = agent ? undefined : parseChildResultMessage(message.text);
+    if (delivered) {
+        const prefix = paint("task".padEnd(ROLE_GUTTER), "faint", color);
+        const note = wrapTextWithAnsi(`child task ${delivered.agentId} ${delivered.status}; result returned to the agent`, Math.max(1, width - visibleWidth(prefix)));
+        return note.map((line, index) => `${index === 0 ? prefix : " ".repeat(Math.min(ROLE_GUTTER, width))}${paint(line, "muted", color)}`);
+    }
     const role = agent ? "pSpore" : "you";
     const tone = agent ? "agent" : "lichen";
     // A fixed speaker gutter keeps every message body on the same left edge.

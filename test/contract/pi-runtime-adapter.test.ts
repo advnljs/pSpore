@@ -1060,12 +1060,19 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     const child = await adapter.create({ ...spec(root), sessionId: "child", forkFrom: point });
     assert.equal(child.forkedFrom, "main");
     assert.ok(child.sessionFile && child.sessionFile !== parent.sessionFile);
-    const [headerLine] = (await readFile(child.sessionFile, "utf8")).split("\n");
-    assert.equal(JSON.parse(headerLine ?? "{}").parentSession, parent.sessionFile);
-    const inherited = adapter.branch("child");
+    const lines = (await readFile(child.sessionFile, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+    assert.equal(lines[0]?.["parentSession"], parent.sessionFile);
+    const inherited = lines.slice(1).flatMap((entry) => entry["type"] === "message" ? [entry["message"] as { role: string; content: unknown }] : []);
     assert.deepEqual(inherited.map((message) => message.role), ["user", "assistant", "toolResult", "toolResult"]);
-    assert.ok(inherited.slice(2).every((message) => message.text.startsWith("Still pending in the parent conversation")));
-    assert.ok(inherited.every((message) => !/PARENT_ONLY|PARENT_CONTINUED/.test(message.text)));
+    assert.ok(inherited.slice(2).every((message) => JSON.stringify(message.content).includes("Still pending in the parent conversation")));
+    assert.ok(inherited.every((message) => !/PARENT_ONLY|PARENT_CONTINUED/.test(JSON.stringify(message.content))));
+    // The copy ends at a marker: what follows is the child's own transcript.
+    assert.partialDeepStrictEqual(lines.at(-1), { type: "custom", customType: "pspore.fork", data: { sessionId: "main", sessionFile: parent.sessionFile } });
+    assert.equal(point.messageCount, 2);
+    // The inherited conversation is model context, not part of the child's transcript.
+    assert.deepEqual(adapter.branch("child"), []);
+    assert.equal(adapter.snapshot("child").messageCount, 0);
+    assert.deepEqual(adapter.transcript("child", { limit: 10 }), { from: 0, count: 0, messages: [] });
     // Usage comes with the copied messages; callers that budget a fork subtract it.
     assert.ok(adapter.snapshot("child").usage.output > 0);
 
@@ -1078,7 +1085,7 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.match(request, /Still pending in the parent conversation/);
     assert.match(request, /CHILD_DIRECTIVE/);
     assert.doesNotMatch(request, /PARENT_ONLY_SPAWN_RESULT|PARENT_ONLY_OTHER_RESULT|PARENT_CONTINUED_AFTER_FORK/);
-    assert.equal(adapter.branch("child").at(-1)?.text, "CHILD_REPORT");
+    assert.deepEqual(adapter.branch("child").map((message) => [message.role, message.text]), [["user", "CHILD_DIRECTIVE"], ["assistant", "CHILD_REPORT"]]);
     assert.ok(adapter.branch("main").every((message) => !/CHILD_/.test(message.text)));
     assert.deepEqual(await readFile(parent.sessionFile), parentBytes);
   });

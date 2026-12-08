@@ -48,7 +48,7 @@ async function withDaemon(
   }
 }
 
-test("a child task started from a conversation forks it and budgets only its own tokens", { timeout: 30_000 }, async () => {
+test("a child task a person starts forks the conversation, stays readable on its own, and leaves the parent alone", { timeout: 30_000 }, async () => {
   await withDaemon("command", async ({ api, daemon, client }) => {
     const next = exchanges(api);
     const snapshot = () => daemon.kernel.snapshot();
@@ -70,17 +70,29 @@ test("a child task started from a conversation forks it and budgets only its own
     const childFile = snapshot().sessions[child.sessionId]?.sessionFile;
     const parentFile = snapshot().sessions["main"]?.sessionFile;
     assert.ok(childFile && parentFile && childFile !== parentFile);
+    assert.equal(child.origin, "user");
+    assert.equal(child.parentMessageCount, 2);
     reply(forked.response, "AURORA risk: the Friday date has no buffer.");
 
-    const delivered = await next();
-    assert.match(delivered.request, /AURORA risk: the Friday date has no buffer\./);
-    reply(delivered.response, "I will add a buffer day.");
-    await waitFor(() => snapshot().agents[child.id]?.status === "succeeded" &&
-      snapshot().sessions["main"]?.messages.at(-1)?.text === "I will add a buffer day.", "child result delivered");
-
-    const finished = (await client.command<KernelState>("status.get", {})).agents[child.id];
+    // The finished task keeps a read-only view of its own work; the inherited plan is context, not transcript.
+    await waitFor(() => snapshot().agents[child.id]?.status === "succeeded" && snapshot().sessions[child.sessionId]?.retired === true,
+      "child finished and kept readable");
+    const state = await client.command<KernelState>("status.get", {});
+    const view = state.sessions[child.sessionId];
+    assert.equal(view?.status, "idle");
+    assert.equal(view?.messageOffset, 0);
+    assert.deepEqual(view?.messages.map((message) => message.role), ["user", "assistant"]);
+    assert.match(view?.messages[0]?.text ?? "", /Your objective:\nList the risks in the AURORA plan\./);
+    assert.equal(view?.messages[1]?.text, "AURORA risk: the Friday date has no buffer.");
+    assert.ok(view?.messages.every((message) => !message.text.includes("Plan drafted")));
+    const finished = state.agents[child.id];
     assert.equal(finished?.result?.summary, "AURORA risk: the Friday date has no buffer.");
     assert.equal(finished?.result?.usage.output, 34);
+    // A person reads their own task; nothing wakes the parent with its result.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(api.requests.length, 2);
+    assert.equal(snapshot().sessions["main"]?.messages.at(-1)?.text, "Plan drafted: AURORA ships Friday.");
+    assert.ok(snapshot().sessions["main"]?.messages.every((message) => !message.text.includes("AURORA risk")));
     const [header] = (await readFile(childFile, "utf8")).split("\n");
     assert.equal(JSON.parse(header ?? "{}").parentSession, parentFile);
     assert.doesNotMatch(await readFile(parentFile, "utf8"), /You are a child task forked/);
@@ -119,8 +131,10 @@ test("agent_spawn forks the parent mid-turn and the child sees a placeholder for
 
     reply(parent.response, "The review is running in a child task.");
     reply(forked.response, "AURORA review: no blockers.");
+    assert.equal(snapshot().agents[childId]?.origin, "agent");
     const delivered = await next();
     assert.match(delivered.request, /AURORA review: no blockers\./);
+    assert.ok(delivered.request.includes(`<child-task-result id=\\"${childId}\\" status=\\"succeeded\\">`));
     reply(delivered.response, "The child found no blockers.");
     await waitFor(() => snapshot().agents[childId]?.status === "succeeded" &&
       snapshot().sessions["main"]?.messages.at(-1)?.text === "The child found no blockers.", "fork result delivered");

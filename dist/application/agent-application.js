@@ -292,6 +292,7 @@ export class AgentApplication {
                 const payload = exactPayload(command.payload, ["parentId", "objective", "cwd", "workspaceMode", "budget"], command.type);
                 return this.#requireAgents().spawn({
                     parentId: optionalString(payload["parentId"], "payload.parentId") ?? "main",
+                    origin: "user",
                     objective: nonEmptyString(payload["objective"], "payload.objective"),
                     cwd: optionalString(payload["cwd"], "payload.cwd") ?? this.#sessionTemplate.cwd,
                     workspaceMode: requiredEnum(payload["workspaceMode"], ["shared-read", "shared-write"], "payload.workspaceMode"),
@@ -668,7 +669,16 @@ export class AgentApplication {
     async closeAgentSession(sessionId) {
         if (!this.#sessions.has(sessionId))
             return;
-        await this.#disposeSession(sessionId);
+        // A finished child stays readable in its own session after its runtime
+        // closes; deleting the task is what removes the view.
+        let retained;
+        try {
+            retained = retiredView(this.#view(sessionId));
+        }
+        catch {
+            retained = undefined;
+        }
+        await this.#disposeSession(sessionId, retained);
         const transcript = this.#childTranscripts.get(sessionId);
         if (transcript)
             transcript.closed = true;
@@ -894,7 +904,7 @@ export class AgentApplication {
             snapshot,
         });
     }
-    async #disposeSession(sessionId) {
+    async #disposeSession(sessionId, retained) {
         if (!this.#sessions.has(sessionId))
             return;
         this.#unsubscribers.get(sessionId)?.();
@@ -908,12 +918,9 @@ export class AgentApplication {
         catch (error) {
             failure = error;
         }
-        await this.#kernel.dispatch({
-            id: this.#idFactory(),
-            ts: this.#clock().toISOString(),
-            type: "session.closed",
-            sessionId,
-        });
+        await this.#kernel.dispatch(retained
+            ? { id: this.#idFactory(), ts: this.#clock().toISOString(), type: "session.snapshot", snapshot: retained }
+            : { id: this.#idFactory(), ts: this.#clock().toISOString(), type: "session.closed", sessionId });
         if (failure !== undefined)
             throw failure;
     }
@@ -1115,5 +1122,16 @@ function budgetViolation(budget, usage) {
         return `maxCostUsd exceeded: ${usage.cost}/${budget.maxCostUsd}`;
     }
     return undefined;
+}
+/** The last view of a closed child session: nothing in it is still in progress. */
+function retiredView(view) {
+    const { compaction, ...rest } = view;
+    return {
+        ...rest,
+        ...(compaction && compaction.status !== "running" ? { compaction } : {}),
+        status: view.status === "failed" ? "failed" : "idle",
+        queue: { steering: [], followUp: [] },
+        retired: true,
+    };
 }
 //# sourceMappingURL=agent-application.js.map

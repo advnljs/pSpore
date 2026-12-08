@@ -306,7 +306,8 @@ describe("daemon vertical slice", () => {
     assert.equal(deleted.deleted, true);
     assert.equal(daemon.kernel.snapshot().agents[child.id]?.status, "cancelled");
     assert.equal(daemon.kernel.snapshot().sessions["main"], undefined);
-    await waitFor(() => !daemon.kernel.snapshot().sessions[child.sessionId]);
+    // The cancelled child's runtime closes; what it did stays readable until the task is deleted.
+    await waitFor(() => daemon.kernel.snapshot().sessions[child.sessionId]?.retired === true);
     await client.command("session.prompt", { text: "new conversation", mode: "prompt" }, { sessionId: "main" });
     assert.deepEqual(runtime.required("main").messages.map((message) => message.text), ["new conversation"]);
     assert.deepEqual(runtime.required("main").queue.followUp, []);
@@ -370,10 +371,11 @@ describe("daemon vertical slice", () => {
     });
     assert.deepEqual(joined.map((agent) => agent.status), ["succeeded", "succeeded"]);
     assert.ok(joined.every((agent) => agent.result?.summary === "fake reply"));
-    await waitFor(() => daemon.kernel.snapshot().agentMessages.filter((message) => message.recipientId === "main").length === 2);
-    await waitFor(() => runtime.required("main").messages.some((message) => message.text.includes('"status":"succeeded"')));
-    runtime.finishAll();
-    await waitFor(() => [first.sessionId, second.sessionId].every((id) => daemon.kernel.snapshot().sessions[id] === undefined));
+    // Tasks a person started are read in their own sessions: nothing is delivered to main.
+    await waitFor(() => [first.sessionId, second.sessionId].every((id) => daemon.kernel.snapshot().sessions[id]?.retired === true));
+    assert.equal(daemon.kernel.snapshot().agentMessages.filter((message) => message.recipientId === "main").length, 0);
+    assert.ok(runtime.required("main").messages.every((message) => !message.text.includes("child-task-result")));
+    assert.equal(runtime.required("main").status, "idle");
   });
 
   test("creates persistent root sessions and restores their full history after daemon restart", async () => {

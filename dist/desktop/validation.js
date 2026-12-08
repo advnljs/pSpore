@@ -278,6 +278,8 @@ function validateSessionMetadata(value, path) {
     }
     optionalBoundedString(snapshot["firstUserText"], `${path}.firstUserText`, MAX_STRING_LENGTH);
     optionalBoundedString(snapshot["compactionSummary"], `${path}.compactionSummary`, 200);
+    if (snapshot["retired"] !== undefined && snapshot["retired"] !== true)
+        throw new Error(`${path}.retired must be true when present`);
     const queue = record(snapshot["queue"], `${path}.queue`);
     validateStringArray(queue["steering"], `${path}.queue.steering`);
     validateStringArray(queue["followUp"], `${path}.queue.followUp`);

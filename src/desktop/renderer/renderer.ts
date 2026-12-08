@@ -50,7 +50,7 @@ import { ArticlePanel } from "./article-panel.js";
 import { CompactionPanel, compactionNotNeeded } from "./compaction-panel.js";
 import { formatElapsed, presentIndexing } from "./indexing-view.js";
 import { reconcileChildren } from "./dom-reconcile.js";
-import { conversationRows, conversationRowText, isToolMessage, toolCallSummary, type ConversationRow } from "./conversation.js";
+import { conversationRows, conversationRowText, isToolMessage, toolCallSummary, type ChildTaskRows, type ConversationRow } from "./conversation.js";
 import { appendMarkdown, createMarkdownSurface } from "./markdown-view.js";
 import { createSessionSearch } from "./session-search.js";
 import {
@@ -158,6 +158,8 @@ interface TranscriptRenderState {
   nodes: Map<string, HTMLElement>;
   measureFrame: number | undefined;
   messageSource: readonly RuntimeMessage[] | undefined;
+  /** The child tasks the rows were built with; a new task or anchor rebuilds them. */
+  taskSource: string;
   items: ConversationRow[];
   running: boolean;
   hasStreaming: boolean;
@@ -184,6 +186,7 @@ const transcriptState: TranscriptRenderState = {
   nodes: new Map(),
   measureFrame: undefined,
   messageSource: undefined,
+  taskSource: "",
   items: [],
   running: false,
   hasStreaming: false,
@@ -222,6 +225,16 @@ interface ProcessView {
   calls: Map<string, ReturnType<typeof createToolCard>>;
 }
 const processViews = new Map<string, ProcessView>();
+interface DispatchView {
+  node: HTMLElement;
+  open: HTMLButtonElement;
+  objective: HTMLElement;
+  status: HTMLElement;
+  note: HTMLElement;
+  signature: string;
+}
+/** One record per child task in its parent's transcript, kept across renders. */
+const dispatchViews = new Map<string, DispatchView>();
 /** Kept separately from the DOM cache so scrolling does not reset disclosure. */
 const disclosureStates = new Map<string, boolean>();
 
@@ -1324,6 +1337,12 @@ async function submitComposer(): Promise<void> {
   if (!text) return;
   const snapshot = store.snapshot();
   const target = restoredComposerTarget ? composerTarget(snapshot) : undefined;
+  const child = selectedAgent(snapshot);
+  if (child && terminalAgentStatus(child.status)) {
+    store.setNotice(t("子任务已结束，这里只能查看；可以回到父会话继续。"));
+    render();
+    return;
+  }
   if (!canSendDraft(snapshot)) {
     store.setNotice(t("草稿已保留。本地助手连接后即可发送。"));
     render();
@@ -1978,7 +1997,8 @@ function renderConversation(snapshot: DesktopStoreSnapshot): void {
     ? t("向 {value} 发送消息…", { value: child?.id ?? name })
     : t("可以先写草稿，连接后即可发送…");
   const connected = snapshot.stableConnection.phase === "connected";
-  elements.send.disabled = !canSend || submittingDraft || changingLanguage;
+  elements.send.disabled = !canSend || childEnded || submittingDraft || changingLanguage;
+  if (childEnded) elements.composerInput.placeholder = t("子任务已结束，这里只能查看；可以回到父会话继续。");
   elements.languageToggle.disabled = submittingDraft || changingLanguage;
   elements.abort.disabled = !connected || (child ? childEnded : session?.status !== "running");
   const compaction = childEnded && session?.compaction?.status === "running" ? undefined : session?.compaction;
@@ -2002,6 +2022,8 @@ function renderConversation(snapshot: DesktopStoreSnapshot): void {
     transcriptState.nodes.clear();
     processViews.clear();
     transcriptState.messageSource = undefined;
+    transcriptState.taskSource = "";
+    dispatchViews.clear();
     transcriptState.items = [];
     transcriptState.hasStreaming = false;
     transcriptState.followTail = true;
@@ -2012,7 +2034,7 @@ function renderConversation(snapshot: DesktopStoreSnapshot): void {
   transcriptState.end = offset + messages.length;
   if (messages.length === 0 && !streaming && !thinking) {
     transcriptState.heights.sync([]);
-    const empty = emptyTranscript(Boolean(child));
+    const empty = emptyTranscript(Boolean(child), childEnded);
     transcript.replaceChildren(empty);
     if (sessionChanged) animateTranscriptHero(empty.querySelector(":scope > div"));
     sessionSearch.paint();
@@ -2021,10 +2043,14 @@ function renderConversation(snapshot: DesktopStoreSnapshot): void {
 
   const hasStreaming = Boolean(streaming || thinking);
   const running = status === "running";
-  const messagesChanged = transcriptState.messageSource !== messages || transcriptState.running !== running;
+  const tasks = childTaskRows(snapshot);
+  const taskSource = JSON.stringify(tasks);
+  const messagesChanged = transcriptState.messageSource !== messages || transcriptState.running !== running
+    || transcriptState.taskSource !== taskSource;
   if (messagesChanged) {
     transcriptState.messageSource = messages;
     transcriptState.running = running;
+    transcriptState.taskSource = taskSource;
     // Keyed by absolute transcript position, so prepending older history keeps
     // the keys — and therefore the measured heights — of what is on screen.
     const resolvedMessages = messages.map((message, index) => {
@@ -2034,7 +2060,7 @@ function renderConversation(snapshot: DesktopStoreSnapshot): void {
       const resolved = restored === undefined ? message : { ...message, text: restored };
       return resolved;
     });
-    transcriptState.items = conversationRows(resolvedMessages, offset, running);
+    transcriptState.items = conversationRows(resolvedMessages, offset, running, tasks);
   }
   if (messagesChanged || transcriptState.hasStreaming !== hasStreaming) {
     transcriptState.hasStreaming = hasStreaming;
@@ -2083,8 +2109,14 @@ function renderConversation(snapshot: DesktopStoreSnapshot): void {
       node = stream.node;
     } else {
       if (!item) continue;
-      const before = item.kind === "process" ? processViews.get(key)?.node : transcriptState.nodes.get(messageVirtualKey(item.entry.message, item.entry.index));
-      node = item.kind === "process" ? renderProcess(item, transcriptState.pinnedIndex === index) : cachedEntry(item.entry);
+      const before = item.kind === "process" ? processViews.get(key)?.node
+        : item.kind === "dispatch" ? dispatchViews.get(key)?.node
+          : item.kind === "brief" ? transcriptState.nodes.get(briefKey(item))
+            : transcriptState.nodes.get(messageVirtualKey(item.entry.message, item.entry.index));
+      node = item.kind === "process" ? renderProcess(item, transcriptState.pinnedIndex === index)
+        : item.kind === "dispatch" ? renderDispatch(item)
+          : item.kind === "brief" ? cachedBrief(item)
+            : cachedEntry(item.entry);
       if (before !== node) appeared.push(node);
     }
     node.dataset["virtualKey"] = key;
@@ -2231,6 +2263,132 @@ function rememberDisclosure(key: string, open: boolean): void {
     if (oldest === undefined) break;
     disclosureStates.delete(oldest);
   }
+}
+
+/**
+ * What the selected conversation shows of child tasks: in a child, the brief
+ * its parent dispatched; in a parent, one record per task it started.
+ */
+function childTaskRows(snapshot: DesktopStoreSnapshot): ChildTaskRows {
+  const { kernel, selectedSessionId } = snapshot;
+  const agents = Object.values(kernel.agents);
+  const own = agents.find((agent) => agent.sessionId === selectedSessionId);
+  const parentId = own?.id ?? selectedSessionId;
+  // A deleted conversation's tasks keep their parent id when "main" is reused.
+  const since = kernel.sessions[selectedSessionId]?.rootSession?.createdAt ?? "";
+  const dispatched = agents
+    .filter((agent) => agent.parentId === parentId && agent.createdAt >= since)
+    .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+    .map((agent) => ({
+      agentId: agent.id,
+      objective: agent.objective,
+      ...(agent.parentMessageCount === undefined ? {} : { after: agent.parentMessageCount - 1 }),
+    }));
+  return {
+    ...(own ? { brief: { agentId: own.id, objective: own.objective } } : {}),
+    ...(dispatched.length ? { dispatched } : {}),
+  };
+}
+
+function renderDispatch(row: Extract<ConversationRow, { kind: "dispatch" }>): HTMLElement {
+  let view = dispatchViews.get(row.key);
+  if (!view) {
+    const node = element("article", "message child-dispatch");
+    const open = element("button", "child-dispatch-card") as HTMLButtonElement;
+    open.type = "button";
+    const mark = element("span", "child-dispatch-mark");
+    mark.textContent = "↳";
+    mark.setAttribute("aria-hidden", "true");
+    const copy = element("span", "child-dispatch-copy");
+    const label = element("small", "child-dispatch-label");
+    label.textContent = t("派发子任务");
+    const objective = element("strong", "child-dispatch-objective");
+    const note = element("small", "child-dispatch-note");
+    copy.append(label, objective, note);
+    const status = element("span", "status-chip");
+    const go = element("span", "child-dispatch-go");
+    go.textContent = t("打开 →");
+    go.setAttribute("aria-hidden", "true");
+    open.append(mark, copy, status, go);
+    open.addEventListener("click", () => {
+      const current = store.snapshot();
+      const agent = current.kernel.agents[row.agentId];
+      if (!agent || !current.kernel.sessions[agent.sessionId]) {
+        store.setNotice(t("子任务 {id} 的会话已不可用", { id: shortId(row.agentId) }));
+        render();
+        return;
+      }
+      selectSession(agent.sessionId);
+      render();
+    });
+    node.append(open);
+    view = { node, open, objective, status, note, signature: "" };
+    dispatchViews.set(row.key, view);
+    if (dispatchViews.size > 128) {
+      const oldest = dispatchViews.keys().next().value;
+      if (oldest !== undefined) dispatchViews.delete(oldest);
+    }
+  }
+  const { kernel } = store.snapshot();
+  const agent = kernel.agents[row.agentId];
+  const status = agent?.status ?? row.status ?? "unknown";
+  const viewable = agent !== undefined && kernel.sessions[agent.sessionId] !== undefined;
+  const signature = JSON.stringify([agent?.objective ?? row.text, status, viewable, agent?.origin]);
+  if (view.signature !== signature) {
+    view.signature = signature;
+    const objective = agent?.objective || row.text || shortId(row.agentId);
+    view.objective.textContent = objective;
+    view.open.title = objective;
+    view.status.textContent = status.toUpperCase();
+    view.status.className = `status-chip ${safeAgentStatus(status)}`;
+    view.note.textContent = !agent
+      ? t("任务记录已不在，结果已交回")
+      : terminalAgentStatus(agent.status)
+        ? agent.origin === "user" ? t("已结束，打开查看结果") : t("已结束，结果已交回本会话")
+        : t("在独立会话中运行");
+    view.open.disabled = !viewable;
+    view.open.setAttribute("aria-label", t("打开子任务「{label}」", { label: objective }));
+  }
+  return view.node;
+}
+
+function safeAgentStatus(status: string): string {
+  return ["queued", "running", "succeeded", "failed", "cancelled", "budget_exhausted"].includes(status) ? status : "unknown";
+}
+
+function briefKey(row: Extract<ConversationRow, { kind: "brief" }>): string {
+  return `brief:${row.agentId}:${textFingerprint(row.text)}`;
+}
+
+/** A child's opening message reads as what its parent asked, not as user input. */
+function cachedBrief(row: Extract<ConversationRow, { kind: "brief" }>): HTMLElement {
+  const key = briefKey(row);
+  const cached = transcriptState.nodes.get(key);
+  if (cached) return cached;
+  const article = element("article", "message parent-brief");
+  const meta = element("div", "message-meta");
+  const label = element("span");
+  label.textContent = t("父 Agent 派发");
+  const back = element("button", "ghost-button parent-brief-back") as HTMLButtonElement;
+  back.type = "button";
+  back.textContent = t("← 回到父会话");
+  back.addEventListener("click", () => {
+    const { kernel } = store.snapshot();
+    const agent = kernel.agents[row.agentId];
+    const parent = agent ? kernel.agents[agent.parentId]?.sessionId ?? agent.parentId : undefined;
+    if (!parent || !kernel.sessions[parent]) {
+      store.setNotice(t("父会话已不可用"));
+      render();
+      return;
+    }
+    selectSession(parent);
+    render();
+  });
+  meta.append(element("i", "role-dot"), label, back);
+  const body = element("div", "message-body markdown");
+  appendMarkdown(body, row.text);
+  article.append(meta, body);
+  return cacheMessageNode(key, article);
 }
 
 function renderProcess(row: Extract<ConversationRow, { kind: "process" }>, searchHit: boolean): HTMLElement {
@@ -2503,15 +2661,17 @@ const MAIN_SESSION_EXAMPLES: ReadonlyArray<{ label: string; prompt: string; atta
   },
 ];
 
-function emptyTranscript(isChild: boolean): HTMLElement {
+function emptyTranscript(isChild: boolean, childEnded = false): HTMLElement {
   const empty = element("div", "empty-transcript");
   const inner = element("div");
   const heading = element("strong");
-  heading.textContent = isChild ? t("子 Agent 尚未产生消息") : t("在这台机器上开始一件事");
+  heading.textContent = childEnded ? t("子任务已结束，没有留下消息") : isChild ? t("子 Agent 尚未产生消息") : t("在这台机器上开始一件事");
   const body = element("span");
-  body.textContent = isChild
-    ? t("可以继续发送消息推进它；运行中发送的内容会自动排队。")
-    : t("pSpore 在本地运行：读写文件、执行命令、安排定时任务；越界操作会先向你请求批准。");
+  body.textContent = childEnded
+    ? t("它的结果记录在任务列表里；可以回到父会话继续。")
+    : isChild
+      ? t("可以继续发送消息推进它；运行中发送的内容会自动排队。")
+      : t("pSpore 在本地运行：读写文件、执行命令、安排定时任务；越界操作会先向你请求批准。");
   inner.append(heading, body);
   if (!isChild) {
     const suggestions = element("div", "transcript-suggestions");
