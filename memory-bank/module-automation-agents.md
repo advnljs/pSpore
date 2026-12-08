@@ -1,5 +1,11 @@
 # Module: Automation and Agents
 
+## 单独删除已结束子任务
+
+桌面通过受校验的 `agent.delete` 命令指定子任务 ID。AgentManager 拒绝删除正在运行或排队的目标；仍有活动后代时，等其结束后再删除。应用只处理本次运行时已确认归属的会话文件，保留父会话已接收的结果、兄弟任务及共享工作区产物。根会话的子任务预算按已生成数量累计。新的根会话有自己的预算。
+
+显式删除通过已有的 `session.closed` 帧附加 `deletedAgentId` 通知其他客户端，同版本桌面即时移除对应子项。没有这个标识的普通结束仍可在列表看到任务结果。旧版桌面可在下次刷新权威快照时取得最新列表。
+
 ## 2026-12-04 Windows PowerShell 作业源文件
 
 `decodeJobSource` 供 CLI 和 Daemon 作业目录共用，识别 Windows PowerShell 5.1 写出的带 BOM UTF-8 和 UTF-16。源 SHA-256 仍按磁盘的原始字节计算。后台启动时逐份报告无法加载的作业并标记 `degraded`，有效作业继续调度，损坏文件留在原路径。

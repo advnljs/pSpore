@@ -1,6 +1,6 @@
 import { type ArticleStore } from "../articles/store.js";
-import type { AgentSessionHost } from "../agents/agent-manager.js";
-import type { AgentMessage, AgentMessageMode, AgentRecord, AgentSpawnRequest } from "../agents/types.js";
+import { type AgentSessionHost } from "../agents/agent-manager.js";
+import type { AgentDeletion, AgentMessage, AgentMessageMode, AgentRecord, AgentSpawnRequest } from "../agents/types.js";
 import type { JobDefinition, RunBudget, RunRecord } from "../automation/types.js";
 import type { AgentRuntimePort, AgentSessionSpec, RuntimeEvent, SessionView } from "../domain/runtime.js";
 import type { KernelLoop } from "../kernel/loop.js";
@@ -68,6 +68,7 @@ export interface AgentControl {
     }): Promise<AgentMessage>;
     join(agentIds: readonly string[], timeoutMs: number, signal?: AbortSignal): Promise<AgentRecord[]>;
     cancel(agentId: string, reason?: string): Promise<AgentRecord>;
+    delete(agentId: string): Promise<AgentDeletion>;
     cancelChildren(parentId: string, reason: string): Promise<void>;
     sessionAvailable(sessionId: string): Promise<void>;
     list(): AgentRecord[];
@@ -108,6 +109,7 @@ export declare class AgentApplication implements AgentSessionHost {
     snapshotAgentSession(sessionId: string): SessionView;
     subscribeAgentSession(sessionId: string, sink: (event: RuntimeEvent) => void): () => void;
     closeAgentSession(sessionId: string): Promise<void>;
+    deleteAgentSession(sessionId: string): Promise<void>;
     dispose(): Promise<void>;
 }
 //# sourceMappingURL=agent-application.d.ts.map

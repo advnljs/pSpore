@@ -36,7 +36,7 @@ export class SessionCatalog {
     }
     async add(input) {
         const id = sessionId(input.id, "session.id");
-        const sessionFile = await this.#sessionFile(input.sessionFile);
+        const sessionFile = await this.resolveTranscript(input.sessionFile);
         const cwd = await realpath(input.cwd);
         const now = this.#clock().toISOString();
         const suppliedTitle = input.title?.trim();
@@ -74,7 +74,7 @@ export class SessionCatalog {
         });
         let transcriptRemoved = false;
         try {
-            const path = await this.#sessionFile(record.sessionFile);
+            const path = await this.resolveTranscript(record.sessionFile);
             await rm(path, { force: true });
             transcriptRemoved = true;
         }
@@ -84,11 +84,19 @@ export class SessionCatalog {
         }
         return { record, transcriptRemoved };
     }
+    async removeChildTranscript(path) {
+        await this.idle();
+        const target = await this.resolveTranscript(path);
+        if (target !== path || [...this.#records.values()].some((record) => record.sessionFile === path)) {
+            throw new Error("Child task transcript no longer matches its recorded path");
+        }
+        await rm(path, { force: true });
+    }
     async touch(id, options = {}) {
         const existing = this.#records.get(id);
         if (!existing)
             return undefined;
-        const nextSessionFile = options.sessionFile === undefined ? undefined : await this.#sessionFile(options.sessionFile);
+        const nextSessionFile = options.sessionFile === undefined ? undefined : await this.resolveTranscript(options.sessionFile);
         let updated;
         await this.#mutate((records) => {
             const current = records.get(id);
@@ -152,7 +160,7 @@ export class SessionCatalog {
         const parsed = parseCatalog(value);
         const records = new Map();
         for (const record of parsed.sessions) {
-            const sessionFile = await this.#sessionFile(record.sessionFile);
+            const sessionFile = await this.resolveTranscript(record.sessionFile);
             const cwd = await realpath(record.cwd);
             if (records.has(record.id))
                 throw new Error(`Session catalog contains duplicate id: ${record.id}`);
@@ -174,7 +182,7 @@ export class SessionCatalog {
         const candidates = await Promise.all(entries
             .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
             .map(async (entry) => {
-            const path = await this.#sessionFile(join(directory, entry.name));
+            const path = await this.resolveTranscript(join(directory, entry.name));
             return { path, stats: await stat(path) };
         }));
         candidates.sort((left, right) => right.stats.mtimeMs - left.stats.mtimeMs || left.path.localeCompare(right.path));
@@ -192,7 +200,7 @@ export class SessionCatalog {
             updatedAt: latest.stats.mtime.toISOString(),
         };
     }
-    async #sessionFile(path) {
+    async resolveTranscript(path) {
         return resolveSessionFile(path, { root: this.#sessionsRoot, allowMissing: true });
     }
     #mutate(operation) {

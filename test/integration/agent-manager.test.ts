@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 
-import { AgentManager, type AgentSessionHost } from "../../src/agents/agent-manager.js";
+import { AgentDeleteError, AgentManager, type AgentSessionHost } from "../../src/agents/agent-manager.js";
 import type { AgentMessageMode } from "../../src/agents/types.js";
 import type { AgentSessionSpec, SessionView, RuntimeEvent } from "../../src/domain/runtime.js";
 
@@ -55,6 +55,111 @@ describe("subagent tree and duplex mailbox", () => {
     await agents.stop();
   });
 
+  test("deletes only an ended task and keeps the root budget and pending parent result", async () => {
+    const root = await workspace();
+    const host = new FakeHost();
+    host.addRoot("main");
+    const deleted: string[] = [];
+    const agents = await AgentManager.create({
+      workspaceRoot: root,
+      host,
+      maxConcurrentAgents: 2,
+      idFactory: sequence("delete"),
+      defaultRootBudget: { maxTurns: 10, maxToolCalls: 16, maxInputTokens: 8_000, maxOutputTokens: 4_000, maxChildren: 2 },
+      onDeleted: (record) => { deleted.push(record.agentId); },
+    });
+    const first = await agents.spawn(task("main", root, "finished child"));
+    const sibling = await agents.spawn(task("main", root, "keep working"));
+    await host.waitForStarts(2);
+    await assert.rejects(agents.delete(first.id), { code: "agent_active" });
+    // Make the parent temporarily unavailable while the first child finishes.
+    await host.closeAgentSession("main");
+    host.finish(first.sessionId, "the parent still needs this result");
+    await agents.join([first.id], 1_000);
+    const [left, right] = await Promise.all([agents.delete(first.id), agents.delete(first.id)]);
+    assert.deepEqual(left, { deleted: true, agentId: first.id, sessionId: first.sessionId });
+    assert.deepEqual(right, left);
+    assert.deepEqual(host.deletedSessions, [first.sessionId]);
+    assert.deepEqual(deleted, [first.id]);
+    assert.deepEqual(agents.list().map(({ id, status }) => [id, status]), [[sibling.id, "running"]]);
+    assert.ok(agents.listMessages().every(({ senderId, recipientId }) => senderId !== first.id && recipientId !== first.id));
+    await assert.rejects(agents.delete(first.id), { code: "agent_not_found" });
+    await assert.rejects(agents.spawn(task("main", root, "cannot buy budget by deletion")), /Root main child budget is exhausted/);
+
+    host.addRoot("main");
+    await agents.sessionAvailable("main");
+    assert.ok(host.sent.some((entry) => entry.sessionId === "main" && entry.text.includes("the parent still needs this result")));
+    assert.equal((await agents.cancel(sibling.id)).status, "cancelled");
+    agents.unregisterRoot("main");
+    agents.registerRoot({ id: "main" });
+    const newChild = await agents.spawn(task("main", root, "new root can delegate again"));
+    assert.notEqual(newChild.id, sibling.id);
+    await host.waitForStarts(3);
+    await agents.stop();
+  });
+
+  test("preserves independent descendant records and validates the terminal state", async () => {
+    const root = await workspace();
+    const host = new FakeHost();
+    host.addRoot("main");
+    const agents = await AgentManager.create({ workspaceRoot: root, host, maxConcurrentAgents: 2, idFactory: sequence("family") });
+    const parent = await agents.spawn({ ...task("main", root, "parent"),
+      budget: { maxTurns: 4, maxToolCalls: 8, maxInputTokens: 2_000, maxOutputTokens: 1_000, maxChildren: 1 } });
+    await host.waitForStarts(1);
+    const child = await agents.spawn(task(parent.id, root, "child"));
+    await host.waitForStarts(2);
+    await assert.rejects(agents.delete(parent.id), AgentDeleteError);
+    await agents.cancel(parent.id);
+    assert.equal(agents.list().find(({ id }) => id === child.id)?.status, "cancelled");
+    await agents.delete(parent.id);
+    assert.equal(agents.list().find(({ id }) => id === child.id)?.status, "cancelled");
+    await agents.delete(child.id);
+    assert.deepEqual(agents.list(), []);
+    await agents.stop();
+  });
+
+  test("refuses deletion of a terminal task if a late descendant is still working", async () => {
+    const root = await workspace();
+    const host = new FakeHost();
+    host.addRoot("main");
+    const agents = await AgentManager.create({ workspaceRoot: root, host, maxConcurrentAgents: 3, idFactory: sequence("late") });
+    const parent = await agents.spawn({ ...task("main", root, "parent"),
+      budget: { maxTurns: 4, maxToolCalls: 8, maxInputTokens: 2_000, maxOutputTokens: 1_000, maxChildren: 2 } });
+    await host.waitForStarts(1);
+    const first = await agents.spawn(task(parent.id, root, "requires a slow close"));
+    await host.waitForStarts(2);
+    const finishClose = deferredVoid();
+    const finishLateClose = deferredVoid();
+    let lateSession: string | undefined;
+    host.beforeClose = async (id) => {
+      if (id === first.sessionId) await finishClose.promise;
+      if (id === lateSession) await finishLateClose.promise;
+    };
+    host.finish(parent.sessionId, "parent objective finished");
+    await waitFor(() => agents.list().find(({ id }) => id === first.id)?.status === "cancelled");
+    try {
+      const late = await agents.spawn(task(parent.id, root, "already requested before the parent settled"));
+      lateSession = late.sessionId;
+      await host.waitForStarts(3);
+      finishClose.resolve();
+      await agents.join([parent.id], 1_000);
+      await assert.rejects(agents.delete(parent.id), /active descendants/);
+      assert.equal(agents.list().find(({ id }) => id === late.id)?.status, "running");
+      host.finish(late.sessionId, "completed late");
+      await agents.join([late.id], 1_000);
+      await assert.rejects(agents.delete(parent.id), /active descendants/);
+      finishLateClose.resolve();
+      await waitFor(() => !host.hasAgentSession(late.sessionId));
+      await agents.delete(parent.id);
+      assert.deepEqual(agents.list().map(({ id }) => id), [first.id, late.id]);
+      assert.equal(agents.list().find(({ id }) => id === late.id)?.result?.summary, "completed late");
+    } finally {
+      finishClose.resolve();
+      finishLateClose.resolve();
+      await agents.stop();
+    }
+  });
+
   test("rejects budget/depth escalation and cascades parent cancellation", async () => {
     const root = await workspace();
     const host = new FakeHost();
@@ -94,6 +199,8 @@ describe("subagent tree and duplex mailbox", () => {
 
 class FakeHost implements AgentSessionHost {
   readonly started: string[] = [];
+  readonly deletedSessions: string[] = [];
+  beforeClose?: (sessionId: string) => Promise<void>;
   readonly sent: Array<{ sessionId: string; text: string; mode: AgentMessageMode }> = [];
   readonly authorizations = new Map<string, NonNullable<AgentSessionSpec["authorization"]>>();
   readonly #snapshots = new Map<string, SessionView>();
@@ -156,9 +263,15 @@ class FakeHost implements AgentSessionHost {
   }
 
   async closeAgentSession(sessionId: string): Promise<void> {
+    await this.beforeClose?.(sessionId);
     this.#snapshots.delete(sessionId);
     this.#listeners.delete(sessionId);
     this.#idle.delete(sessionId);
+  }
+
+  async deleteAgentSession(sessionId: string): Promise<void> {
+    assert.equal(this.#snapshots.has(sessionId), false);
+    this.deletedSessions.push(sessionId);
   }
 
   finish(sessionId: string, summary: string): void {

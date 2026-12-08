@@ -386,10 +386,15 @@ function validateEventPayload(type: string, payload: Record<string, unknown>): v
       validateSessionView(payload["session"], "event.payload.session");
       requiredRevision(payload["revision"], "event.payload.revision");
       return;
-    case "session.closed":
-      identifier(payload["sessionId"], "event.payload.sessionId");
+    case "session.closed": {
+      const sessionId = identifier(payload["sessionId"], "event.payload.sessionId");
+      if (payload["deletedAgentId"] !== undefined) {
+        const agentId = identifier(payload["deletedAgentId"], "event.payload.deletedAgentId");
+        if (sessionId !== `agent:${agentId}`) throw new Error("event.payload.deletedAgentId does not match sessionId");
+      }
       requiredRevision(payload["revision"], "event.payload.revision");
       return;
+    }
     case "approval.requested":
       validateIdentityObject(payload["request"], "event.payload.request", "id");
       requiredRevision(payload["revision"], "event.payload.revision");

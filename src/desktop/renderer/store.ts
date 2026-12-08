@@ -95,7 +95,7 @@ export class DesktopStore {
 
   applyBootstrap(bootstrap: DesktopBootstrap): void {
     const protocol = bootstrap.snapshot
-      ? replaceProtocolSnapshot(protocolState(this.#state), bootstrap.snapshot, bootstrap.cursors)
+      ? selectParentOfClosedChild(this.#state, replaceProtocolSnapshot(protocolState(this.#state), bootstrap.snapshot, bootstrap.cursors))
       : { ...protocolState(this.#state), cursors: { ...bootstrap.cursors } };
     this.#state = { ...this.#state, ...protocol };
     delete this.#state.gap;
@@ -114,7 +114,7 @@ export class DesktopStore {
     if (frame.kind === "snapshot") {
       this.#state = {
         ...this.#state,
-        ...replaceProtocolSnapshot(protocolState(this.#state), frame.snapshot, frame.cursors),
+        ...selectParentOfClosedChild(this.#state, replaceProtocolSnapshot(protocolState(this.#state), frame.snapshot, frame.cursors)),
         notice: t("已加载守护进程权威快照"),
       };
       delete this.#state.gap;
@@ -192,11 +192,20 @@ export class DesktopStore {
     const activities = applyCoworkActivityEvent(this.#state.activities, event);
     this.#state = {
       ...this.#state,
-      ...result.state,
+      ...(event.type === "session.closed" ? selectParentOfClosedChild(this.#state, result.state) : result.state),
       activities,
       ...(result.notificationNotice ? { notice: result.notificationNotice } : {}),
     };
   }
+}
+
+function selectParentOfClosedChild(previous: DesktopStoreSnapshot, incoming: ProtocolUiState): ProtocolUiState {
+  if (Object.hasOwn(incoming.kernel.sessions, previous.selectedSessionId)) return incoming;
+  const closed = Object.values(previous.kernel.agents).find(({ sessionId }) => sessionId === previous.selectedSessionId);
+  if (!closed) return incoming;
+  const parent = incoming.kernel.agents[closed.parentId]?.sessionId ?? closed.parentId;
+  const available = [parent, closed.rootId].find((id) => Object.hasOwn(incoming.kernel.sessions, id));
+  return available ? { ...incoming, selectedSessionId: available } : incoming;
 }
 
 export function canRestoreComposerTarget(snapshot: DesktopStoreSnapshot, target: DesktopComposerTarget): boolean {

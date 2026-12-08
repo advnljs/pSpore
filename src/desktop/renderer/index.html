@@ -87,7 +87,8 @@
           <section class="rail-summary" aria-label="工作区状态">
             <div class="subsection-heading"><span>工作区</span></div>
             <dl class="rail-metrics">
-              <div><dt>运行中任务</dt><dd id="rail-runs">0/0</dd></div>
+              <div><dt title="正在执行的根会话、子任务和自动化运行">运行中任务</dt><dd id="rail-active-work" aria-live="polite">0</dd></div>
+              <div><dt title="自动化运行的排队或运行数 / 记录总数">自动化运行</dt><dd id="rail-runs">0/0</dd></div>
               <div><dt>MCP 就绪</dt><dd id="rail-mcp">0/0</dd></div>
               <div><dt>受信资源</dt><dd id="rail-resources">0/0</dd></div>
               <div><dt>待批准</dt><dd id="rail-approvals">0</dd></div>
@@ -300,6 +301,18 @@
         <div class="session-rename-footer">
           <button id="session-rename-cancel" class="ghost-button" type="button">取消</button>
           <button id="session-rename-save" class="primary-button" type="submit">保存名称</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="agent-delete-dialog" class="session-rename-dialog" aria-labelledby="agent-delete-label" aria-describedby="agent-delete-description">
+      <form id="agent-delete-form">
+        <strong id="agent-delete-label">删除子任务</strong>
+        <p id="agent-delete-description"></p>
+        <p id="agent-delete-error" role="alert" hidden></p>
+        <div class="session-rename-footer">
+          <button id="agent-delete-cancel" class="ghost-button" type="button" autofocus>取消</button>
+          <button id="agent-delete-confirm" class="primary-button" type="submit">确认删除</button>
         </div>
       </form>
     </dialog>

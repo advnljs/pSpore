@@ -62,6 +62,7 @@ export type KernelEvent =
   | (EventMetadata & { type: "automation.jobs.changed" })
   | (EventMetadata & { type: "notification.created"; notification: NotificationRecord })
   | (EventMetadata & { type: "agent.updated"; agent: AgentRecord })
+  | (EventMetadata & { type: "agent.deleted"; agentId: string; sessionId: string })
   | (EventMetadata & { type: "agent.message"; message: AgentMessage })
   | (EventMetadata & { type: "mcp.health"; health: McpHealthRecord })
   | (EventMetadata & { type: "resource.health"; health: ResourceHealthRecord })

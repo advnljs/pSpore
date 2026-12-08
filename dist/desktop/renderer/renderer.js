@@ -61,6 +61,7 @@ let indexingDirectories = [];
 /** Session whose delete control is armed, so a stray click cannot destroy history. */
 let armedSessionDeletion;
 let renamingSessionId;
+let deletingAgent;
 let armSessionDeletionTimer;
 let renderFrame;
 let transcriptRenderFrame;
@@ -154,6 +155,7 @@ const elements = {
     indexingCounts: byId("indexing-counts"),
     indexingCurrent: byId("indexing-current"),
     indexingNote: byId("indexing-note"),
+    railActiveWork: byId("rail-active-work"),
     railRuns: byId("rail-runs"),
     railMcp: byId("rail-mcp"),
     railResources: byId("rail-resources"),
@@ -179,6 +181,12 @@ const elements = {
     sessionRenameError: byId("session-rename-error"),
     sessionRenameCancel: byId("session-rename-cancel"),
     sessionRenameSave: byId("session-rename-save"),
+    agentDeleteDialog: byId("agent-delete-dialog"),
+    agentDeleteForm: byId("agent-delete-form"),
+    agentDeleteDescription: byId("agent-delete-description"),
+    agentDeleteError: byId("agent-delete-error"),
+    agentDeleteCancel: byId("agent-delete-cancel"),
+    agentDeleteConfirm: byId("agent-delete-confirm"),
     sessionSearchButton: byId("session-search-button"),
     sessionSearch: byId("session-search"),
     sessionSearchInput: byId("session-search-input"),
@@ -490,6 +498,21 @@ function bindStaticActions() {
     elements.sessionRenameDialog.addEventListener("cancel", (event) => {
         if (elements.sessionRenameSave.disabled)
             event.preventDefault();
+    });
+    elements.agentDeleteForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        void confirmAgentDeletion();
+    });
+    elements.agentDeleteCancel.addEventListener("click", () => elements.agentDeleteDialog.close());
+    elements.agentDeleteDialog.addEventListener("cancel", (event) => {
+        if (elements.agentDeleteConfirm.disabled)
+            event.preventDefault();
+    });
+    elements.agentDeleteDialog.addEventListener("close", () => {
+        const sessionId = deletingAgent?.sessionId;
+        deletingAgent = undefined;
+        const trigger = sessionId ? sessionRows.get(sessionId)?.agentActions?.trigger : undefined;
+        (trigger ?? sessionRows.get(store.snapshot().selectedSessionId)?.select)?.focus({ preventScroll: true });
     });
     elements.connectionRetry.addEventListener("click", async () => {
         elements.connectionRetry.disabled = true;
@@ -1569,7 +1592,8 @@ function renderSessions(snapshot) {
             row = createSessionRow(session.sessionId);
             added.push(row.node);
         }
-        updateSessionRow(row, session, connected, Object.hasOwn(snapshot.kernel.sessions, session.sessionId));
+        const canDeleteAgent = connected && session.kind === "agent" && Boolean(terminalChildForDeletion(snapshot, session.id));
+        updateSessionRow(row, session, connected, Object.hasOwn(snapshot.kernel.sessions, session.sessionId), canDeleteAgent);
         nextRows.set(session.sessionId, row);
     }
     const focused = document.activeElement;
@@ -1587,6 +1611,12 @@ function renderSessions(snapshot) {
     elements.joinAgent.disabled = !child || terminalAgentStatus(child.status) || snapshot.stableConnection.phase !== "connected";
     elements.cancelAgent.disabled = !child || terminalAgentStatus(child.status) || snapshot.stableConnection.phase !== "connected";
     const metrics = kernelMetrics(snapshot.kernel);
+    const running = String(metrics.runningTasks);
+    if (elements.railActiveWork.textContent !== running)
+        elements.railActiveWork.textContent = running;
+    elements.railRuns.setAttribute("aria-label", t("自动化运行：{active} 个排队或运行，{total} 条记录", {
+        active: metrics.activeRuns, total: metrics.runs,
+    }));
     elements.railRuns.textContent = `${metrics.activeRuns}/${metrics.runs}`;
     elements.railMcp.textContent = `${metrics.readyMcpServers}/${metrics.mcpServers}`;
     elements.railResources.textContent = `${metrics.activeResources}/${metrics.resources}`;
@@ -1622,15 +1652,29 @@ function createSessionRow(sessionId) {
     node.append(select);
     return { node, select, name, summary, time, status, pinMark, signature: "" };
 }
-function updateSessionRow(row, session, connected, exists) {
+function updateSessionRow(row, session, connected, exists, canDeleteAgent) {
     const armed = session.id === armedSessionDeletion;
     const canManage = session.kind === "main" && exists;
-    const signature = JSON.stringify([session, armed, canManage, connected]);
+    const signature = JSON.stringify([session, armed, canManage, connected, canDeleteAgent]);
     if (row.signature === signature)
         return;
     row.signature = signature;
     row.node.classList.toggle("arming", armed);
     updateSessionButton(row, session);
+    if (!canDeleteAgent) {
+        row.agentActions?.node.remove();
+        delete row.agentActions;
+    }
+    else {
+        if (!row.agentActions) {
+            row.agentActions = createAgentActions(session.id);
+            row.node.append(row.agentActions.node);
+        }
+        const label = t("子任务「{label}」的操作", { label: session.summary ?? shortId(session.id) });
+        row.agentActions.trigger.title = label;
+        row.agentActions.trigger.setAttribute("aria-label", label);
+        row.agentActions.menu.setAttribute("aria-label", label);
+    }
     if (!canManage) {
         row.actions?.node.remove();
         delete row.actions;
@@ -1651,6 +1695,82 @@ function updateSessionRow(row, session, connected, exists) {
     const label = session.name ?? shortId(session.id);
     remove.title = armed ? t("确认删除会话 {label}（包括聊天记录）", { label }) : t("删除会话 {label}", { label });
     remove.setAttribute("aria-label", remove.title);
+}
+function createAgentActions(agentId) {
+    const node = element("div", "agent-row-options");
+    const trigger = element("button", "agent-options-trigger");
+    trigger.type = "button";
+    trigger.textContent = "⋯";
+    trigger.setAttribute("aria-haspopup", "menu");
+    trigger.setAttribute("aria-expanded", "false");
+    const menu = element("div", "agent-options-menu");
+    menu.popover = "auto";
+    menu.setAttribute("role", "menu");
+    trigger.popoverTargetElement = menu;
+    const remove = element("button", "agent-options-delete");
+    remove.type = "button";
+    remove.textContent = t("删除子任务");
+    remove.setAttribute("role", "menuitem");
+    menu.addEventListener("toggle", () => {
+        const open = menu.matches(":popover-open");
+        trigger.setAttribute("aria-expanded", String(open));
+        if (open)
+            remove.focus({ preventScroll: true });
+    });
+    menu.addEventListener("keydown", (event) => {
+        if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+            event.preventDefault();
+            remove.focus({ preventScroll: true });
+        }
+    });
+    remove.addEventListener("click", () => {
+        const agent = terminalChildForDeletion(store.snapshot(), agentId);
+        if (!agent || elements.agentDeleteDialog.open)
+            return;
+        menu.hidePopover();
+        deletingAgent = { id: agent.id, sessionId: agent.sessionId };
+        elements.agentDeleteDescription.textContent = t("同时删除子任务「{label}」的聊天记录？", { label: agent.objective || shortId(agent.id) });
+        elements.agentDeleteError.hidden = true;
+        elements.agentDeleteDialog.showModal();
+    });
+    menu.append(remove);
+    node.append(trigger, menu);
+    return { node, trigger, menu };
+}
+function terminalChildForDeletion(snapshot, agentId) {
+    const agent = snapshot.kernel.agents[agentId];
+    if (!agent || snapshot.stableConnection.phase !== "connected" || !terminalAgentStatus(agent.status))
+        return undefined;
+    return agent;
+}
+async function confirmAgentDeletion() {
+    const { agentDeleteDialog: dialog, agentDeleteConfirm: confirm, agentDeleteCancel: cancel, agentDeleteError: error } = elements;
+    const target = deletingAgent;
+    if (!dialog.open || !target || confirm.disabled)
+        return;
+    const agent = terminalChildForDeletion(store.snapshot(), target.id);
+    if (agent?.sessionId !== target.sessionId) {
+        dialog.close();
+        return;
+    }
+    const notice = t("删除子任务 {label}", { label: agent.objective || shortId(agent.id) });
+    error.hidden = true;
+    confirm.disabled = cancel.disabled = true;
+    try {
+        await dispatchAcrossReconnect({ action: "agent.delete", agentId: target.id }, () => terminalChildForDeletion(store.snapshot(), target.id)?.sessionId === target.sessionId);
+        store.setNotice(t("{pendingNotice}：完成", { pendingNotice: notice }));
+        dialog.close();
+    }
+    catch (failure) {
+        error.textContent = commandErrorMessage(failure);
+        error.hidden = false;
+    }
+    finally {
+        confirm.disabled = cancel.disabled = false;
+        if (dialog.open)
+            confirm.focus();
+        render();
+    }
 }
 function createSessionActions(sessionId) {
     const node = element("div", "session-actions");
@@ -1766,7 +1886,8 @@ function renderConversation(snapshot) {
         : name;
     // A long title is cut to one line; the whole of it stays a hover away.
     elements.sessionTitle.title = elements.sessionTitle.textContent ?? "";
-    const status = session?.status ?? (child?.status ?? "idle");
+    const status = child?.status ?? session?.status ?? "idle";
+    const childEnded = child !== undefined && terminalAgentStatus(child.status);
     elements.sessionStatus.textContent = status.toUpperCase();
     elements.sessionStatus.className = `status-chip ${status}`;
     if (lastSessionStatus && status !== lastSessionStatus)
@@ -1781,11 +1902,12 @@ function renderConversation(snapshot) {
     const connected = snapshot.stableConnection.phase === "connected";
     elements.send.disabled = !canSend || submittingDraft || changingLanguage;
     elements.languageToggle.disabled = submittingDraft || changingLanguage;
-    elements.abort.disabled = !connected || (!child && session?.status !== "running");
-    const compacting = session?.compaction?.status === "running";
+    elements.abort.disabled = !connected || (child ? childEnded : session?.status !== "running");
+    const compaction = childEnded && session?.compaction?.status === "running" ? undefined : session?.compaction;
+    const compacting = compaction?.status === "running";
     elements.compact.disabled = !connected || Boolean(child) || !session || compacting;
     elements.compact.textContent = compacting ? t("压缩中…") : t("压缩上下文");
-    compactionPanel.render(snapshot.selectedSessionId, session?.compaction);
+    compactionPanel.render(snapshot.selectedSessionId, compaction);
     renderMessageQueue(snapshot, child ? undefined : session);
     const transcript = elements.transcript;
     const messages = session?.messages ?? [];
@@ -2612,6 +2734,9 @@ function renderRunActivity(snapshot) {
 }
 function currentRunPhase(snapshot) {
     const sessionId = snapshot.selectedSessionId;
+    const child = selectedAgent(snapshot);
+    if (child && terminalAgentStatus(child.status))
+        return undefined;
     // An approval blocks the run until the reader acts, so it outranks everything
     // else: nothing will move until it is answered.
     const approval = Object.values(snapshot.kernel.approvals)
@@ -2620,8 +2745,7 @@ function currentRunPhase(snapshot) {
         return { key: `approval:${approval.id}`, kind: "approval", label: t("等待你批准 {capability}", { capability: approval.capability }) };
     }
     const session = snapshot.kernel.sessions[sessionId];
-    const child = selectedAgent(snapshot);
-    const running = (session?.status ?? child?.status) === "running";
+    const running = (child?.status ?? session?.status) === "running";
     if (!running)
         return undefined;
     // The run itself is an activity too, but it is what the line describes, not a

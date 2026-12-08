@@ -232,6 +232,10 @@ test("desktop command mapping fixes session, resource root, and child ceiling", 
     payload: {},
     sessionId: "session-1",
   });
+  assert.deepEqual(toProtocolInvocation(decodeDesktopCommand({ action: "agent.delete", agentId: "child-1" }), paths), {
+    type: "agent.delete", payload: { agentId: "child-1" },
+  });
+  assert.throws(() => decodeDesktopCommand({ action: "agent.delete", agentId: "child-1", path: "/arbitrary" }), /unknown|unexpected/i);
   const spawn = toProtocolInvocation({ action: "agent.spawn", objective: "bounded work", parentId: "session-1" }, paths);
   assert.equal(spawn.type, "agent.spawn");
   assert.deepEqual(spawn.payload["workspaceMode"], "shared-read");
@@ -284,6 +288,9 @@ test("desktop validates snapshots, hello frames, event types, and JSON bounds", 
     /kind must be text or thinking/,
   );
   assert.throws(() => validateEventEnvelope({ ...event, type: "renderer.eval" }), /not allowlisted/);
+  const deleted = { ...event, durable: true, type: "session.closed", payload: { deletedAgentId: "child-1", sessionId: "agent:child-1", revision: 4 } };
+  assert.deepEqual(validateEventEnvelope(deleted), deleted);
+  assert.throws(() => validateEventEnvelope({ ...deleted, payload: { ...deleted.payload, sessionId: "main" } }), /does not match sessionId/);
   assert.throws(() => validateKernelState({ ...snapshot, arbitrary: true }), /unknown fields/);
   const nested: unknown[] = [];
   let cursor = nested;

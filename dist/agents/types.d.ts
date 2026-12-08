@@ -29,6 +29,11 @@ export interface AgentRecord {
     result?: AgentResult;
     error?: string;
 }
+export interface AgentDeletion {
+    deleted: true;
+    agentId: string;
+    sessionId: string;
+}
 export interface AgentMessage {
     version: 1;
     id: string;

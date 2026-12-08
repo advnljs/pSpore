@@ -1,5 +1,19 @@
 # Overall Progress
 
+## 2026-12-08 08:38 CST — 0.1.74 发布源码准备
+
+- 从公开主分支纳入已验收的桌面子任务管理、工作区计数和宽屏布局。同步 `package.json`、`package-lock.json` 与 `src/version.ts`，重新生成 `dist/`。除版本声明外，产品源码、回归测试和构建结果与原验收提交一致。
+- macOS 上类型检查、构建和 30 项定向用例通过，构建后的 CLI 报告 `0.1.74`。真实 Daemon 测试需要 Linux `/proc`，发行提交的完整检查、桌面验收与公开发布待完成。
+
+## 2026-12-07 17:45 CST — 桌面子任务管理、运行计数与宽屏对话
+
+- 已结束的子任务可从会话列表单独删除，支持键盘操作、取消和确认。Daemon 从运行时记录核实子任务的会话文件。双客户端集成测试确认父会话已收到的结果、父会话文件和兄弟任务文件得到保留；兄弟任务可继续工作并正常向父会话交付结果。
+- 工作区分别显示当前执行数和自动化运行的活跃数/总数。Linux Electron 原生交互测试中，一个根会话、一个子任务和一次自动化依次结束，当前执行数从 3 依次降至 0。
+- 对话正文、工具卡及输入框按中央面板对齐。Linux Electron 两侧栏展开时，1920×1080 下正文由 800 px 增至 1171 px（面板宽 1232 px），2560×1390 下增至 1796 px（面板宽 1872 px）。另检查了侧栏收起、空会话、长代码、表格和横向滚动。测试使用合成内容。
+- 长历史复核覆盖 1008 条消息。虚拟列表重新测量行高后，绝对滚动位置可变化数百像素，同时第一条可见消息的内容和位置保持稳定。桌面冒烟测试改为核对可见消息及其相对偏移，并验证用户回到末尾后能继续看到新输出。
+- 主要文件：`src/agents/agent-manager.ts`、`src/application/agent-application.ts`、`src/sessions/session-catalog.ts`、`src/ui/shared/`、`src/desktop/`、`scripts/electron-smoke.mjs`、`test/desktop/task-controls.mjs` 和 `test/integration/desktop-agent-deletion.test.ts`。
+- 最终验证：隔离 Linux 上 `npm run check` 通过（477 通过、13 跳过、0 失败），`npm run test:electron` 通过。1920×1080 子任务原生键鼠流程另连续通过 3 次，涵盖任务已结束、底层会话仍在收尾的过渡状态。宽屏和常规布局共通过 26 项检查。49 份有变动的构建产物与 Linux 构建逐份 SHA-256 一致。
+
 ## 2026-12-07 10:50 CST — 0.1.73 公开发布并完成实装
 
 - 正式标签 `v0.1.73` 指向 `c915291`。Linux x64 与 ARM64 的 `npm run check` 均为 469 项通过、14 项按环境跳过。Linux ARM64 原生 Electron 以 1920 × 1080 核对两行顺序与预览回退，Windows 构建通过解压运行、CLI 和覆盖升级检查。 [主分支检查](https://github.com/advnljs/pSpore/actions/runs/47735606428) · [ARM64 桌面验收](https://github.com/advnljs/pSpore/actions/runs/47735606538)

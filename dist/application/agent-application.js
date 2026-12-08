@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { previewArticleEdits } from "../articles/edits.js";
 import { MAX_ARTICLE_CHARS } from "../articles/store.js";
+import { AgentDeleteError } from "../agents/agent-manager.js";
 import { CommandError } from "../protocol/errors.js";
 import { MAX_PUBLISHED_STRING_CHARS } from "../protocol/limits.js";
 /**
@@ -54,6 +55,7 @@ export class AgentApplication {
     #onError;
     #sessions = new Set();
     #rootSessions = new Map();
+    #childTranscripts = new Map();
     #deletingSessions = new Set();
     #unsubscribers = new Map();
     #sessionTails = new Map();
@@ -313,6 +315,18 @@ export class AgentApplication {
             case "agent.cancel": {
                 const payload = exactPayload(command.payload, ["agentId", "reason"], command.type);
                 return this.#requireAgents().cancel(nonEmptyString(payload["agentId"], "payload.agentId"), optionalString(payload["reason"], "payload.reason"));
+            }
+            case "agent.delete": {
+                const payload = exactPayload(command.payload, ["agentId"], command.type);
+                const agentId = nonEmptyString(payload["agentId"], "payload.agentId");
+                try {
+                    return await this.#requireAgents().delete(agentId);
+                }
+                catch (error) {
+                    if (error instanceof AgentDeleteError)
+                        throw new CommandError(error.code, error.message);
+                    throw error;
+                }
             }
             case "mcp.servers":
                 exactPayload(command.payload, [], command.type);
@@ -587,7 +601,14 @@ export class AgentApplication {
         });
     }
     async createAgentSession(sessionId, cwd, authorization) {
-        await this.#serializeSession(sessionId, async () => this.#ensureSession(sessionId, cwd, authorization));
+        await this.#serializeSession(sessionId, async () => {
+            await this.#ensureSession(sessionId, cwd, authorization);
+            const { sessionFile } = this.#runtime.snapshot(sessionId);
+            if (sessionFile) {
+                const path = await this.#sessionCatalog.resolveTranscript(sessionFile);
+                this.#childTranscripts.set(sessionId, { path, closed: false });
+            }
+        });
     }
     hasAgentSession(sessionId) {
         return this.#sessions.has(sessionId) && !this.#deletingSessions.has(sessionId);
@@ -635,7 +656,28 @@ export class AgentApplication {
         return this.#runtime.subscribe(sessionId, sink);
     }
     async closeAgentSession(sessionId) {
+        if (!this.#sessions.has(sessionId))
+            return;
         await this.#disposeSession(sessionId);
+        const transcript = this.#childTranscripts.get(sessionId);
+        if (transcript)
+            transcript.closed = true;
+    }
+    async deleteAgentSession(sessionId) {
+        await this.#serializeSession(sessionId, async () => {
+            if (this.#sessions.has(sessionId))
+                throw new Error("Child task session is still attached");
+            const transcript = this.#childTranscripts.get(sessionId);
+            if (!transcript)
+                return;
+            if (!transcript.closed)
+                throw new Error("Child task transcript is still open");
+            if ([...this.#childTranscripts].some(([owner, other]) => owner !== sessionId && other.path === transcript.path)) {
+                throw new Error("Child task transcript is shared with another task");
+            }
+            await this.#sessionCatalog.removeChildTranscript(transcript.path);
+            this.#childTranscripts.delete(sessionId);
+        });
     }
     async dispose() {
         await Promise.allSettled([...this.#sessionTails.values()]);

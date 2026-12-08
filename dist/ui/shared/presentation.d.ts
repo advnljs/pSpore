@@ -18,6 +18,7 @@ export interface SessionListItem {
 export interface KernelMetrics {
     sessions: number;
     runningSessions: number;
+    runningTasks: number;
     pendingApprovals: number;
     runs: number;
     activeRuns: number;

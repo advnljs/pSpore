@@ -480,6 +480,40 @@ kbd {
 .session-pin-mark { flex: none; font-size: 10px; }
 .session-row:has(.session-delete:not(:disabled)):is(:hover, :focus-within, .arming) .session-status-mark { display: none; }
 .session-row:has(.session-delete:not(:disabled)):is(:hover, :focus-within, .arming) .session-item { padding-right: 90px; }
+.session-row:has(.agent-row-options) .session-item { padding-right: 38px; }
+.agent-row-options { position: absolute; top: 50%; right: 7px; transform: translateY(-50%); }
+.agent-options-trigger,
+.agent-options-delete {
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-soft);
+  cursor: pointer;
+}
+.agent-options-trigger { width: 25px; height: 26px; font-size: 17px; line-height: 1; }
+.agent-options-trigger:hover,
+.agent-options-delete:hover { background: var(--surface-hover); }
+.agent-options-trigger:focus-visible,
+.agent-options-delete:focus-visible { outline: 2px solid var(--accent); }
+.agent-options-menu {
+  inset: auto;
+  position-area: block-end span-inline-start;
+  position-try-fallbacks: flip-block;
+  margin: 4px 0;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 18%);
+}
+.agent-options-delete { min-height: 30px; padding: 4px 10px; white-space: nowrap; color: var(--rust); }
+#agent-delete-label { font-size: 16px; }
+#agent-delete-description {
+  max-height: min(40vh, 16rem);
+  margin: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
 .session-rename-dialog {
   width: min(420px, calc(100% - 32px));
   padding: 22px;
@@ -595,8 +629,8 @@ select {
    whole message — set the conversation's minimum width, so beside the document
    it stopped shrinking and was clipped under it instead. The inline-size
    container lets the paddings below follow the column rather than the window. */
-.conversation { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; container-type: inline-size; }
-.conversation-header { display: flex; flex-direction: column; align-items: stretch; gap: 0; padding: 17px 24px 15px; border-bottom: 1px solid var(--border-soft); }
+.conversation { --conversation-gutter: clamp(18px, 2cqi, 32px); display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; container-type: inline-size; }
+.conversation-header { display: flex; flex-direction: column; align-items: stretch; gap: 0; padding: 17px var(--conversation-gutter) 15px; border-bottom: 1px solid var(--border-soft); }
 .conversation-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; min-width: 0; }
 /* The title takes the room the status controls leave. A percentage cap on the
    heading itself resolved against its own content width, so every title lost
@@ -622,7 +656,7 @@ select {
 .status-chip.running { border-color: color-mix(in srgb, var(--live) 38%, var(--border)); color: var(--live); background: var(--live-soft); }
 .status-chip.failed { border-color: color-mix(in srgb, var(--rust) 38%, var(--border)); color: var(--rust); background: var(--rust-soft); }
 
-.transcript { min-height: 0; overflow: auto; padding: 32px min(clamp(24px, 4vw, 72px), max(18px, 6cqi)) 36px; scroll-behavior: auto; scroll-padding-block: 24px; }
+.transcript { min-height: 0; overflow: auto; padding: 32px var(--conversation-gutter) 36px; scrollbar-gutter: stable; scroll-behavior: auto; scroll-padding-block: 24px; }
 .virtual-spacer { width: 1px; min-height: 0; margin: 0 auto; pointer-events: none; }
 .empty-transcript { min-height: 100%; display: grid; place-items: center; color: var(--muted); }
 .empty-transcript > div { max-width: 520px; }
@@ -647,7 +681,7 @@ select {
 .transcript-suggestions button::before { content: "›"; color: var(--accent); font: 600 15px/1 var(--font-mono); }
 .transcript-suggestions button:hover { color: var(--text); border-color: var(--border-strong); transform: translateY(-1px); box-shadow: var(--shadow-soft); }
 
-.message { max-width: 800px; margin: 0 auto 28px; }
+.message { min-width: 0; margin: 0 0 28px; }
 .message-meta { display: flex; align-items: center; gap: 9px; margin-bottom: 10px; color: var(--faint); font: 600 11px/1 var(--font-mono); text-transform: uppercase; letter-spacing: 0.13em; }
 .message-meta::after { content: ""; flex: 1 1 auto; height: 1px; background: var(--border-soft); }
 .message-meta .role-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); }
@@ -804,7 +838,7 @@ mark.session-find-hit.current { background: color-mix(in srgb, var(--accent) 36%
 .message .tool-call pre { border: 0; border-radius: 0; max-height: 280px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .stream-cursor { display: inline-block; width: 7px; height: 15px; margin-left: 4px; vertical-align: -2px; background: var(--accent); animation: blink 1s step-end infinite; }
 
-.composer-wrap { position: relative; min-width: 0; padding: 0 20px 16px; background: linear-gradient(180deg, transparent, var(--surface) 18%); }
+.composer-wrap { position: relative; min-width: 0; padding: 0 var(--conversation-gutter) 16px; background: linear-gradient(180deg, transparent, var(--surface) 18%); }
 .notice-line { height: 26px; padding: 5px 3px 0; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .message-queue { display: flex; flex-direction: column; gap: 5px; max-height: 142px; margin: 0 0 8px; overflow: auto; overscroll-behavior: contain; }
 /* Compact rows: three queued messages fit without the last one being clipped. */
@@ -1054,7 +1088,6 @@ mark.session-find-hit.current { background: color-mix(in srgb, var(--accent) 36%
   :root[data-inspector="closed"] .workspace-grid { grid-template-columns: 238px minmax(500px, 1fr); }
   .topbar { gap: 16px; }
   .topbar-metrics { gap: 14px; }
-  .transcript { padding-inline: min(clamp(24px, 3.5vw, 56px), max(18px, 6cqi)); }
 }
 
 @media (max-width: 1320px) {
@@ -1088,13 +1121,12 @@ mark.session-find-hit.current { background: color-mix(in srgb, var(--accent) 36%
     width: min(280px, calc(100% - 54px));
     box-shadow: var(--shadow-drawer);
   }
-  .conversation-header { padding-inline: 20px; }
 }
 
 @media (max-height: 780px) {
   .transcript { padding-block: 22px 28px; }
   .message { margin-bottom: 22px; }
-  .composer-wrap { padding: 0 14px 12px; }
+  .composer-wrap { padding-bottom: 12px; }
   .composer textarea { min-height: 52px; }
   .panel-header { padding-block: 15px 13px; }
   .settings-section { padding-block: 16px; }

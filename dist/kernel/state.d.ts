@@ -73,6 +73,10 @@ export type KernelEvent = (EventMetadata & {
     type: "agent.updated";
     agent: AgentRecord;
 }) | (EventMetadata & {
+    type: "agent.deleted";
+    agentId: string;
+    sessionId: string;
+}) | (EventMetadata & {
     type: "agent.message";
     message: AgentMessage;
 }) | (EventMetadata & {

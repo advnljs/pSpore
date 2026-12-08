@@ -292,7 +292,7 @@ p-spore notifications
 
 A child agent works on one bounded task, with its own budget and read access shared with its
 parent. You can message it while it works, wait for it, or cancel it along with any agents it
-started.
+started. In the desktop session list, open the **⋯** menu on a finished child task and choose **Delete child task**. Confirm to remove that task and its transcript. The parent keeps the result it received, and sibling tasks remain available.
 
 ```bash
 p-spore agent spawn "inspect the workspace API"

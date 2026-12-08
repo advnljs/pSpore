@@ -721,9 +721,7 @@ async function runSmoke(target, daemonBridge, outputDirectory, fixture) {
       scrollDistance: transcript ? transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight : -1,
       renderedMessages: document.querySelectorAll('#transcript > .message').length,
       authoritativeMessages: 1008,
-      historyBrowseRequestedTop: -1,
-      historyBrowseAfterIdleTop: -1,
-      historyBrowseAfterDeltaTop: -1,
+      historyBrowse: { requested: null, afterIdle: null, afterDelta: null },
       tailDistanceAfterReturn: -1,
       directQueueVisibleBeforeToolCompletion: ${directQueueVisibleBeforeToolCompletion},
       followUpQueueVisible: Boolean(document.querySelector('#message-queue [data-queue-mode="follow-up"]'))
@@ -820,15 +818,10 @@ async function runSmoke(target, daemonBridge, outputDirectory, fixture) {
     const mainImage = await target.webContents.capturePage();
     await writeFile(join(outputDirectory, "desktop-main-dark-1920x1080.png"), mainImage.toPNG(), { mode: 0o600 });
     if (fixture) {
-        mainVisual.historyBrowseRequestedTop = await target.webContents.executeJavaScript(`(() => {
-      const transcript = document.querySelector('#transcript');
-      if (!transcript) return -1;
-      transcript.scrollTop = Math.max(0, transcript.scrollHeight - transcript.clientHeight - Math.max(600, transcript.clientHeight));
-      transcript.dispatchEvent(new Event('scroll'));
-      return transcript.scrollTop;
-    })()`);
+        mainVisual.historyBrowse.requested = await captureHistoryBrowsePosition(target, true);
         await settlePaint();
-        mainVisual.historyBrowseAfterIdleTop = await target.webContents.executeJavaScript("document.querySelector('#transcript')?.scrollTop ?? -1");
+        mainVisual.historyBrowse.afterIdle = await captureHistoryBrowsePosition(target);
+        const historyBrowseDelta = "浏览历史期间的新输出不应抢走滚动位置。";
         sendFrame(target, {
             version: 1,
             kind: "delta",
@@ -838,16 +831,18 @@ async function runSmoke(target, daemonBridge, outputDirectory, fixture) {
             sessionId: "main",
             itemId: "smoke-item-1",
             channel: "text",
-            text: " 浏览历史期间的新输出不应抢走滚动位置。",
+            text: ` ${historyBrowseDelta}`,
         });
         await settlePaint();
-        mainVisual.historyBrowseAfterDeltaTop = await target.webContents.executeJavaScript("document.querySelector('#transcript')?.scrollTop ?? -1");
+        mainVisual.historyBrowse.afterDelta = await captureHistoryBrowsePosition(target);
         await target.webContents.executeJavaScript(`(() => {
       const transcript = document.querySelector('#transcript');
       if (!transcript) return;
       transcript.scrollTop = transcript.scrollHeight;
       transcript.dispatchEvent(new Event('scroll'));
     })()`);
+        await waitForRenderer(target, `Boolean(document.querySelector('.message.streaming .message-body')
+      ?.textContent.includes(${JSON.stringify(historyBrowseDelta)}))`, 5_000);
         await settlePaint();
         // Copying out of a conversation that is still being written. Every frame
         // used to rebuild the transcript, so a selection survived for one frame at
@@ -1410,14 +1405,7 @@ function assertSmokeReport(report, fixture) {
             failures.push("legacy composer mode controls are still visible");
         if (report.mainVisual.authoritativeMessages < 1_000 || report.mainVisual.renderedMessages >= 40)
             failures.push("long history was not virtualized");
-        if (report.mainVisual.historyBrowseRequestedTop <= 0)
-            failures.push("history scroll fixture did not move above the transcript tail");
-        if (Math.abs(report.mainVisual.historyBrowseAfterIdleTop - report.mainVisual.historyBrowseRequestedTop) > 64) {
-            failures.push("transcript snapped to the tail without a new message");
-        }
-        if (Math.abs(report.mainVisual.historyBrowseAfterDeltaTop - report.mainVisual.historyBrowseAfterIdleTop) > 64) {
-            failures.push("streaming output stole the history browsing position");
-        }
+        failures.push(...historyBrowseFailures(report.mainVisual.historyBrowse));
         if (report.mainVisual.tailDistanceAfterReturn < 0 || report.mainVisual.tailDistanceAfterReturn > 32) {
             failures.push("transcript did not resume tail following after returning to the bottom");
         }
@@ -1900,6 +1888,46 @@ function smokeEvent(seq, type, payload) {
 }
 async function settlePaint() {
     await new Promise((resolve) => setTimeout(resolve, 320));
+}
+async function captureHistoryBrowsePosition(target, scrollUp = false) {
+    return target.webContents.executeJavaScript(`(() => {
+    const transcript = document.querySelector('#transcript');
+    if (!transcript) return null;
+    if (${scrollUp}) {
+      transcript.scrollTop = Math.max(0, transcript.scrollHeight - transcript.clientHeight - Math.max(600, transcript.clientHeight));
+      transcript.dispatchEvent(new Event('scroll'));
+    }
+    const viewport = transcript.getBoundingClientRect();
+    const firstVisible = [...transcript.querySelectorAll(':scope > .message:not(.streaming)[data-virtual-key]')]
+      .find((row) => {
+        const rect = row.getBoundingClientRect();
+        return rect.bottom > viewport.top && rect.top < viewport.bottom;
+      });
+    return {
+      scrollTop: transcript.scrollTop,
+      tailDistance: transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight,
+      firstVisible: firstVisible ? {
+        key: firstVisible.dataset.virtualKey,
+        offset: firstVisible.getBoundingClientRect().top - viewport.top,
+      } : null,
+    };
+  })()`);
+}
+function historyBrowseFailures({ requested, afterIdle, afterDelta }) {
+    const failures = [];
+    // Measuring previously virtualized rows can shrink the spacer and move
+    // scrollTop. The first visible message should stay at the same visual offset.
+    const kept = (before, after) => before?.firstVisible && after?.firstVisible && after.tailDistance > 64
+        && before.firstVisible.key === after.firstVisible.key
+        && Math.abs(before.firstVisible.offset - after.firstVisible.offset) <= 4;
+    if (!requested?.firstVisible || requested.scrollTop <= 0 || requested.tailDistance <= 64) {
+        failures.push("history scroll fixture did not reach a visible message above the transcript tail");
+    }
+    if (!kept(requested, afterIdle))
+        failures.push("transcript lost the visible history anchor without a new message");
+    if (!kept(afterIdle, afterDelta))
+        failures.push("streaming output stole the visible history anchor");
+    return failures;
 }
 async function setRendererTheme(target, theme) {
     await target.webContents.executeJavaScript(`(() => {

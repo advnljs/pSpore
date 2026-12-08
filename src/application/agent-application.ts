@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 
 import { previewArticleEdits } from "../articles/edits.js";
 import { MAX_ARTICLE_CHARS, type ArticleStore } from "../articles/store.js";
-import type { AgentSessionHost } from "../agents/agent-manager.js";
-import type { AgentMessage, AgentMessageMode, AgentRecord, AgentSpawnRequest } from "../agents/types.js";
+import { AgentDeleteError, type AgentSessionHost } from "../agents/agent-manager.js";
+import type { AgentDeletion, AgentMessage, AgentMessageMode, AgentRecord, AgentSpawnRequest } from "../agents/types.js";
 import type { JobDefinition, RunBudget, RunRecord } from "../automation/types.js";
 import type {
   AgentRuntimePort,
@@ -83,6 +83,7 @@ export interface AgentControl {
   }): Promise<AgentMessage>;
   join(agentIds: readonly string[], timeoutMs: number, signal?: AbortSignal): Promise<AgentRecord[]>;
   cancel(agentId: string, reason?: string): Promise<AgentRecord>;
+  delete(agentId: string): Promise<AgentDeletion>;
   cancelChildren(parentId: string, reason: string): Promise<void>;
   sessionAvailable(sessionId: string): Promise<void>;
   list(): AgentRecord[];
@@ -160,6 +161,7 @@ export class AgentApplication implements AgentSessionHost {
   readonly #onError: (error: Error) => void;
   readonly #sessions = new Set<SessionId>();
   readonly #rootSessions = new Map<SessionId, RootSessionMetadata>();
+  readonly #childTranscripts = new Map<SessionId, { path: string; closed: boolean }>();
   readonly #deletingSessions = new Set<SessionId>();
   readonly #unsubscribers = new Map<SessionId, () => void>();
   readonly #sessionTails = new Map<SessionId, Promise<void>>();
@@ -418,6 +420,16 @@ export class AgentApplication implements AgentSessionHost {
           nonEmptyString(payload["agentId"], "payload.agentId"),
           optionalString(payload["reason"], "payload.reason"),
         );
+      }
+      case "agent.delete": {
+        const payload = exactPayload(command.payload, ["agentId"], command.type);
+        const agentId = nonEmptyString(payload["agentId"], "payload.agentId");
+        try {
+          return await this.#requireAgents().delete(agentId);
+        } catch (error) {
+          if (error instanceof AgentDeleteError) throw new CommandError(error.code, error.message);
+          throw error;
+        }
       }
       case "mcp.servers":
         exactPayload(command.payload, [], command.type);
@@ -697,7 +709,14 @@ export class AgentApplication implements AgentSessionHost {
     cwd: string,
     authorization: NonNullable<AgentSessionSpec["authorization"]>,
   ): Promise<void> {
-    await this.#serializeSession(sessionId, async () => this.#ensureSession(sessionId, cwd, authorization));
+    await this.#serializeSession(sessionId, async () => {
+      await this.#ensureSession(sessionId, cwd, authorization);
+      const { sessionFile } = this.#runtime.snapshot(sessionId);
+      if (sessionFile) {
+        const path = await this.#sessionCatalog.resolveTranscript(sessionFile);
+        this.#childTranscripts.set(sessionId, { path, closed: false });
+      }
+    });
   }
 
   hasAgentSession(sessionId: string): boolean {
@@ -749,7 +768,24 @@ export class AgentApplication implements AgentSessionHost {
   }
 
   async closeAgentSession(sessionId: string): Promise<void> {
+    if (!this.#sessions.has(sessionId)) return;
     await this.#disposeSession(sessionId);
+    const transcript = this.#childTranscripts.get(sessionId);
+    if (transcript) transcript.closed = true;
+  }
+
+  async deleteAgentSession(sessionId: string): Promise<void> {
+    await this.#serializeSession(sessionId, async () => {
+      if (this.#sessions.has(sessionId)) throw new Error("Child task session is still attached");
+      const transcript = this.#childTranscripts.get(sessionId);
+      if (!transcript) return;
+      if (!transcript.closed) throw new Error("Child task transcript is still open");
+      if ([...this.#childTranscripts].some(([owner, other]) => owner !== sessionId && other.path === transcript.path)) {
+        throw new Error("Child task transcript is shared with another task");
+      }
+      await this.#sessionCatalog.removeChildTranscript(transcript.path);
+      this.#childTranscripts.delete(sessionId);
+    });
   }
 
   async dispose(): Promise<void> {

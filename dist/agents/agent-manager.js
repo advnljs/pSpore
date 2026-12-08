@@ -15,6 +15,13 @@ const READ_ONLY_DENIED_CAPABILITIES = [
     "memory.write",
     "external.side_effect",
 ];
+export class AgentDeleteError extends Error {
+    code;
+    constructor(code, message) {
+        super(message);
+        this.code = code;
+    }
+}
 class AgentBudgetError extends Error {
     constructor(message) {
         super(message);
@@ -31,11 +38,13 @@ export class AgentManager {
     #clock;
     #idFactory;
     #onAgent;
+    #onDeleted;
     #onMessage;
     #onError;
     #agents = new Map();
     #roots = new Map();
     #active = new Map();
+    #deletions = new Map();
     #deferred = new Map();
     #queue = [];
     #recipientSequences = new Map();
@@ -60,6 +69,7 @@ export class AgentManager {
         this.#clock = options.clock ?? (() => new Date());
         this.#idFactory = options.idFactory ?? randomUUID;
         this.#onAgent = options.onAgent;
+        this.#onDeleted = options.onDeleted;
         this.#onMessage = options.onMessage;
         this.#onError = options.onError;
     }
@@ -74,6 +84,7 @@ export class AgentManager {
         this.#roots.set(input.id, {
             id: input.id,
             budget: structuredClone(budget),
+            spawnedChildren: 0,
             ...(input.jobId === undefined ? {} : { jobId: input.jobId }),
             agentPath: [...(input.agentPath ?? [input.id])],
         });
@@ -91,6 +102,7 @@ export class AgentManager {
         return [...this.#agents.values()].find((agent) => agent.sessionId === sessionId)?.id ?? sessionId;
     }
     async spawn(input) {
+        const cwd = await this.#canonicalWorkspaceDirectory(input.cwd);
         if (this.#stopping)
             throw new Error("Agent manager is stopping");
         const parent = this.#parentContext(input.parentId);
@@ -104,11 +116,9 @@ export class AgentManager {
             throw new Error(`Parent ${input.parentId} active child limit is exhausted`);
         }
         const root = this.#rootContext(parent.rootId);
-        const rootChildren = this.list().filter((agent) => agent.rootId === root.id).length;
-        if (rootChildren >= root.budget.maxChildren)
+        if (root.spawnedChildren >= root.budget.maxChildren)
             throw new Error(`Root ${root.id} child budget is exhausted`);
         assertBudgetWithin(input.budget, root.budget, `root ${root.id}`);
-        const cwd = await this.#canonicalWorkspaceDirectory(input.cwd);
         const id = this.#idFactory();
         if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id))
             throw new Error(`Generated agent id is invalid: ${id}`);
@@ -127,6 +137,7 @@ export class AgentManager {
             createdAt: this.#clock().toISOString(),
         };
         this.#agents.set(id, record);
+        root.spawnedChildren += 1;
         this.#deferred.set(id, deferredRecord());
         this.#queue.push(id);
         this.#publishAgent(record);
@@ -196,6 +207,45 @@ export class AgentManager {
             this.#queue.splice(queueIndex, 1);
         return this.#finish(record, "cancelled", { summary: reason, error: reason, counters: emptyCounters() });
     }
+    async delete(agentId) {
+        const previous = this.#deletions.get(agentId);
+        if (previous)
+            return previous;
+        if (this.#stopping)
+            throw new Error("Agent manager is stopping");
+        const agent = this.#agents.get(agentId);
+        if (!agent)
+            throw new AgentDeleteError("agent_not_found", `Unknown agent: ${agentId}`);
+        if (!TERMINAL.has(agent.status)) {
+            throw new AgentDeleteError("agent_active", "Wait for the child task to finish or cancel it before deleting it.");
+        }
+        if ([...this.#agents.values()].some((child) => child.id !== agentId &&
+            (!TERMINAL.has(child.status) || this.#active.has(child.id)) && this.#ancestry(child.id).includes(agentId))) {
+            throw new AgentDeleteError("agent_active", "Wait for the task's active descendants to finish or cancel them before deleting it.");
+        }
+        const operation = Promise.resolve().then(async () => {
+            // A terminal status is published before the final delivery and runtime close.
+            await this.#active.get(agentId)?.completion;
+            await this.#mailboxTails.get(agentId);
+            await this.#host.deleteAgentSession(agent.sessionId);
+            this.#agents.delete(agentId);
+            this.#deferred.delete(agentId);
+            this.#mailboxes.delete(agentId);
+            this.#recipientSequences.delete(agentId);
+            for (let index = this.#messageHistory.length - 1; index >= 0; index--) {
+                const message = this.#messageHistory[index];
+                if (message?.senderId === agentId || message?.recipientId === agentId)
+                    this.#messageHistory.splice(index, 1);
+            }
+            const deletion = { deleted: true, agentId, sessionId: agent.sessionId };
+            await this.#onDeleted?.(deletion);
+            return deletion;
+        }).finally(() => {
+            this.#deletions.delete(agentId);
+        });
+        this.#deletions.set(agentId, operation);
+        return operation;
+    }
     async cancelChildren(parentId, reason) {
         const children = this.list().filter((agent) => agent.parentId === parentId && !TERMINAL.has(agent.status));
         await Promise.all(children.map(async (agent) => this.cancel(agent.id, reason)));
@@ -214,11 +264,13 @@ export class AgentManager {
     async stop() {
         if (this.#stopping) {
             await Promise.allSettled([...this.#active.values()].map((active) => active.completion));
+            await Promise.allSettled(this.#deletions.values());
             return;
         }
         this.#stopping = true;
         const pending = this.list().filter((agent) => !TERMINAL.has(agent.status));
         await Promise.allSettled(pending.map(async (agent) => this.cancel(agent.id, "agent manager shutdown")));
+        await Promise.allSettled(this.#deletions.values());
     }
     #pump() {
         if (this.#stopping)
@@ -366,7 +418,7 @@ export class AgentManager {
             return existing;
         if (id !== "main")
             throw new Error(`Unknown agent parent/root: ${id}`);
-        const root = { id, budget: structuredClone(this.#defaultRootBudget), agentPath: ["main"] };
+        const root = { id, budget: structuredClone(this.#defaultRootBudget), spawnedChildren: 0, agentPath: ["main"] };
         this.#roots.set(id, root);
         return root;
     }
@@ -388,6 +440,8 @@ export class AgentManager {
         return sender.parentId;
     }
     #assertMessageRoute(senderId, recipientId) {
+        if (this.#deletions.has(senderId) || this.#deletions.has(recipientId))
+            throw new Error("Child task is being deleted");
         if (senderId === "user") {
             const recipient = this.#agents.get(recipientId);
             if (recipientId !== "main" && !recipient)

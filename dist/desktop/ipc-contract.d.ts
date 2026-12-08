@@ -212,6 +212,9 @@ export type DesktopCommand = {
     action: "agent.cancel";
     agentId: string;
 } | {
+    action: "agent.delete";
+    agentId: string;
+} | {
     action: "mcp.servers";
 } | {
     action: "mcp.tools";

@@ -376,6 +376,9 @@ export class PsporeDaemon {
         clock,
         idFactory,
         onAgent: (agent) => emit({ type: "agent.updated", agent }),
+        onDeleted: async ({ agentId, sessionId }) => {
+          await kernel.dispatch(event({ type: "agent.deleted", agentId, sessionId }));
+        },
         onMessage: (message) => emit({ type: "agent.message", message }),
         onError: (error) => void markDegraded(kernel, event, error),
       });

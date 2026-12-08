@@ -93,6 +93,10 @@ try {
   if (await exists(join(ownedHome, "run", "daemon.sock")) || await exists(join(ownedHome, "run", "endpoint.json"))) {
     throw new Error("Electron-owned daemon did not clean up its runtime files on exit");
   }
+  await run("xvfb-run", [
+    "-a", "-s", "-screen 0 2048x1200x24", process.execPath,
+    join(root, "test", "desktop", "task-controls.mjs"), "--compiled-dir", join(root, "dist"),
+  ], electronTimeoutMs);
   process.stdout.write(
     `Electron 43 smoke passed: 1920x1080, 1440x900 and 1180x720 desktop layouts, clickable assistant file/directory paths, path-only drop references, dark/light themes, settings, typography, the document panel with its version diff, four exports and a draggable split that survives reopen and window resize, owned/external daemon, reconnect and IPC allowlist verified.\n`,
   );

@@ -20,6 +20,7 @@ export interface SessionListItem {
 export interface KernelMetrics {
   sessions: number;
   runningSessions: number;
+  runningTasks: number;
   pendingApprovals: number;
   runs: number;
   activeRuns: number;
@@ -88,7 +89,7 @@ function agentListItem(agent: AgentRecord, kernel: KernelState, selectedSessionI
       id: agent.id,
       sessionId: agent.sessionId,
       ...(agent.objective ? { summary: agent.objective } : {}),
-      status: session?.status ?? agent.status,
+      status: agent.status,
       depth: Math.min(agent.depth, 5),
       selected: selectedSessionId === agent.sessionId,
       active: Boolean(session),
@@ -98,12 +99,24 @@ function agentListItem(agent: AgentRecord, kernel: KernelState, selectedSessionI
 
 export function kernelMetrics(kernel: KernelState): KernelMetrics {
   const sessions = Object.values(kernel.sessions);
+  const agents = Object.values(kernel.agents);
   const runs = Object.values(kernel.runs);
+  const childSessions = new Set(agents.map(({ sessionId }) => sessionId));
+  const automationSessions = new Set(runs.map(({ id }) => `run:${id}`));
+  // The child and automation runtime views belong to their execution records.
+  const runningRoots = sessions.filter((session) => {
+    const { sessionId } = session;
+    const root = session.rootSession || (!sessionId.startsWith("agent:") && !sessionId.startsWith("run:"));
+    return root && !childSessions.has(sessionId) && !automationSessions.has(sessionId)
+      && (session.status === "running" || session.compaction?.status === "running");
+  }).length;
   const mcpServers = Object.values(kernel.mcpServers);
   const resources = Object.values(kernel.resources);
   return {
     sessions: sessions.length,
     runningSessions: sessions.filter((session) => session.status === "running").length,
+    runningTasks: runningRoots + agents.filter(({ status }) => status === "running").length
+      + runs.filter(({ status }) => status === "running").length,
     pendingApprovals: Object.keys(kernel.approvals).length,
     runs: runs.length,
     activeRuns: runs.filter((run) => run.status === "queued" || run.status === "running").length,

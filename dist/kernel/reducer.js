@@ -70,6 +70,17 @@ export function reduceKernel(state, event) {
             const next = changed(state, { ...state, agents: { ...state.agents, [agent.id]: agent } });
             return broadcast(next, event, "agent.updated", { agent, revision: next.revision }, true);
         }
+        case "agent.deleted": {
+            const { agentId, sessionId } = event;
+            const agents = { ...state.agents };
+            const sessions = { ...state.sessions };
+            delete agents[agentId];
+            delete sessions[sessionId];
+            const agentMessages = state.agentMessages.filter((message) => message.senderId !== agentId && message.recipientId !== agentId);
+            const next = changed(state, { ...state, agents, sessions, agentMessages });
+            // Old desktops recognize session.closed and can still refresh their task list.
+            return broadcast(next, event, "session.closed", { sessionId, deletedAgentId: agentId, revision: next.revision }, true);
+        }
         case "agent.message": {
             const message = structuredClone(event.message);
             const next = changed(state, { ...state, agentMessages: [...state.agentMessages, message].slice(-500) });

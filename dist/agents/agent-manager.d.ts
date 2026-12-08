@@ -1,6 +1,6 @@
 import type { RunBudget } from "../automation/types.js";
 import type { AgentSessionSpec, SessionView, RuntimeEvent } from "../domain/runtime.js";
-import type { AgentMessage, AgentMessageMode, AgentRecord, AgentSpawnRequest } from "./types.js";
+import type { AgentDeletion, AgentMessage, AgentMessageMode, AgentRecord, AgentSpawnRequest } from "./types.js";
 export interface AgentSessionHost {
     createAgentSession(sessionId: string, cwd: string, authorization: NonNullable<AgentSessionSpec["authorization"]>): Promise<void>;
     hasAgentSession(sessionId: string): boolean;
@@ -11,6 +11,7 @@ export interface AgentSessionHost {
     snapshotAgentSession(sessionId: string): SessionView;
     subscribeAgentSession(sessionId: string, sink: (event: RuntimeEvent) => void): () => void;
     closeAgentSession(sessionId: string): Promise<void>;
+    deleteAgentSession(sessionId: string): Promise<void>;
 }
 export interface AgentManagerOptions {
     workspaceRoot: string;
@@ -22,8 +23,13 @@ export interface AgentManagerOptions {
     clock?: () => Date;
     idFactory?: () => string;
     onAgent?: (agent: AgentRecord) => void;
+    onDeleted?: (deletion: AgentDeletion) => void | Promise<void>;
     onMessage?: (message: AgentMessage) => void;
     onError?: (error: Error) => void;
+}
+export declare class AgentDeleteError extends Error {
+    readonly code: "agent_active" | "agent_not_found";
+    constructor(code: "agent_active" | "agent_not_found", message: string);
 }
 export declare class AgentManager {
     #private;
@@ -48,6 +54,7 @@ export declare class AgentManager {
     }): Promise<AgentMessage>;
     join(agentIds: readonly string[], timeoutMs: number, signal?: AbortSignal): Promise<AgentRecord[]>;
     cancel(agentId: string, reason?: string): Promise<AgentRecord>;
+    delete(agentId: string): Promise<AgentDeletion>;
     cancelChildren(parentId: string, reason: string): Promise<void>;
     sessionAvailable(sessionId: string): Promise<void>;
     list(): AgentRecord[];

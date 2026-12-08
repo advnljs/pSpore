@@ -206,13 +206,21 @@ export function applyProtocolEvent(current: ProtocolUiState, event: EventEnvelop
   }
   if (event.type === "session.closed" && typeof payload["sessionId"] === "string") {
     const sessionId = payload["sessionId"];
+    const deleted = payload["deletedAgentId"];
+    const deletedAgentId = typeof deleted === "string" && sessionId === `agent:${deleted}` ? deleted : undefined;
     // Stopping disposes every runtime via session.closed, including persisted
     // conversations. Keep their last views and selection until the next hello.
-    const sessions = shuttingDown(kernel.daemon.phase) ? kernel.sessions : withoutSession(kernel.sessions, sessionId);
+    const sessions = !deletedAgentId && shuttingDown(kernel.daemon.phase) ? kernel.sessions : withoutSession(kernel.sessions, sessionId);
     streamingText = withoutSession(streamingText, sessionId);
     streamingThinking = withoutSession(streamingThinking, sessionId);
     streamingItems = withoutSession(streamingItems, sessionId);
-    kernel = { ...kernel, revision: numericRevision(payload, kernel.revision), sessions };
+    kernel = {
+      ...kernel, revision: numericRevision(payload, kernel.revision), sessions,
+      ...(deletedAgentId === undefined ? {} : {
+        agents: withoutSession(kernel.agents, deletedAgentId),
+        agentMessages: kernel.agentMessages.filter((message) => message.senderId !== deletedAgentId && message.recipientId !== deletedAgentId),
+      }),
+    };
   }
   const streamSessionId = typeof payload["sessionId"] === "string" ? payload["sessionId"] : undefined;
   if (event.type === "transcript.item.started" && streamSessionId) {

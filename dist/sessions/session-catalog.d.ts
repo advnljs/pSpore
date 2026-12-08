@@ -37,6 +37,7 @@ export declare class SessionCatalog {
         record: RootSessionRecord;
         transcriptRemoved: boolean;
     } | undefined>;
+    removeChildTranscript(path: string): Promise<void>;
     touch(id: string, options?: {
         prompt?: string;
         sessionFile?: string;
@@ -47,5 +48,6 @@ export declare class SessionCatalog {
     } | {
         pinned: boolean;
     }): Promise<RootSessionRecord | undefined>;
+    resolveTranscript(path: string): Promise<string>;
 }
 //# sourceMappingURL=session-catalog.d.ts.map

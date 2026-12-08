@@ -5,6 +5,7 @@ import { initialKernelState } from "../../src/kernel/state.js";
 import { createDesktopSmokeState } from "../../src/desktop/smoke-fixture.js";
 import { canRestoreComposerTarget, CONNECTION_SETTLE_MS, DesktopStore } from "../../src/desktop/renderer/store.js";
 import type { DesktopBootstrap, DesktopFrame } from "../../src/desktop/ipc-contract.js";
+import { kernelMetrics, presentSessions } from "../../src/ui/shared/presentation.js";
 
 test("desktop store applies authoritative snapshot and coalesced deltas in sequence", () => {
   const store = new DesktopStore();
@@ -154,6 +155,78 @@ test("language reload selection accepts the original transcript through disconne
   assert.equal(store.snapshot().selectedSessionId, "main");
   assert.equal(store.restoreComposerTarget(owner), false);
   assert.equal(store.restoreComposerTarget({ sessionId: "main", upstreamSessionId: "removed-main" }), false);
+});
+
+test("running task metrics count execution records and preserve the automation ledger totals", () => {
+  const initial = createDesktopSmokeState(initialKernelState(), false);
+  const parent = initial.sessions["main"]!;
+  const agent = Object.values(initial.agents)[0]!;
+  const run = Object.values(initial.runs).find(({ status }) => status === "running")!;
+  const kernel = {
+    ...initial,
+    sessions: {
+      main: { ...parent, status: "running" as const },
+      [agent.sessionId]: { ...parent, sessionId: agent.sessionId, status: "idle" as const },
+      [`run:${run.id}`]: { ...parent, sessionId: `run:${run.id}`, status: "running" as const },
+      "agent:orphan": { ...initial.sessions[agent.sessionId]!, sessionId: "agent:orphan", status: "running" as const },
+    },
+    agents: { [agent.id]: { ...agent, status: "running" as const }, queued: { ...agent, id: "queued", status: "queued" as const } },
+    runs: { ...initial.runs, queued: { ...run, id: "queued", status: "queued" as const } },
+  };
+  assert.equal(kernelMetrics(kernel).runningTasks, 3);
+  assert.equal(kernelMetrics(kernel).activeRuns, 2);
+  assert.equal(kernelMetrics(kernel).runs, 3);
+  const compacting = {
+    ...parent, status: "idle" as const,
+    compaction: { id: "manual", status: "running" as const, reason: "manual", startedAt: "2026-08-10T08:30:00.000Z" },
+  };
+  assert.equal(kernelMetrics({ ...kernel, sessions: { ...kernel.sessions, main: compacting } }).runningTasks, 3);
+});
+
+test("the child row shows its lifecycle status until the backing runtime finishes closing", () => {
+  const initial = createDesktopSmokeState(initialKernelState(), false);
+  const child = Object.values(initial.agents)[0]!;
+  const session = initial.sessions[child.sessionId]!;
+  const kernel = { ...initial, sessions: { ...initial.sessions, [child.sessionId]: { ...session, status: "running" as const } },
+    agents: { ...initial.agents, [child.id]: { ...child, status: "succeeded" as const } } };
+  const row = presentSessions(kernel, child.sessionId).find(({ id }) => id === child.id);
+  assert.equal(row?.status, "succeeded");
+  assert.equal(row?.selected, true);
+  assert.equal(row?.active, true);
+});
+
+test("removing an agent returns a selected child to its parent and leaves other selections intact", () => {
+  const store = new DesktopStore();
+  const initial = createDesktopSmokeState(initialKernelState(), false);
+  const main = initial.sessions["main"]!;
+  const child = Object.values(initial.agents)[0]!;
+  const parent = { ...main, sessionId: "session-later" };
+  const selected = { ...child, rootId: parent.sessionId, parentId: parent.sessionId };
+  const sibling = { ...selected, id: "fixture-sibling", sessionId: "agent:fixture-sibling" };
+  const third = { ...selected, id: "fixture-third", sessionId: "agent:fixture-third" };
+  const snapshot = {
+    ...initial,
+    sessions: { ...initial.sessions, [parent.sessionId]: parent, [sibling.sessionId]: { ...main, sessionId: sibling.sessionId },
+      [third.sessionId]: { ...main, sessionId: third.sessionId } },
+    agents: { [selected.id]: selected, [sibling.id]: sibling, [third.id]: third },
+  };
+  store.applyFrame({ version: 1, kind: "snapshot", snapshot, cursors: { stream: 1 } });
+  store.selectSession(selected.sessionId);
+  store.applyFrame(eventFrame(2, "session.closed", { deletedAgentId: sibling.id, sessionId: sibling.sessionId, revision: 43 }));
+  assert.equal(store.snapshot().selectedSessionId, selected.sessionId);
+  assert.equal(store.snapshot().kernel.agents[sibling.id], undefined);
+  store.applyFrame(eventFrame(3, "session.closed", { sessionId: selected.sessionId, revision: 44 }));
+  assert.equal(store.snapshot().selectedSessionId, parent.sessionId);
+  assert.ok(store.snapshot().kernel.agents[selected.id], "The runtime can end without deleting the child task.");
+  store.applyFrame(eventFrame(4, "session.closed", { deletedAgentId: selected.id, sessionId: selected.sessionId, revision: 45 }));
+  assert.equal(store.snapshot().selectedSessionId, parent.sessionId);
+  assert.ok(store.snapshot().kernel.agents[third.id]);
+  assert.ok(store.snapshot().kernel.sessions[third.sessionId]);
+  assert.ok(store.snapshot().kernel.sessions[parent.sessionId]);
+
+  store.selectSession(third.sessionId);
+  store.applyFrame(eventFrame(5, "session.closed", { deletedAgentId: third.id, sessionId: third.sessionId, revision: 46 }));
+  assert.equal(store.snapshot().selectedSessionId, parent.sessionId);
 });
 
 function eventFrame(seq: number, type: string, payload: Record<string, unknown>): DesktopFrame {

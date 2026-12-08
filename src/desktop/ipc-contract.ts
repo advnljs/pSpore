@@ -167,6 +167,7 @@ export type DesktopCommand =
   | { action: "agent.send"; agentId: string; message: string; mode: "steer" | "follow_up" | "next" }
   | { action: "agent.join"; agentIds: string[] }
   | { action: "agent.cancel"; agentId: string }
+  | { action: "agent.delete"; agentId: string }
   | { action: "mcp.servers" }
   | { action: "mcp.tools" }
   | { action: "tools.list" }
@@ -381,8 +382,9 @@ export function decodeDesktopCommand(value: unknown): DesktopCommand {
       exactKeys(input, ["action", "agentIds"], action);
       return { action, agentIds: identifierArray(input["agentIds"], "agent.join.agentIds", 32) };
     case "agent.cancel":
+    case "agent.delete":
       exactKeys(input, ["action", "agentId"], action);
-      return { action, agentId: identifier(input["agentId"], "agent.cancel.agentId") };
+      return { action, agentId: identifier(input["agentId"], `${action}.agentId`) };
     case "mcp.discover":
     case "mcp.ping":
       exactKeys(input, ["action", "serverId"], action);
@@ -532,6 +534,8 @@ export function toProtocolInvocation(
       return { type: "agent.join", payload: { agentIds: command.agentIds, timeoutMs: 300_000 } };
     case "agent.cancel":
       return { type: "agent.cancel", payload: { agentId: command.agentId, reason: "cancelled from Electron" } };
+    case "agent.delete":
+      return { type: "agent.delete", payload: { agentId: command.agentId } };
     case "mcp.discover":
       return { type: "mcp.discover", payload: { serverId: command.serverId } };
     case "mcp.ping":
