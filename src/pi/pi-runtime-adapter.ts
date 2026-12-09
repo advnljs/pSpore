@@ -189,6 +189,7 @@ type TurnMemoryMessage = {
   before: boolean;
   message: Extract<ContextMessage, { role: "custom" }> & { content: string };
   evidence?: Omit<PromptEvidence, "text">;
+  factsThrough?: number;
   bytes: number;
   tokens: number;
 };
@@ -1024,6 +1025,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         let progressWrite: { revision: string; verified: boolean } | undefined;
         let projectedMemory: TurnMemoryMessage[] = [];
         let projectedProgress: string | undefined;
+        let projectedMilestone: string | undefined;
         let projectedFacts = "";
         let projectionScope: string | undefined;
         let oldCheckpointThrough: ContextAnchor | undefined;
@@ -1107,21 +1109,32 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             const revision = snapshot.progress?.revision ?? "new";
             const window = record?.runtime.session.model?.contextWindow;
             const scope = JSON.stringify([checkpoint, notes?.content, reservedEvidence, snapshot.progressClearRevision, snapshot.readIssues, window]);
+            const write = snapshot.progressWrite;
             const progressReplaced = projectedProgress !== undefined && projectedProgress !== revision
-              && projectedProgress !== snapshot.progressAppendFrom;
+              && projectedProgress !== write?.parent;
             const factsReplaced = projectedFacts !== "" && projectedFacts !== facts && !facts.startsWith(`${projectedFacts}\n`);
-            if (projectionScope !== undefined && (projectionScope !== scope || progressReplaced || factsReplaced
+            // A confirmed milestone-only replacement can reduce the available room
+            // for facts while the saved facts still have the same content.
+            const factsContracted = factsReplaced && !factsMalformed && write?.action === "replace"
+              && write.parent === projectedProgress && (!facts || projectedFacts.startsWith(`${facts}\n`));
+            const factsWithdrawn = factsReplaced && !factsContracted;
+            if (projectionScope !== undefined && (projectionScope !== scope || progressReplaced || factsWithdrawn
               || projectedMemory.some(({ anchor }) => !matchesAnchor(anchor)))) {
               // A manual edit, withdrawal or permission change ends the old
               // projection. A progress rewrite also invalidates its tool snapshots.
               projectedMemory = [];
               projectedProgress = undefined;
+              projectedMilestone = undefined;
               projectedFacts = "";
               queriedEvidence = undefined;
               const last = messages.at(-1);
-              if ((progressReplaced || factsReplaced) && last) {
+              if ((progressReplaced || factsWithdrawn) && last) {
                 oldCheckpointThrough = contextAnchor(last, messages.length - 1, userFingerprints);
               }
+            } else if (factsContracted) {
+              projectedMemory = projectedMemory.filter(({ factsThrough }) => factsThrough === undefined || factsThrough <= facts.length);
+              const through = projectedMemory.findLast(({ factsThrough }) => factsThrough !== undefined)?.factsThrough ?? 0;
+              projectedFacts = facts.slice(0, through);
             }
             projectionScope = scope;
 
@@ -1176,17 +1189,21 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
               // Without a checkpoint or notes, the first retained progress
               // message carries the shared rules for all later snapshots.
               const firstProgress = guidanceInProgress && !projectedMemory.some(({ message }) => message.customType === SESSION_PROGRESS_MESSAGE);
-              const appended = turnMemoryMessages(anchor, focus === currentWork, newEvidence, sessionFactsContext(newFacts, factsMalformed),
-                projectedProgress === revision ? "" : sessionProgressContext(snapshot, firstProgress));
+              const reuseMilestone = projectedMilestone !== undefined && projectedMilestone === snapshot.progress?.text
+                && !factsMalformed && write?.action === "append" && write.parent === projectedProgress;
+              const appended = turnMemoryMessages(anchor, focus === currentWork, newEvidence,
+                sessionFactsContext(newFacts, factsMalformed), facts.length,
+                projectedProgress === revision ? "" : sessionProgressContext(snapshot, firstProgress, reuseMilestone));
               const retained = [...projectedMemory, ...appended];
               const windowBudget = window && window > 0 ? Math.floor(window / TURN_MEMORY_WINDOW_DIVISOR) : Number.POSITIVE_INFINITY;
               projectedMemory = retained.length > TURN_MEMORY_MAX_MESSAGES
                 || retained.reduce((total, item) => total + item.bytes, 0) > TURN_MEMORY_MAX_BYTES
                 || turnMemoryTokens(retained) > windowBudget
                 ? turnMemoryMessages(anchor, focus === currentWork, selectEvidence?.([]),
-                    sessionFactsContext(facts, factsMalformed), sessionProgressContext(snapshot, guidanceInProgress))
+                    sessionFactsContext(facts, factsMalformed), facts.length, sessionProgressContext(snapshot, guidanceInProgress))
                 : retained;
               projectedProgress = revision;
+              projectedMilestone = snapshot.progress?.text;
               projectedFacts = facts;
             }
             cacheWorkingMemoryEstimate(checkpoint, notes?.content ?? "", turnMemoryTokens(projectedMemory));
@@ -1331,6 +1348,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
           queriedEvidence = undefined;
           projectedMemory = [];
           projectedProgress = undefined;
+          projectedMilestone = undefined;
           projectedFacts = "";
           projectionScope = undefined;
           oldCheckpointThrough = undefined;
@@ -2064,12 +2082,13 @@ function sessionCheckpointContext(automatic: ActiveCheckpoint, reserveEvidence: 
   return checkpoint ? `${SESSION_MEMORY_GUIDANCE}\n\n${label}\n${checkpoint}` : "";
 }
 
-function sessionProgressContext({ progress }: WorkingMemorySnapshot, includeGuidance: boolean): string {
+function sessionProgressContext({ progress }: WorkingMemorySnapshot, includeGuidance: boolean, reuseMilestone = false): string {
   if (!progress || (!progress.text && !progress.facts && !progress.cleared && !progress.factsIssue)) return "";
   const label = `Working checkpoint (revision ${progress.revision}) · progress.md · status only${progress.updatedAt ? ` · ${progress.updatedAt}` : ""}`;
   const text = progress.cleared ? "Cleared. Save new progress only from current user instructions or newly verified work."
     : progress.factsIssue ? "Verify the current stage from recent work. Review the editor's unclassified reference."
-      : escapeMemoryBoundary(progress.text) || "No rolling milestone is saved.";
+      : reuseMilestone ? "Milestones unchanged from the latest full checkpoint above."
+        : escapeMemoryBoundary(progress.text) || "No rolling milestone is saved.";
   const formatCapacity = ({ utf16, bytes, units }: { utf16: number; bytes: number; units: number }) => `${utf16}/${bytes}/${units}`;
   const capacity = progress.capacity;
   const room = capacity ? "\nWrite room (UTF-16/UTF-8 bytes/estimate units). "
@@ -2114,17 +2133,18 @@ function evidenceContextText(excerpts: string): string {
   return `Original transcript excerpts\n${escapeMemoryBoundary(excerpts)}`;
 }
 
-function turnMemoryMessages(anchor: ContextAnchor, before: boolean, excerpts: PromptEvidence | undefined, facts: string, progress: string): TurnMemoryMessage[] {
+function turnMemoryMessages(anchor: ContextAnchor, before: boolean, excerpts: PromptEvidence | undefined, facts: string,
+  factsThrough: number, progress: string): TurnMemoryMessage[] {
   const projection: TurnMemoryMessage[] = [];
-  const add = (customType: string, content: string, evidence?: Omit<PromptEvidence, "text">) => projection.push({ anchor, before,
+  const add = (customType: string, content: string, metadata?: Pick<TurnMemoryMessage, "evidence" | "factsThrough">) => projection.push({ anchor, before,
     message: { role: "custom", customType, content, display: false, timestamp: anchor.timestamp },
-    bytes: Buffer.byteLength(content), tokens: estimateTextTokens(content), ...(evidence ? { evidence } : {}),
+    bytes: Buffer.byteLength(content), tokens: estimateTextTokens(content), ...metadata,
   });
   if (excerpts?.text) {
     const { text, ...evidence } = excerpts;
-    add(SESSION_EVIDENCE_MESSAGE, evidenceContextText(text), evidence);
+    add(SESSION_EVIDENCE_MESSAGE, evidenceContextText(text), { evidence });
   }
-  if (facts) add(SESSION_FACTS_MESSAGE, facts);
+  if (facts) add(SESSION_FACTS_MESSAGE, facts, { factsThrough });
   if (progress) add(SESSION_PROGRESS_MESSAGE, progress);
   return projection;
 }

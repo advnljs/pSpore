@@ -122,7 +122,7 @@ export class SessionWorkingMemory {
             ...(notesFile ? { notesUpdatedAt: notesFile.updatedAt } : {}),
             ...(current ? { progress: current } : {}),
             ...(this.#projectableWrite && current?.revision === this.#projectableWrite.revision
-                ? { progressAppendFrom: this.#projectableWrite.parent } : {}),
+                ? { progressWrite: this.#projectableWrite.source } : {}),
             ...(progressClearRevision ? { progressClearRevision } : {}),
             readIssues,
         };
@@ -189,7 +189,7 @@ export class SessionWorkingMemory {
             if (section)
                 validateStoredFacts(content, section, current.revision);
             return content;
-        }, signal, Boolean(trimmed));
+        }, signal, trimmed ? "replace" : undefined);
         return progress;
     }
     async clearProgress(expectedRevision, signal) {
@@ -241,10 +241,10 @@ export class SessionWorkingMemory {
             const content = appendFactSection(original, section, fact);
             validateStoredFacts(content, section, current.revision);
             return content;
-        }, signal, true);
+        }, signal, "append");
         return { ...progress, added: changed };
     }
-    #updateProgress(change, signal, appendToProjection = false) {
+    #updateProgress(change, signal, projectableAction) {
         return this.#serializeProgress(async () => {
             signal?.throwIfAborted();
             if (!await this.#directoryReady(true))
@@ -273,7 +273,9 @@ export class SessionWorkingMemory {
             }
             if (progress.cleared)
                 await this.#rememberProgressClear(progress.revision);
-            this.#projectableWrite = appendToProjection ? { revision: progress.revision, parent: current.revision } : undefined;
+            this.#projectableWrite = projectableAction ? {
+                revision: progress.revision, source: { parent: current.revision, action: projectableAction },
+            } : undefined;
             return { progress, changed: true };
         });
     }

@@ -12,6 +12,10 @@ type SavedCheckpoint = {
     revisionHash?: string;
 };
 type ProgressAction = "append" | "replace" | "replace_facts";
+type ProjectableProgressWrite = {
+    parent: string;
+    action: "append" | "replace";
+};
 type ProgressSize = typeof PROGRESS_SIZE_LIMIT;
 type ProgressCapacity = Record<ProgressAction, ProgressSize>;
 export interface SessionProgress {
@@ -33,7 +37,7 @@ export interface WorkingMemorySnapshot {
     notes: string;
     notesUpdatedAt?: string;
     progress?: SessionProgress;
-    progressAppendFrom?: string;
+    progressWrite?: ProjectableProgressWrite;
     progressClearRevision?: string;
     readIssues: readonly ("directory" | "checkpoint.md" | "notes.md" | "progress.md" | typeof PROGRESS_CLEAR)[];
 }

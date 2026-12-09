@@ -122,7 +122,8 @@ test("progress updates extend complete model requests with bounded, revocable st
       assert.ok(firstRequest.some((message) => wireText(message).startsWith("User-maintained notes") && wireText(message).includes(notes)));
       if (round === 4) assert.equal(snapshots.length, 1, "restart loads current progress without restoring the old projections");
       const latestAtStart = snapshots.at(-1)!;
-      assert.ok(latestAtStart.includes(expectedCurrent));
+      const fullAtStart = snapshots.findLast((text) => !text.includes("Milestones unchanged"));
+      assert.ok(fullAtStart?.includes(expectedCurrent));
       assert.ok(latestAtStart.includes(previousRevision));
       assert.ok(!latestAtStart.includes(historicalStatus));
       assert.equal(guidance(firstRequest).length, 1);
@@ -180,7 +181,9 @@ test("progress updates extend complete model requests with bounded, revocable st
       assert.deepEqual(appendedReferences.slice(0, -1), firstReferences);
       assert.ok(appendedReferences.at(-1)?.includes(fact));
       assert.ok(!appendedReferences.at(-1)?.includes(stableRole));
-      assert.ok(appendedProgress.includes(replacement));
+      assert.match(appendedProgress, /Milestones unchanged from the latest full checkpoint above/);
+      assert.match(appendedProgress, /progress\.md · status only/);
+      assert.equal(progress(appended.messages).filter((text) => text.includes(replacement)).length, 1);
       assert.ok(appendedProgress.includes(appended.result.revision));
       assert.ok(!appendedProgress.includes(nextRevision));
       assert.deepEqual(appended.messages.find((message) => message.tool_call_id === `replace-${round}`), changed.output);
@@ -301,12 +304,15 @@ test("provider sees operation-specific capacity for mixed-script progress before
   const home = await mkdtemp(join(tmpdir(), "pspore-progress-capacity-"));
   const api = await articleApi();
   let adapter: PiRuntimeAdapter | undefined;
+  let canQueryFacts = true;
   try {
     const paths = await api.configure(home);
     adapter = await PiRuntimeAdapter.create({
       agentDir: paths.agentDir, sessionRoot: paths.sessions,
       modelRuntime: await createPsporeModelRuntime(paths.agentDir, paths.credentials),
       createTools: (_id, _models, _user, context) => [createSessionCheckpointTool(context.workingMemory, context.evidence)],
+      toolGate: { authorize: async (request) => request.input["action"] === "read_facts" && !canQueryFacts
+        ? { decision: "deny", reason: "Fixture denies archive lookup." } : { decision: "allow" } },
     });
     const { sessionFile } = await adapter.create({
       sessionId: "capacity", workspaceId: "fixture", cwd: paths.workspace,
@@ -452,6 +458,41 @@ test("provider sees operation-specific capacity for mixed-script progress before
     await send({ action: "append", text: "The new task uses the chartreuse shelf." });
     await rm(progressPath);
     assert.equal((await readArchive({})).total, 0);
+
+    const retainedFact = "ORANGE-FRAME is verified. " + "Its inspection was recorded in the shop ledger. ".repeat(11).trimEnd();
+    const archivedFact = "BRONZE-FRAME is verified. " + "Its inspection was recorded in the shop ledger. ".repeat(11).trimEnd();
+    const laterFact = "IVORY-FRAME is verified. " + "Its inspection was recorded in the shop ledger. ".repeat(11).trimEnd();
+    await send({ action: "replace", revision: "new", text: "Begin the next set of inspections." });
+    for (const text of [retainedFact, archivedFact, laterFact]) {
+      assert.equal(JSON.parse((await send({ action: "append", text })).result).added, true);
+    }
+    const beforeContraction = await memory.readProgress();
+    const longMilestone = "Complete the new shop-wide inspection. " + "Preserve the machine labels in the next report. ".repeat(44).trimEnd();
+    const contracted = await send({ action: "replace", revision: beforeContraction.revision, text: longMilestone });
+    const trimmedAt = contracted.first.findIndex((message) => wireText(message).includes("IVORY-FRAME"));
+    assert.ok(trimmedAt > 1);
+    assert.equal(commonPrefix(contracted.first, contracted.wire), trimmedAt);
+    const contractedText = contracted.wire.map(wireText).join("\n");
+    assert.ok(contractedText.includes(longMilestone));
+    assert.match(contractedText, /ORANGE-FRAME/);
+    assert.match(contractedText, /BRONZE-FRAME/);
+    assert.doesNotMatch(contractedText, /IVORY-FRAME/);
+    assert.equal((await memory.readFacts({})).total, 3);
+
+    canQueryFacts = false;
+    const denied = await send({ action: "read_facts", query: "IVORY-FRAME" });
+    assert.match(denied.result, /Fixture denies archive lookup/);
+    assert.doesNotMatch(denied.result, /IVORY-FRAME/);
+    canQueryFacts = true;
+    assert.equal((await readArchive({ query: "IVORY-FRAME" })).total, 1);
+
+    const grown = await send({ action: "replace", revision: (await memory.readProgress()).revision, text: "Complete the closeout." });
+    const factsAgain = grown.wire.map(wireText).filter((text) => text.startsWith("Saved session references"));
+    assert.equal(factsAgain.filter((text) => text.includes("IVORY-FRAME")).length, 1);
+    const oldFact = await readArchive({ query: "ORANGE-FRAME" });
+    const revoked = await send({ action: "edit_fact", revision: oldFact.revision, ref: oldFact.records[0].ref, text: "" });
+    assert.doesNotMatch(revoked.wire.map(wireText).join("\n"), /ORANGE-FRAME|Complete the new shop-wide inspection/);
+    assert.equal((await memory.readFacts({})).total, 2);
     assert.deepEqual(api.errors, []);
   } finally {
     await adapter?.disposeAll();

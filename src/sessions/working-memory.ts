@@ -37,6 +37,7 @@ type SavedCheckpoint = { digest: string; revisionHash?: string };
 const progressWrites = new Map<string, Promise<void>>();
 
 type ProgressAction = "append" | "replace" | "replace_facts";
+type ProjectableProgressWrite = { parent: string; action: "append" | "replace" };
 type ProgressSize = typeof PROGRESS_SIZE_LIMIT;
 type ProgressCapacity = Record<ProgressAction, ProgressSize>;
 
@@ -60,7 +61,7 @@ export interface WorkingMemorySnapshot {
   notes: string;
   notesUpdatedAt?: string;
   progress?: SessionProgress;
-  progressAppendFrom?: string;
+  progressWrite?: ProjectableProgressWrite;
   progressClearRevision?: string;
   readIssues: readonly ("directory" | "checkpoint.md" | "notes.md" | "progress.md" | typeof PROGRESS_CLEAR)[];
 }
@@ -69,7 +70,7 @@ export class SessionWorkingMemory {
   readonly directory: string;
   readonly identity: string;
   readonly #root: string;
-  #projectableWrite: { revision: string; parent: string } | undefined;
+  #projectableWrite: { revision: string; source: ProjectableProgressWrite } | undefined;
 
   private constructor(root: string, identity: string) {
     this.#root = root;
@@ -153,7 +154,7 @@ export class SessionWorkingMemory {
       ...(notesFile ? { notesUpdatedAt: notesFile.updatedAt } : {}),
       ...(current ? { progress: current } : {}),
       ...(this.#projectableWrite && current?.revision === this.#projectableWrite.revision
-        ? { progressAppendFrom: this.#projectableWrite.parent } : {}),
+        ? { progressWrite: this.#projectableWrite.source } : {}),
       ...(progressClearRevision ? { progressClearRevision } : {}),
       readIssues,
     };
@@ -216,7 +217,7 @@ export class SessionWorkingMemory {
       const content = writeProgressMilestones(original, section, trimmed);
       if (section) validateStoredFacts(content, section, current.revision);
       return content;
-    }, signal, Boolean(trimmed));
+    }, signal, trimmed ? "replace" : undefined);
     return progress;
   }
 
@@ -265,14 +266,14 @@ export class SessionWorkingMemory {
       const content = appendFactSection(original, section, fact);
       validateStoredFacts(content, section, current.revision);
       return content;
-    }, signal, true);
+    }, signal, "append");
     return { ...progress, added: changed };
   }
 
   #updateProgress(
     change: (file: MemoryFile | undefined, current: SessionProgress) => string | undefined,
     signal: AbortSignal | undefined,
-    appendToProjection = false,
+    projectableAction?: ProjectableProgressWrite["action"],
   ): Promise<{ progress: SessionProgress; changed: boolean }> {
     return this.#serializeProgress(async () => {
       signal?.throwIfAborted();
@@ -298,7 +299,9 @@ export class SessionWorkingMemory {
         throw new Error(`Session progress changed (revision ${progress.revision}); read it before writing again`);
       }
       if (progress.cleared) await this.#rememberProgressClear(progress.revision);
-      this.#projectableWrite = appendToProjection ? { revision: progress.revision, parent: current.revision } : undefined;
+      this.#projectableWrite = projectableAction ? {
+        revision: progress.revision, source: { parent: current.revision, action: projectableAction },
+      } : undefined;
       return { progress, changed: true };
     });
   }

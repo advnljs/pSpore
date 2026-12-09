@@ -49,6 +49,28 @@ test("interrupted review is a session read and its tool result contains no recov
   assert.equal((await policy.evaluate({ sessionId: "other", ...action })).decision, "deny");
 });
 
+test("only verified ordinary checkpoint writes expose the preceding revision for projection", async (t) => {
+  const { memory, forSession } = await workingMemory(t);
+  const start = await memory.replaceProgress("new", "Inspect the new fixtures.");
+  assert.deepEqual((await memory.load()).progressWrite, { action: "replace", parent: "new" });
+  const saved = await memory.appendProgress("Blue labels mark the inspected fixtures.");
+  assert.deepEqual((await memory.load()).progressWrite, { action: "append", parent: start.revision });
+  assert.equal((await (await forSession("main")).load()).progressWrite, undefined);
+
+  const manual = join(memory.directory, "progress.md");
+  const file = await readFile(manual, "utf8");
+  await writeFile(manual, file.replace("Inspect the new fixtures.", "Prepare the inspected fixtures."));
+  const edited = await memory.load();
+  assert.notEqual(edited.progress?.revision, saved.revision);
+  assert.equal(edited.progressWrite, undefined);
+  const facts = await memory.readFacts({});
+  assert.ok(facts.status === "facts" && facts.records?.[0]);
+  const withdrawn = await memory.editFact(facts.revision, facts.records[0].ref, "");
+  assert.equal((await memory.load()).progressWrite, undefined);
+  await memory.clearProgress(withdrawn.revision);
+  assert.equal((await memory.load()).progressWrite, undefined);
+});
+
 test("session checkpoint serializes competing edits and rejects stale revisions after a correction or clear", async (t) => {
   const { memory, forSession } = await workingMemory(t);
   const tool = createSessionCheckpointTool(memory);
