@@ -30,6 +30,7 @@ import type {
 } from "../plugins/types.js";
 import { CommandError } from "../protocol/errors.js";
 import { MAX_PUBLISHED_STRING_CHARS } from "../protocol/limits.js";
+import { boundSnapshotTranscripts, boundTranscriptWindow } from "../protocol/transcript-budget.js";
 import type { CommandEnvelope } from "../protocol/schema.js";
 import type { RootSessionRecord, SessionCatalog } from "../sessions/session-catalog.js";
 import { MAX_SESSION_CONTEXT_WINDOW, MIN_SESSION_CONTEXT_WINDOW } from "../settings/compaction-settings.js";
@@ -202,7 +203,7 @@ export class AgentApplication implements AgentSessionHost {
     switch (command.type) {
       case "status.get":
         exactPayload(command.payload, [], command.type);
-        return this.#kernel.snapshot();
+        return boundSnapshotTranscripts(this.#kernel.snapshot());
       case "session.snapshot": {
         exactPayload(command.payload, [], command.type);
         const sessionId = requiredSessionId(command);
@@ -218,7 +219,12 @@ export class AgentApplication implements AgentSessionHost {
         const limit = optionalBoundedIndex(payload["limit"], "payload.limit", MAX_TRANSCRIPT_PAGE) ?? MAX_TRANSCRIPT_PAGE;
         const from = optionalBoundedIndex(payload["from"], "payload.from");
         const page = this.#runtime.transcript(sessionId, { limit, ...(from === undefined ? {} : { from }) });
-        return { sessionId, ...page };
+        // A page of long tool output can outgrow a frame. Its oldest messages
+        // are dropped and `from` moves with them, so the client asks again for
+        // what it is still missing instead of filing the page under the wrong
+        // positions.
+        const window = boundTranscriptWindow({ messageOffset: page.from, messages: page.messages });
+        return { sessionId, from: window.messageOffset, count: page.count, messages: window.messages };
       }
       case "session.message": {
         // A message longer than the publishing ceiling reaches clients cut, with
@@ -1031,7 +1037,7 @@ export class AgentApplication implements AgentSessionHost {
   #view(sessionId: SessionId): SessionView {
     const metadata = this.#metadata(sessionId);
     const page = this.#runtime.transcript(sessionId, { limit: SESSION_VIEW_TAIL_MESSAGES });
-    return { ...metadata, messageOffset: page.from, messages: page.messages };
+    return boundTranscriptWindow({ ...metadata, messageOffset: page.from, messages: page.messages });
   }
 
   async #publishSnapshot(snapshot: SessionView): Promise<void> {

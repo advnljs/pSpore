@@ -760,6 +760,8 @@ UDS parser 只把 ASCII LF 当 record delimiter，不使用会额外切分 Unico
 - `seq` 在各 `streamId` 内单调递增；客户端握手提交 `{streamId: lastSeq}` cursor map。检测 gap 时请求该 stream 新 snapshot，不猜测缺失状态。
 - 相同 command `id` 重试返回首次结果，避免网络重连重复 prompt/approval/job mutation。
 - 慢客户端有 bounded send queue；先合并/丢 transient delta，再断开慢客户端，绝不阻塞 Kernel。
+- 会话快照只带 transcript 尾部（最多 200 条），`messageOffset` 指出 `messages[0]` 在完整 transcript 中的位置，满足 `messageOffset + messages.length = messageCount`。整体发布值上限 8 MiB；握手快照与 `status.get` 先用 `boundSnapshotTranscripts` 把其中 3/4 按会话水位分配（短会话保留全部，剩余均分给其他会话），裁掉的旧消息推进对应 `messageOffset`，之后再套通用上限；单个会话视图和 `session.transcript` 历史页另限 4 MiB，同样推进 offset，且至少保留最新一条。旧做法按恢复顺序整体裁剪：会话多、历史长时，前几个会话耗尽预算，后续会话以空消息和 offset 0 到达，客户端误以为没有历史（0.1.78 修复）。
+- 客户端发现当前会话缺历史（有 `messageOffset`，或消息为空但 `messageCount` 大于 0）时用 `session.transcript` 自动补齐，不显示新会话欢迎页；消息为空时接受到达 transcript 末尾的页作为尾部，兼容旧 Daemon 的空快照。桌面端在可见内容不足一屏时持续按页补齐，失败后暂停 4 秒再自动重试。
 - 多客户端都可观察；冲突 mutation 使用 `expectedRevision`，审批采用 first-valid-wins。
 
 ### 15.3 用户忙时输入

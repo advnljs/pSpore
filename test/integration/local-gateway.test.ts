@@ -530,6 +530,40 @@ describe("local gateway", () => {
     assert.equal(validateProtocolResult(response).result.length, MAX_PUBLISHED_STRING_CHARS);
   });
 
+  test("shares the snapshot among many long sessions so none reaches a client empty and unrecoverable", async () => {
+    const root = await gatewayDirectory("pspore-gateway-crowded-");
+    const socketPath = join(root, "daemon.sock");
+    // 134 restored sessions, every tenth heavy with tool output: about 30 MB of
+    // tails. Bounded in restore order, the first few spent the budget and the
+    // rest arrived with no messages and an offset claiming no history.
+    const sessions: Record<string, ReturnType<typeof crowdedSession>> = {};
+    for (let index = 0; index < 134; index += 1) sessions[`session-${index}`] = crowdedSession(`session-${index}`, root, index % 10 === 0);
+    const state = { ...initialKernelState(), revision: 5, daemon: { phase: "ready" as const }, sessions };
+    const gateway = new LocalGateway({
+      socketPath,
+      instanceId: "daemon-crowded",
+      snapshot: () => state,
+      handleCommand: async () => ({}),
+      idFactory: sequence("server-crowded"),
+    });
+    await gateway.start();
+    const client = new ProtocolClient({ socketPath, clientId: "crowded-client", idFactory: sequence("client-crowded") });
+    cleanups.push(async () => {
+      await client.close();
+      await gateway.stop();
+      await rm(root, { recursive: true, force: true });
+    });
+
+    const hello = validateServerHello(await client.connect());
+    const received = Object.values(hello.snapshot.sessions);
+    assert.equal(received.length, 134);
+    for (const view of received) {
+      assert.equal(view.messageOffset + view.messages.length, view.messageCount, `${view.sessionId} says exactly which part it holds`);
+    }
+    assert.ok(received.every((view) => view.messages.length > 0), "every session arrives with its newest messages");
+    assert.ok(received.filter((view) => !view.sessionId.endsWith("0")).every((view) => view.messages.length === 40));
+  });
+
   test("caps the retained replay window by size and still recovers a lagging client", async () => {
     const root = await gatewayDirectory("pspore-gateway-replay-");
     const socketPath = join(root, "daemon.sock");
@@ -598,4 +632,24 @@ async function waitFor(predicate: () => boolean, timeoutMs = 1_000): Promise<voi
     if (Date.now() >= deadline) throw new Error("Timed out waiting for predicate");
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
+}
+
+function crowdedSession(sessionId: string, cwd: string, heavy: boolean) {
+  const count = heavy ? 200 : 40;
+  const messages = Array.from({ length: count }, (_, index) => ({
+    role: index % 3 === 2 ? "toolResult" : index % 3 === 0 ? "user" : "assistant",
+    text: index % 3 === 2 && heavy ? "x".repeat(30_000) : `${sessionId} ${index} ${"y".repeat(800)}`,
+  }));
+  return {
+    sessionId,
+    upstreamSessionId: `upstream-${sessionId}`,
+    cwd,
+    status: "idle" as const,
+    thinking: "off" as const,
+    messages,
+    messageCount: count + (heavy ? 43 : 0),
+    messageOffset: heavy ? 43 : 0,
+    queue: { steering: [], followUp: [] },
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, costUsd: 0 },
+  };
 }

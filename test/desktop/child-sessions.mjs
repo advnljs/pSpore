@@ -116,6 +116,21 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
     [mine.sessionId]: view(mine.sessionId, [brief(mine.objective), { role: "assistant", text: "## 本机配置\n\n- CPU：8 核\n- 内存：16 GB\n- 磁盘：剩余 44 GB" }], { retired: true }),
     [delegated.sessionId]: view(delegated.sessionId, [brief(delegated.objective)], { status: "running" }),
   };
+  // Conversations whose history the daemon held back. "Delta" is what an older
+  // daemon published once a crowded snapshot ran out of room: no messages and
+  // an offset of 0. "Epsilon" is the shared-out form, offset at the end, and its
+  // first fetch is refused. "Zeta" arrived with only its newest few messages.
+  const histories = {
+    "session-delta": conversation("delta", 30),
+    "session-epsilon": conversation("epsilon", 30),
+    "session-zeta": conversation("zeta", 40),
+  };
+  const heldBack = (sessionId, title, createdAt, held, messageOffset) => ({
+    ...rootView(sessionId, title, held, createdAt), messageOffset, messageCount: histories[sessionId].length,
+  });
+  kernel.sessions["session-delta"] = heldBack("session-delta", "Delta 旧后台会话", "2026-08-09T05:00:00.000Z", [], 0);
+  kernel.sessions["session-epsilon"] = heldBack("session-epsilon", "Epsilon 共享快照会话", "2026-08-09T04:00:00.000Z", [], 120);
+  kernel.sessions["session-zeta"] = heldBack("session-zeta", "Zeta 短尾会话", "2026-08-09T03:00:00.000Z", histories["session-zeta"].slice(-3), 157);
   kernel.agents = { [mine.id]: mine, [delegated.id]: delegated };
   kernel.runs = {};
 
@@ -130,7 +145,16 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
   }));
   ipcMain.handle("fixture:selection", (_, id) => { reports.push(id); });
   const dispatched = [];
-  ipcMain.handle("fixture:dispatch", (_, command) => { dispatched.push(command); return []; });
+  const refuseTranscript = new Set(["session-epsilon"]);
+  ipcMain.handle("fixture:dispatch", (_, command) => {
+    dispatched.push(command);
+    if (command.action !== "session.transcript") return [];
+    if (refuseTranscript.delete(command.sessionId)) throw new Error("transcript temporarily unavailable");
+    const all = histories[command.sessionId];
+    if (!all) return null;
+    return { sessionId: command.sessionId, from: command.from, count: all.length, messages: all.slice(command.from, command.from + command.limit) };
+  });
+  const transcriptRequests = (sessionId) => dispatched.filter((command) => command.action === "session.transcript" && command.sessionId === sessionId);
   await win.loadFile(join(contents, "desktop/renderer/index.html"));
   win.focus();
   const evaluate = (js) => win.webContents.executeJavaScript(js);
@@ -228,6 +252,38 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
   await evaluate("window.__slowFrames = false");
   await click(row("Alpha 长会话"));
   await showsTail(parentId, "Alpha after the slow frames");
+
+  // Conversations that arrive without their history load it by themselves
+  // instead of greeting the reader as an empty new session.
+  const welcome = `${get("#transcript")}.textContent.includes("在这台机器上开始一件事")`;
+  const paintsMessage = (index, label, within) => waitFor(async () => (await painted()).includes(`message:${index}`), label, within);
+  await click(row("Delta 旧后台会话"));
+  await waitFor(() => reports.at(-1) === "session-delta", "Delta selected");
+  assert.equal(await evaluate(welcome), false, "a session with history is never shown as new");
+  await paintsMessage(119, "Delta loads its tail from an offset-0 snapshot", 5_000);
+  assert.deepEqual(transcriptRequests("session-delta").map(({ from, limit }) => [from, limit]), [[0, 120]]);
+  await shoot("00a-held-back-history-loaded");
+
+  await click(row("Epsilon 共享快照会话"));
+  await waitFor(() => reports.at(-1) === "session-epsilon", "Epsilon selected");
+  await waitFor(() => exists("#transcript > .history-loading"), "Epsilon says it is loading");
+  assert.match(await text("#transcript > .history-loading"), /正在载入这段对话/);
+  assert.equal(await evaluate(welcome), false);
+  await shoot("00b-history-loading");
+  // The refused fetch is retried after a pause, not on every frame.
+  await new Promise((done) => setTimeout(done, 1_500));
+  assert.equal(transcriptRequests("session-epsilon").length, 1, "no retry storm while the daemon refuses");
+  await paintsMessage(119, "Epsilon retries and loads", 10_000);
+  assert.equal(transcriptRequests("session-epsilon").length, 2);
+
+  await click(row("Zeta 短尾会话"));
+  await waitFor(() => reports.at(-1) === "session-zeta", "Zeta selected");
+  await paintsMessage(159, "Zeta shows its newest message", 5_000);
+  await waitFor(() => transcriptRequests("session-zeta").length === 1, "Zeta fills the window it could not scroll");
+  await waitFor(() => evaluate(`(() => { const t = ${get("#transcript")}; return t.scrollHeight > t.clientHeight + 240; })()`), "Zeta now fills the viewport");
+  assert.deepEqual(transcriptRequests("session-zeta").map(({ from, limit }) => [from, limit]), [[0, 157]]);
+  await click(row("Alpha 长会话"));
+  await showsTail(parentId, "Alpha after the held-back sessions");
 
   // The parent shows each task as one record, never its delivery as a user turn.
   assert.equal(await evaluate(`[...document.querySelectorAll("#transcript .message.user")].some((node) => node.textContent.includes("child-task-result"))`), false);
@@ -427,54 +483,101 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
   assert.equal(await evaluate(`(() => {
     const actions = document.querySelector('${row("Alpha 长会话")}').closest('.session-row').querySelectorAll('.session-action .ui-icon');
     return actions.length;
-  })()`), 4, "new child agent, rename, pin and delete are SVG marks");
+  })()`), 3, "rename, pin and delete are SVG marks");
   assert.equal(await evaluate(`document.querySelector('#send-button kbd .ui-icon') !== null`), true);
   await waitFor(() => evaluate(`getComputedStyle(document.querySelector('${row("Alpha 长会话")}').closest('.session-row').querySelector('.session-rename')).opacity === "1"`), "row actions shown on hover");
   await shoot("06-emoji-and-icons");
 
-  // A child agent is started from the session row it belongs to; there is no
-  // sidebar-wide button that guesses the parent.
+  // Both per-session controls sit right after the conversation's title: a new
+  // child agent under it, and its context window as a sliding popover.
   assert.equal(await exists("#agent-compose-toggle"), false, "no global new child agent button");
   const alphaRow = `.session-row:has(.session-name[title="Alpha 长会话"])`;
-  await click(`${alphaRow} .session-spawn`);
+  assert.equal(await exists(`${alphaRow} .session-spawn`), false, "the row no longer carries the new child agent action");
+  kernel.sessions[parentId] = { ...kernel.sessions[parentId], context: { tokens: 46_000, window: 128_000, estimated: true, triggerTokens: 100_000 } };
+  publish("idle");
+  await click(row("Alpha 长会话"));
+  await waitFor(() => evaluate(`!document.querySelector('#context-window-button').hidden && !document.querySelector('#session-spawn-button').hidden`), "title controls shown");
+  const titleLine = await evaluate(`(() => {
+    const box = (selector) => { const b = document.querySelector(selector).getBoundingClientRect(); return { left: b.left, right: b.right, middle: (b.top + b.bottom) / 2 }; };
+    return { title: box('#session-title'), spawn: box('#session-spawn-button'), window: box('#context-window-button') };
+  })()`);
+  assert.ok(titleLine.spawn.left >= titleLine.title.right && titleLine.window.left >= titleLine.spawn.right, `controls follow the title: ${JSON.stringify(titleLine)}`);
+  assert.ok(Math.abs(titleLine.spawn.middle - titleLine.title.middle) <= 6 && Math.abs(titleLine.window.middle - titleLine.title.middle) <= 6, "on the title's line");
+  assert.equal(await evaluate(`document.querySelector('.session-health #context-window-button')`), null, "the window chip left the status group");
+  assert.match(await evaluate(`document.querySelector('#session-spawn-button').title`), /Alpha 长会话/);
+
+  await click("#session-spawn-button");
   await waitFor(() => evaluate(`document.querySelector('#agent-compose-dialog').open`), "new child agent dialog");
   assert.match(await text("#agent-compose-parent"), /Alpha 长会话/);
   await evaluate(`(() => { const input = document.querySelector('#spawn-objective'); input.value = '核对 beta 模块的依赖许可证'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-  await shoot("07-row-new-child-agent");
+  await shoot("07-title-new-child-agent");
   await click("#agent-compose-submit");
   await waitFor(() => dispatched.some((command) => command.action === "agent.spawn"), "child agent dispatched");
   assert.deepEqual(dispatched.find((command) => command.action === "agent.spawn"),
     { action: "agent.spawn", objective: "核对 beta 模块的依赖许可证", parentId });
   await waitFor(() => evaluate(`!document.querySelector('#agent-compose-dialog').open`), "dialog closed after start");
 
-  // Each session can cap its context window below the model's.
-  kernel.sessions[parentId] = { ...kernel.sessions[parentId], context: { tokens: 46_000, window: 128_000, estimated: true, triggerTokens: 100_000 } };
-  publish("idle");
-  await click(row("Alpha 长会话"));
-  await waitFor(() => evaluate(`!document.querySelector('#context-window-button').hidden`), "context window chip");
   assert.equal((await text("#context-window-button")).trim(), "窗口 128k");
+  const windowCommands = () => dispatched.filter((command) => command.action === "session.context-window");
+  const key = async (keyCode) => {
+    win.webContents.sendInputEvent({ type: "keyDown", keyCode });
+    win.webContents.sendInputEvent({ type: "keyUp", keyCode });
+  };
+  const capTo = (tokens, modelWindow = 128_000) => {
+    const session = kernel.sessions[parentId];
+    const window = tokens ?? modelWindow;
+    kernel.sessions[parentId] = { ...session, rootSession: { ...session.rootSession, ...(tokens === null ? { contextWindow: undefined } : { contextWindow: tokens }) },
+      context: { tokens: 46_000, window, ...(tokens === null ? {} : { modelWindow }), estimated: true, triggerTokens: Math.min(100_000, window - 16_384) } };
+    publish("idle");
+  };
   await click("#context-window-button");
-  await waitFor(() => evaluate(`document.querySelector('#context-window-dialog').open`), "context window dialog");
+  await waitFor(() => evaluate(`!document.querySelector('#context-window-popover').hidden && document.activeElement?.id === 'context-window-slider'`), "popover open with the slider focused");
+  assert.equal(await evaluate(`document.querySelector('#context-window-button').getAttribute('aria-expanded')`), "true");
+  assert.equal((await text("#context-window-value")).trim(), "128k · 跟随模型");
   assert.match(await text("#context-window-hint"), /128,000/);
-  await evaluate(`(() => { const input = document.querySelector('#context-window-input'); input.value = '200000'; })()`);
-  await click("#context-window-save");
-  await waitFor(async () => (await text("#context-window-error")).includes("128,000"), "a cap above the model window is refused");
-  assert.equal(dispatched.some((command) => command.action === "session.context-window"), false);
-  await evaluate(`(() => { const input = document.querySelector('#context-window-input'); input.value = '40000'; })()`);
-  await shoot("08-context-window-dialog");
-  await click("#context-window-save");
-  await waitFor(() => dispatched.some((command) => command.action === "session.context-window"), "cap dispatched");
-  assert.deepEqual(dispatched.find((command) => command.action === "session.context-window"),
-    { action: "session.context-window", sessionId: parentId, tokens: 40_000 });
-  const alphaSession = kernel.sessions[parentId];
-  kernel.sessions[parentId] = { ...alphaSession, rootSession: { ...alphaSession.rootSession, contextWindow: 40_000 },
-    context: { tokens: 46_000, window: 40_000, modelWindow: 128_000, estimated: true, triggerTokens: 23_616 } };
-  publish("idle");
-  await waitFor(async () => (await text("#context-window-button")).trim() === "窗口 40k", "capped chip");
+  const popover = await evaluate(`(() => {
+    const b = document.querySelector('#context-window-popover').getBoundingClientRect();
+    const button = document.querySelector('#context-window-button').getBoundingClientRect();
+    const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+    return { top: b.top, left: b.left, bottom: b.bottom, right: b.right, buttonBottom: button.bottom, buttonLeft: button.left, onTop: document.querySelector('#context-window-popover').contains(hit) };
+  })()`);
+  assert.ok(popover.top >= popover.buttonBottom && Math.abs(popover.left - popover.buttonLeft) <= 1 && popover.onTop && popover.right <= 1920 && popover.bottom <= 1080, `popover drops below its button, unclipped: ${JSON.stringify(popover)}`);
+  // Arrow keys step through the stops; the save waits for them to settle.
+  await key("Left");
+  await key("Left");
+  await waitFor(async () => (await text("#context-window-value")).trim() === "64k", "slider shows the stop it rests on");
+  await waitFor(() => windowCommands().length === 1, "one save after the keys settle");
+  await new Promise((done) => setTimeout(done, 500));
+  assert.deepEqual(windowCommands(), [{ action: "session.context-window", sessionId: parentId, tokens: 64_000 }]);
+  capTo(64_000);
+  await waitFor(async () => (await text("#context-window-button")).trim() === "窗口 64k", "capped chip");
   assert.equal(await evaluate(`document.querySelector('#context-window-button').classList.contains('capped')`), true);
-  assert.match(await evaluate(`document.querySelector('#context-window-button').title`), /40,000.*128,000/);
+  assert.equal(await evaluate(`document.querySelector('#context-window-slider').value`), "2", "the slider stays where it was saved");
+  await shoot("08-context-window-popover");
+  // A press at the start of the track picks the smallest cap.
+  const track = await evaluate(`(() => { const b = document.querySelector('#context-window-slider').getBoundingClientRect(); return { x: Math.round(b.left + 3), y: Math.round(b.top + b.height / 2) }; })()`);
+  win.webContents.sendInputEvent({ type: "mouseDown", button: "left", clickCount: 1, ...track });
+  win.webContents.sendInputEvent({ type: "mouseUp", button: "left", clickCount: 1, ...track });
+  await waitFor(() => windowCommands().length === 2, "drag to the start saved");
+  assert.deepEqual(windowCommands()[1], { action: "session.context-window", sessionId: parentId, tokens: 32_768 });
+  capTo(32_768);
+  await waitFor(async () => (await text("#context-window-button")).trim() === "窗口 33k", "smallest cap shown");
+  await key("Escape");
+  await waitFor(() => evaluate(`document.querySelector('#context-window-popover').hidden && document.activeElement?.id === 'context-window-button'`), "Escape closes and returns focus");
+  assert.match(await evaluate(`document.querySelector('#context-window-button').title`), /32,768.*128,000/);
   await shoot("09-context-window-capped");
-  process.stdout.write("Desktop child sessions passed at 1920×1080: switching paints each conversation; task records open read-only and running tasks; briefs lead back to the parent; a record after a running group keeps the reader's place; emoji and interface marks render; child agents start from their session row; a session caps its context window.\n");
+  // The far end follows the model again; a press outside closes the popover.
+  await click("#context-window-button");
+  await waitFor(() => evaluate(`!document.querySelector('#context-window-popover').hidden`), "popover reopened");
+  assert.equal((await text("#context-window-value")).trim(), "33k");
+  await key("End");
+  await waitFor(() => windowCommands().length === 3, "follow-model saved");
+  assert.deepEqual(windowCommands()[2], { action: "session.context-window", sessionId: parentId, tokens: null });
+  capTo(null);
+  await waitFor(async () => (await text("#context-window-button")).trim() === "窗口 128k", "chip follows the model again");
+  await click("#transcript");
+  await waitFor(() => evaluate(`document.querySelector('#context-window-popover').hidden`), "a press outside closes the popover");
+  process.stdout.write("Desktop child sessions passed at 1920×1080: switching paints each conversation; task records open read-only and running tasks; briefs lead back to the parent; a record after a running group keeps the reader's place; emoji and interface marks render; held-back history loads by itself; child agents and the context window slider sit beside the title.\n");
 }
 
 async function waitFor(check, label, within = 8_000) {

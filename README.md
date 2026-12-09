@@ -172,9 +172,13 @@ The desktop app uses the same service as the TUI. It also adds a few things of i
   inside folded tool steps.
 - **Rename and pin sessions** using the controls on each root session row. Pinned sessions appear
   first. Context compaction can update the session's automatic title and preserves names you set.
-  The same row has a **New child agent** button that starts a child task under that session.
-- **Cap a session's context window.** The **Window** chip next to the model name shows the session's
-  context window; select it to set a smaller cap for that session or follow the model again.
+- **Start a child agent or cap the context window from the title.** Right after the conversation's
+  title, **Child agent** starts a child task under that session, and the **Window** button shows the
+  session's context window. Select **Window** to open a slider: let go to apply a smaller cap, or drag
+  to the far right to follow the model again.
+- **Long histories load as you open them.** A conversation that arrives without its messages, which
+  can happen in a home with many long sessions, shows that it is loading and fetches its history
+  instead of looking empty.
 
 ## Configure a model
 
@@ -221,8 +225,8 @@ Compaction runs as soon as either `TRIGGER` or `RESERVE` is reached. The same se
 
 Each session can also have its own **context window cap**, never larger than the model's window.
 The cap sets the window shown for context usage and moves the automatic compaction point down with
-it; child tasks follow the cap of the session they came from. Set it from the **Window** chip in the
-desktop, with `/window TOKENS|model` in the TUI, or `p-spore session window ID TOKENS|model`. The
+it; child tasks follow the cap of the session they came from. Set it from the **Window** slider beside
+the title in the desktop, with `/window TOKENS|model` in the TUI, or `p-spore session window ID TOKENS|model`. The
 smallest cap is 32768 tokens.
 
 The desktop shows an animated progress card and elapsed time while summarizing, then the token count before and after compaction. Your full chat history stays available. The progress bar is indeterminate while the model works; it does not estimate a percentage.
@@ -310,7 +314,7 @@ delegated the task, only the final result returns to that agent; a task you star
 you in its own session. A conversation you are working in dispatches child tasks on its own, without
 asking first, whenever parts of the work can run in parallel; each child still asks before protected
 operations, and the budget still limits how many start. Child tasks and scheduled jobs ask before
-starting further agents. To start one yourself, use **New child agent** on the session's row. You can
+starting further agents. To start one yourself, use **Child agent** beside the conversation's title. You can
 message a running task, wait for it, or cancel it along with any agents it started. In the desktop session list, open the **⋯** menu on a finished child task and choose **Delete child task**. Confirm to remove that task and its transcript. The parent keeps the result it received, and sibling tasks remain available.
 
 ```bash

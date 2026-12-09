@@ -7,6 +7,7 @@ import { listenLocalTransport } from "../platform/local-transport.js";
 import { ACTIVE_TRANSCRIPTS_CAPABILITY, ActiveTranscripts } from "../protocol/active-transcripts.js";
 import { CommandError } from "../protocol/errors.js";
 import { boundPublishedValue, measurePublishedValue } from "../protocol/limits.js";
+import { boundSnapshotTranscripts } from "../protocol/transcript-budget.js";
 import {
   DEFAULT_MAX_SERVER_MESSAGE_BYTES,
   encodeServerFrame,
@@ -268,7 +269,12 @@ export class LocalGateway {
     // The published kernel state and the live cache share the same cursor.
     // Reading a newer reduction before its broadcast could include a finished
     // message both in the snapshot and in the first event after the hello.
-    const snapshot = boundPublishedValue((resumesFromSnapshot ? this.#publishedSnapshot : undefined) ?? this.#snapshot());
+    // Transcripts are shared out per session first, moving each offset past
+    // what is cut, so the whole-value bound below has nothing left to trim and
+    // no session arrives empty while claiming it has no history.
+    const snapshot = boundPublishedValue(boundSnapshotTranscripts(
+      (resumesFromSnapshot ? this.#publishedSnapshot : undefined) ?? this.#snapshot(),
+    ));
     const activeTranscripts = resumesFromSnapshot ? this.#activeTranscripts.snapshot(snapshot.sessions) : [];
     const acknowledgement: ServerHelloFrame = {
       v: PROTOCOL_VERSION,

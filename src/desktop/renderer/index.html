@@ -113,7 +113,27 @@
             <div class="conversation-heading">
               <div>
                 <span class="eyebrow">ACTIVE SESSION</span>
-                <h2 id="session-title">main</h2>
+                <div class="session-title-line">
+                  <h2 id="session-title">main</h2>
+                  <div class="session-title-actions">
+                    <button id="session-spawn-button" class="ghost-button title-action" type="button" hidden>
+                      <span class="title-action-icon" aria-hidden="true"></span><span>子 Agent</span>
+                    </button>
+                    <div class="context-window-control">
+                      <button id="context-window-button" class="ghost-button title-action context-window-chip" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="context-window-popover" hidden>—</button>
+                      <div id="context-window-popover" class="context-window-popover" role="dialog" aria-labelledby="context-window-label" aria-describedby="context-window-hint" hidden>
+                        <div class="context-window-head">
+                          <strong id="context-window-label">会话上下文窗口</strong>
+                          <output id="context-window-value" for="context-window-slider">—</output>
+                        </div>
+                        <input id="context-window-slider" type="range" min="0" max="1" step="1" value="1" aria-labelledby="context-window-label" />
+                        <div class="context-window-scale"><span id="context-window-min-label">32k</span><span id="context-window-max-label">跟随模型</span></div>
+                        <p id="context-window-hint" class="context-window-hint"></p>
+                        <p id="context-window-error" class="context-window-error" role="alert" hidden></p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
               <div class="session-health">
                 <button id="session-search-button" class="icon-button" type="button" title="搜索当前会话（Ctrl+F）" aria-label="搜索当前会话" aria-keyshortcuts="Control+F" aria-expanded="false" aria-controls="session-search">
@@ -122,7 +142,6 @@
                 <button id="open-article-button" class="ghost-button article-reopen" type="button" hidden>文稿</button>
               <span id="session-status" class="status-chip idle">IDLE</span>
               <span id="model-name" class="muted"></span>
-              <button id="context-window-button" class="ghost-button context-window-chip" type="button" hidden>—</button>
               </div>
             </div>
             <div id="session-search" class="session-search" role="search" hidden>
@@ -300,23 +319,6 @@
         <div class="session-rename-footer">
           <button id="agent-compose-cancel" class="ghost-button" type="button">取消</button>
           <button id="agent-compose-submit" class="primary-button" type="submit">启动任务</button>
-        </div>
-      </form>
-    </dialog>
-
-    <dialog id="context-window-dialog" class="session-rename-dialog context-window-dialog" aria-labelledby="context-window-label" aria-describedby="context-window-hint">
-      <form id="context-window-form" autocomplete="off" novalidate>
-        <label id="context-window-label" for="context-window-input">会话上下文窗口</label>
-        <p id="context-window-hint" class="context-window-hint"></p>
-        <div class="context-window-field">
-          <input id="context-window-input" type="number" inputmode="numeric" min="32768" step="1024" placeholder="跟随模型" />
-          <span>tokens</span>
-        </div>
-        <p id="context-window-error" role="alert" hidden></p>
-        <div class="session-rename-footer">
-          <button id="context-window-reset" class="ghost-button context-window-reset" type="button">跟随模型</button>
-          <button id="context-window-cancel" class="ghost-button" type="button">取消</button>
-          <button id="context-window-save" class="primary-button" type="submit">保存</button>
         </div>
       </form>
     </dialog>

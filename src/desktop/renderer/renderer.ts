@@ -5,7 +5,7 @@ import type { SessionView, RuntimeMessage, RuntimeToolCall } from "../../domain/
 import type { ResourceCatalogEntry, SkillCatalogEntry, StagedResourceInspection } from "../../plugins/types.js";
 import { publishedTextTruncation } from "../../protocol/limits.js";
 import type { ApprovalRequest } from "../../policy/approval-service.js";
-import { MAX_SESSION_CONTEXT_WINDOW, MIN_SESSION_CONTEXT_WINDOW } from "../../settings/compaction-settings.js";
+import { MIN_SESSION_CONTEXT_WINDOW } from "../../settings/compaction-settings.js";
 import { defaultModelFor, type ProviderOption } from "../../settings/llm-settings.js";
 import {
   clockTime,
@@ -22,6 +22,7 @@ import {
   type SessionListItem,
 } from "../../ui/shared/presentation.js";
 import { readFullMessage } from "../../ui/shared/full-message.js";
+import { missingHistoryPage } from "../../ui/shared/protocol-state.js";
 import { notificationSession } from "../notification-model.js";
 import { agentBusyForUpgrade } from "../agent-upgrade.js";
 import { isScrollNearEnd, VirtualHeightIndex } from "../../ui/shared/virtual-list.js";
@@ -117,7 +118,7 @@ interface SessionRowView {
   status: HTMLElement;
   time: HTMLTimeElement;
   pinMark: HTMLElement;
-  actions?: { node: HTMLElement; spawn: HTMLButtonElement; rename: HTMLButtonElement; pin: HTMLButtonElement; remove: HTMLButtonElement };
+  actions?: { node: HTMLElement; rename: HTMLButtonElement; pin: HTMLButtonElement; remove: HTMLButtonElement };
   agentActions?: { node: HTMLElement; trigger: HTMLButtonElement; menu: HTMLElement };
   signature: string;
 }
@@ -130,8 +131,21 @@ let indexingDirectories: string[] = [];
 let armedSessionDeletion: string | undefined;
 let renamingSessionId: string | undefined;
 let composingParentId: string | undefined;
-/** Root session and model window the context window dialog is editing. */
-let contextWindowTarget: { sessionId: string; modelWindow: number | undefined } | undefined;
+/**
+ * The root session the context window popover is editing, the slider's stops
+ * (the last one is the model's own window, meaning "follow the model") and the
+ * stored setting it last showed.
+ */
+let contextWindowTarget: {
+  sessionId: string;
+  stops: number[];
+  shown: number | undefined;
+  /** A saved value whose snapshot has not arrived yet; until it does, the slider stays put. */
+  awaiting?: { tokens: number | undefined };
+} | undefined;
+/** A slider position waiting for the drag to settle, or for the previous save. */
+let contextWindowPending: { timer: number | undefined; tokens: number | null } | undefined;
+let contextWindowSaving = false;
 let deletingAgent: { id: string; sessionId: string } | undefined;
 let armSessionDeletionTimer: number | undefined;
 let renderFrame: number | undefined;
@@ -208,6 +222,13 @@ const THEME_STORAGE_KEY = "pspore.desktop.theme";
 /** Distance from the top that triggers loading the page before the tail. */
 const HISTORY_BACKFILL_TRIGGER_PX = 240;
 const HISTORY_PAGE_SIZE = 200;
+/**
+ * Pause before an automatic history fetch is retried after one failed. Scrolling
+ * still asks at once; this only stops renders from hammering a refusing daemon.
+ */
+const HISTORY_RETRY_MS = 4_000;
+/** When the selected session may next fetch history by itself, after a failure. */
+let historyRetry: { sessionId: string; at: number; timer: ReturnType<typeof setTimeout> } | undefined;
 /** How many restored full messages are kept, so scrollback cannot grow forever. */
 const FULL_TEXT_CACHE_ENTRIES = 4;
 
@@ -327,15 +348,15 @@ const elements = {
   sessionSearchClose: byId<HTMLButtonElement>("session-search-close"),
   sessionStatus: byId<HTMLElement>("session-status"),
   modelName: byId<HTMLElement>("model-name"),
+  sessionSpawnButton: byId<HTMLButtonElement>("session-spawn-button"),
   contextWindowButton: byId<HTMLButtonElement>("context-window-button"),
-  contextWindowDialog: byId<HTMLDialogElement>("context-window-dialog"),
-  contextWindowForm: byId<HTMLFormElement>("context-window-form"),
+  contextWindowPopover: byId<HTMLElement>("context-window-popover"),
+  contextWindowSlider: byId<HTMLInputElement>("context-window-slider"),
+  contextWindowValue: byId<HTMLOutputElement>("context-window-value"),
+  contextWindowMinLabel: byId<HTMLElement>("context-window-min-label"),
+  contextWindowMaxLabel: byId<HTMLElement>("context-window-max-label"),
   contextWindowHint: byId<HTMLElement>("context-window-hint"),
-  contextWindowInput: byId<HTMLInputElement>("context-window-input"),
   contextWindowError: byId<HTMLElement>("context-window-error"),
-  contextWindowReset: byId<HTMLButtonElement>("context-window-reset"),
-  contextWindowCancel: byId<HTMLButtonElement>("context-window-cancel"),
-  contextWindowSave: byId<HTMLButtonElement>("context-window-save"),
   transcript: byId<HTMLElement>("transcript"),
   notice: byId<HTMLElement>("notice-line"),
   messageQueue: byId<HTMLElement>("message-queue"),
@@ -626,18 +647,24 @@ function playIntroOnce(): void {
 }
 
 function bindStaticActions(): void {
-  elements.contextWindowButton.addEventListener("click", openContextWindow);
-  elements.contextWindowForm.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const input = elements.contextWindowInput;
-    // Text the number field cannot read comes back as "", which would mean "follow the model".
-    const value = input.validity.badInput ? Number.NaN : input.value.trim() === "" ? null : Number(input.value);
-    void saveContextWindow(value);
+  elements.sessionSpawnButton.querySelector(".title-action-icon")?.append(uiIcon("spawn"));
+  elements.sessionSpawnButton.addEventListener("click", () => openAgentCompose(contextWindowOwner(store.snapshot())));
+  elements.contextWindowButton.addEventListener("click", () => {
+    if (elements.contextWindowPopover.hidden) openContextWindow();
+    else closeContextWindow(true);
   });
-  elements.contextWindowReset.addEventListener("click", () => void saveContextWindow(null));
-  elements.contextWindowCancel.addEventListener("click", () => elements.contextWindowDialog.close());
-  elements.contextWindowDialog.addEventListener("cancel", (event) => {
-    if (elements.contextWindowSave.disabled) event.preventDefault();
+  elements.contextWindowSlider.addEventListener("input", () => showContextWindowStop());
+  elements.contextWindowSlider.addEventListener("change", () => queueContextWindow());
+  // Outside the popover a press closes it; inside, it keeps working.
+  document.addEventListener("pointerdown", (event) => {
+    if (elements.contextWindowPopover.hidden) return;
+    if (event.target instanceof Node && elements.contextWindowButton.parentElement?.contains(event.target)) return;
+    closeContextWindow(false);
+  }, true);
+  elements.contextWindowPopover.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    closeContextWindow(true);
   });
   elements.sessionRenameForm.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -1034,79 +1061,193 @@ function contextWindowOwner(snapshot: DesktopStoreSnapshot): string {
   return selectedAgent(snapshot)?.rootId ?? snapshot.selectedSessionId;
 }
 
+/** Slider stops a cap can take below the model's window; decimal so the labels read cleanly. */
+const CONTEXT_WINDOW_STOPS = [
+  50_000, 64_000, 100_000, 128_000, 160_000, 200_000, 256_000, 400_000, 500_000,
+  800_000, 1_000_000, 1_500_000, 2_000_000, 3_000_000, 4_000_000, 6_000_000, 8_000_000,
+];
+
+/**
+ * The positions the slider offers: the smallest allowed cap, the usual stops
+ * under the model's window, a cap set elsewhere (the CLI takes any integer) so
+ * it can still be shown, and last the model's window itself — no cap.
+ */
+function contextWindowStops(modelWindow: number, current: number | undefined): number[] {
+  const stops = new Set([MIN_SESSION_CONTEXT_WINDOW, ...CONTEXT_WINDOW_STOPS].filter((tokens) => tokens < modelWindow));
+  if (current !== undefined && current < modelWindow) stops.add(current);
+  return [...[...stops].sort((left, right) => left - right), modelWindow];
+}
+
+function formatWindow(tokens: number): string {
+  if (tokens < 1_000_000) return formatTokens(tokens);
+  const millions = tokens / 1_000_000;
+  return `${Number.isInteger(millions) ? millions : millions.toFixed(1)}M`;
+}
+
 function renderContextWindowChip(snapshot: DesktopStoreSnapshot): void {
   const chip = elements.contextWindowButton;
+  const spawn = elements.sessionSpawnButton;
+  const ownerId = contextWindowOwner(snapshot);
   const session = snapshot.kernel.sessions[snapshot.selectedSessionId];
-  const owner = snapshot.kernel.sessions[contextWindowOwner(snapshot)]?.rootSession;
+  const owner = snapshot.kernel.sessions[ownerId]?.rootSession;
+  const connected = snapshot.stableConnection.phase === "connected";
+  spawn.hidden = !owner;
+  if (owner) {
+    spawn.disabled = !connected;
+    const name = rootSessionName(owner) ?? shortId(ownerId);
+    const label = t("在「{name}」下新建子 Agent", { name });
+    if (spawn.title !== label) {
+      spawn.title = label;
+      spawn.setAttribute("aria-label", label);
+    }
+  }
   const context = session?.context;
   chip.hidden = !context || !owner;
-  if (!context || !owner) return;
+  if (!context || !owner) {
+    if (!elements.contextWindowPopover.hidden) closeContextWindow(false);
+    return;
+  }
   const capped = owner.contextWindow !== undefined;
-  const label = t("窗口 {tokens}", { tokens: formatTokens(context.window) });
+  const label = t("窗口 {tokens}", { tokens: formatWindow(context.window) });
   if (chip.textContent !== label) chip.textContent = label;
   chip.classList.toggle("capped", capped);
-  chip.disabled = snapshot.stableConnection.phase !== "connected";
+  chip.disabled = !connected;
   chip.title = capped
-    ? t("上下文窗口上限 {window} tokens（模型 {model}）；点击修改", {
+    ? t("上下文窗口上限 {window} tokens（模型 {model}）；点击调整", {
       window: context.window.toLocaleString(),
       model: (context.modelWindow ?? context.window).toLocaleString(),
     })
     : t("上下文窗口跟随模型：{window} tokens；点击设置本会话上限", { window: context.window.toLocaleString() });
   chip.setAttribute("aria-label", chip.title);
+  const target = contextWindowTarget;
+  if (elements.contextWindowPopover.hidden || !target) return;
+  if (target.sessionId !== ownerId || !connected) {
+    closeContextWindow(false);
+  } else if (target.awaiting) {
+    if (owner.contextWindow === target.awaiting.tokens) {
+      target.shown = owner.contextWindow;
+      delete target.awaiting;
+    }
+  } else if (!contextWindowSaving && !contextWindowPending && owner.contextWindow !== target.shown) {
+    // The setting was changed elsewhere: show what is stored now.
+    fillContextWindow(snapshot);
+  }
 }
 
 function openContextWindow(): void {
-  const snapshot = store.snapshot();
+  if (!fillContextWindow(store.snapshot())) return;
+  elements.contextWindowError.hidden = true;
+  elements.contextWindowPopover.hidden = false;
+  elements.contextWindowButton.setAttribute("aria-expanded", "true");
+  elements.contextWindowSlider.focus();
+}
+
+/** Points the popover at the selected conversation's stored setting. */
+function fillContextWindow(snapshot: DesktopStoreSnapshot): boolean {
   const ownerId = contextWindowOwner(snapshot);
   const root = snapshot.kernel.sessions[ownerId]?.rootSession;
   const context = snapshot.kernel.sessions[snapshot.selectedSessionId]?.context;
-  const dialog = elements.contextWindowDialog;
-  if (!root || dialog.open) return;
+  if (!root || !context) return false;
   // Without modelWindow the effective window is the model's own: there is no cap, or the cap is not below it.
-  const modelWindow = context ? context.modelWindow ?? (context.window > 0 ? context.window : undefined) : undefined;
-  contextWindowTarget = { sessionId: ownerId, modelWindow };
+  const modelWindow = context.modelWindow ?? context.window;
+  const stops = contextWindowStops(modelWindow, root.contextWindow);
+  contextWindowTarget = { sessionId: ownerId, stops, shown: root.contextWindow };
+  const slider = elements.contextWindowSlider;
+  slider.max = String(stops.length - 1);
+  const stored = root.contextWindow === undefined ? -1 : stops.indexOf(root.contextWindow);
+  slider.value = String(stored < 0 ? stops.length - 1 : stored);
+  slider.disabled = stops.length < 2;
+  elements.contextWindowMinLabel.textContent = formatWindow(stops[0] ?? modelWindow);
+  elements.contextWindowMaxLabel.textContent = t("{tokens} · 跟随模型", { tokens: formatWindow(modelWindow) });
   const name = rootSessionName(root) ?? shortId(ownerId);
   const parts = [
-    modelWindow ? t("模型窗口 {tokens} tokens，上限不能超过它。", { tokens: modelWindow.toLocaleString() }) : "",
-    t("上限决定上下文用量显示和自动压缩时机；留空则跟随模型。"),
+    stops.length < 2
+      ? t("模型窗口 {tokens} tokens，已经不能再调小。", { tokens: modelWindow.toLocaleString() })
+      : t("拖动后松开即生效；最右端跟随模型（{tokens} tokens）。", { tokens: modelWindow.toLocaleString() }),
+    t("上限决定上下文用量显示和自动压缩时机。"),
     selectedAgent(snapshot) ? t("子任务沿用父会话「{name}」的设置。", { name }) : t("本会话的子任务也沿用此设置。"),
   ];
-  elements.contextWindowHint.textContent = parts.filter(Boolean).join("");
-  elements.contextWindowInput.value = root.contextWindow === undefined ? "" : String(root.contextWindow);
-  elements.contextWindowInput.max = String(modelWindow ?? MAX_SESSION_CONTEXT_WINDOW);
-  elements.contextWindowReset.hidden = root.contextWindow === undefined;
-  elements.contextWindowError.hidden = true;
-  dialog.showModal();
-  elements.contextWindowInput.select();
+  elements.contextWindowHint.textContent = parts.join("");
+  showContextWindowStop();
+  return true;
+}
+
+/** The slider's position, as a cap or `null` for the model's own window. */
+function contextWindowAtSlider(): number | null | undefined {
+  const target = contextWindowTarget;
+  if (!target) return undefined;
+  const index = Number(elements.contextWindowSlider.value);
+  const tokens = target.stops[index];
+  if (tokens === undefined) return undefined;
+  return index === target.stops.length - 1 ? null : tokens;
+}
+
+function showContextWindowStop(): void {
+  const target = contextWindowTarget;
+  const tokens = contextWindowAtSlider();
+  if (!target || tokens === undefined) return;
+  const shown = tokens ?? target.stops.at(-1) ?? 0;
+  const text = tokens === null
+    ? t("{tokens} · 跟随模型", { tokens: formatWindow(shown) })
+    : formatWindow(shown);
+  elements.contextWindowValue.textContent = text;
+  elements.contextWindowValue.classList.toggle("capped", tokens !== null);
+  elements.contextWindowSlider.setAttribute("aria-valuetext", tokens === null
+    ? t("跟随模型，{tokens} tokens", { tokens: shown.toLocaleString() })
+    : t("{tokens} tokens", { tokens: shown.toLocaleString() }));
+}
+
+/**
+ * A release (or a key press) settles the slider. Arrow keys fire one change per
+ * step, so the save waits for the position to rest before it is sent.
+ */
+function queueContextWindow(): void {
+  const tokens = contextWindowAtSlider();
+  if (tokens === undefined) return;
+  if (contextWindowPending?.timer !== undefined) window.clearTimeout(contextWindowPending.timer);
+  contextWindowPending = { tokens, timer: window.setTimeout(flushContextWindow, 260) };
+}
+
+function flushContextWindow(): void {
+  const pending = contextWindowPending;
+  if (!pending) return;
+  if (pending.timer !== undefined) window.clearTimeout(pending.timer);
+  // A save already in flight sends this one when it finishes.
+  if (contextWindowSaving) {
+    contextWindowPending = { tokens: pending.tokens, timer: undefined };
+    return;
+  }
+  contextWindowPending = undefined;
+  void saveContextWindow(pending.tokens);
 }
 
 async function saveContextWindow(tokens: number | null): Promise<void> {
-  const { contextWindowDialog: dialog, contextWindowSave: save, contextWindowCancel: cancel,
-    contextWindowReset: reset, contextWindowError: error, contextWindowInput: input } = elements;
   const target = contextWindowTarget;
-  if (!dialog.open || !target || save.disabled) return;
-  const maximum = target.modelWindow ?? MAX_SESSION_CONTEXT_WINDOW;
-  if (tokens !== null && (!Number.isSafeInteger(tokens) || tokens < MIN_SESSION_CONTEXT_WINDOW || tokens > maximum)) {
-    error.textContent = t("输入 {min} 到 {max} 之间的整数，或留空跟随模型", {
-      min: MIN_SESSION_CONTEXT_WINDOW.toLocaleString(),
-      max: maximum.toLocaleString(),
-    });
-    error.hidden = false;
-    input.focus();
-    return;
-  }
+  if (!target || tokens === ((target.awaiting ? target.awaiting.tokens : target.shown) ?? null)) return;
+  const error = elements.contextWindowError;
   error.hidden = true;
-  save.disabled = cancel.disabled = reset.disabled = input.readOnly = true;
+  contextWindowSaving = true;
   try {
     await dispatchAcrossReconnect({ action: "session.context-window", sessionId: target.sessionId, tokens });
-    dialog.close();
+    target.awaiting = { tokens: tokens ?? undefined };
   } catch (failure) {
     error.textContent = commandErrorMessage(failure);
     error.hidden = false;
-    input.focus();
+    if (!elements.contextWindowPopover.hidden && !contextWindowPending) fillContextWindow(store.snapshot());
   } finally {
-    save.disabled = cancel.disabled = reset.disabled = input.readOnly = false;
+    contextWindowSaving = false;
+    if (contextWindowPending) flushContextWindow();
+    else render();
   }
+}
+
+/** Closes the popover; a position still settling is saved rather than lost. */
+function closeContextWindow(restoreFocus: boolean): void {
+  if (elements.contextWindowPopover.hidden) return;
+  flushContextWindow();
+  elements.contextWindowPopover.hidden = true;
+  elements.contextWindowButton.setAttribute("aria-expanded", "false");
+  if (restoreFocus) elements.contextWindowButton.focus();
 }
 
 /** Opens the new-child form for one conversation; the child is created under it. */
@@ -1725,31 +1866,58 @@ function handleTranscriptScroll(): void {
  * message the reader was looking at rather than to a scroll offset that the
  * prepended history has just moved.
  */
-async function loadOlderHistory(): Promise<void> {
+async function loadOlderHistory(automatic = false): Promise<void> {
   if (transcriptState.loadingHistory) return;
   const snapshot = store.snapshot();
   const sessionId = snapshot.selectedSessionId;
-  const session = snapshot.kernel.sessions[sessionId];
-  if (!session || session.messageOffset === 0) return;
-  const from = Math.max(0, session.messageOffset - HISTORY_PAGE_SIZE);
+  if (automatic && historyRetry?.sessionId === sessionId && Date.now() < historyRetry.at) return;
+  const missing = missingHistoryPage(snapshot.kernel.sessions[sessionId], HISTORY_PAGE_SIZE);
+  if (!missing) return;
   transcriptState.loadingHistory = true;
+  let applied = false;
   try {
-    const page = await dispatchAcrossReconnect({
-      action: "session.transcript",
-      sessionId,
-      from,
-      limit: session.messageOffset - from,
-    });
+    const page = await dispatchAcrossReconnect({ action: "session.transcript", sessionId, ...missing });
     if (!isTranscriptPage(page) || page.sessionId !== store.snapshot().selectedSessionId) return;
     const anchor = elements.transcript.scrollHeight - elements.transcript.scrollTop;
     if (!store.applyTranscriptPage(page)) return;
+    applied = true;
     render();
     elements.transcript.scrollTop = Math.max(0, elements.transcript.scrollHeight - anchor);
   } catch {
     // A refused or disconnected backfill simply leaves the history where it is.
   } finally {
     transcriptState.loadingHistory = false;
+    if (applied) {
+      if (historyRetry?.sessionId === sessionId) clearHistoryRetry();
+    } else if (sessionId === store.snapshot().selectedSessionId) {
+      deferHistoryRetry(sessionId);
+    }
   }
+}
+
+function clearHistoryRetry(): void {
+  if (historyRetry) clearTimeout(historyRetry.timer);
+  historyRetry = undefined;
+}
+
+/** Holds automatic fetches back for a moment, then renders so a still-short transcript asks again. */
+function deferHistoryRetry(sessionId: string): void {
+  clearHistoryRetry();
+  const timer = setTimeout(() => {
+    if (historyRetry?.timer === timer) scheduleTranscriptRender();
+  }, HISTORY_RETRY_MS);
+  historyRetry = { sessionId, at: Date.now() + HISTORY_RETRY_MS, timer };
+}
+
+/**
+ * A conversation that does not reach above the backfill line — including one
+ * that arrived with none of its messages — would otherwise wait for a scroll
+ * that can never happen. Fetching here keeps filling it page by page.
+ */
+function fillShortTranscript(sessionId: string): void {
+  if (sessionId !== store.snapshot().selectedSessionId) return;
+  if (elements.transcript.scrollTop >= HISTORY_BACKFILL_TRIGGER_PX) return;
+  void loadOlderHistory(true);
 }
 
 function isTranscriptPage(value: unknown): value is {
@@ -1927,8 +2095,8 @@ function updateSessionRow(row: SessionRowView, session: SessionListItem, connect
     row.actions = createSessionActions(session.sessionId);
     row.node.append(row.actions.node);
   }
-  const { spawn, rename, pin, remove } = row.actions;
-  spawn.disabled = rename.disabled = pin.disabled = !connected || armed;
+  const { rename, pin, remove } = row.actions;
+  rename.disabled = pin.disabled = !connected || armed;
   pin.title = session.pinned ? t("取消置顶") : t("置顶会话");
   pin.setAttribute("aria-label", t("置顶会话"));
   pin.setAttribute("aria-pressed", String(session.pinned === true));
@@ -2019,17 +2187,12 @@ async function confirmAgentDeletion(): Promise<void> {
 
 function createSessionActions(sessionId: string): NonNullable<SessionRowView["actions"]> {
   const node = element("div", "session-actions");
-  const spawn = element("button", "session-action session-spawn") as HTMLButtonElement;
   const rename = element("button", "session-action session-rename") as HTMLButtonElement;
   const pin = element("button", "session-action session-pin") as HTMLButtonElement;
   const remove = element("button", "session-action session-delete") as HTMLButtonElement;
-  spawn.append(uiIcon("spawn"));
   rename.append(uiIcon("pencil"));
   pin.append(uiIcon("pin"));
-  spawn.type = rename.type = pin.type = remove.type = "button";
-  spawn.title = t("在此会话下新建子 Agent");
-  spawn.setAttribute("aria-label", spawn.title);
-  spawn.addEventListener("click", () => openAgentCompose(sessionId));
+  rename.type = pin.type = remove.type = "button";
   rename.title = t("重命名会话");
   rename.setAttribute("aria-label", rename.title);
   rename.addEventListener("click", () => openSessionRename(sessionId));
@@ -2046,8 +2209,8 @@ function createSessionActions(sessionId: string): NonNullable<SessionRowView["ac
     const root = store.snapshot().kernel.sessions[sessionId]?.rootSession;
     void perform(t("删除会话 {label}", { label: rootSessionName(root) ?? shortId(sessionId) }), { action: "session.delete", sessionId });
   });
-  node.append(spawn, rename, pin, remove);
-  return { node, spawn, rename, pin, remove };
+  node.append(rename, pin, remove);
+  return { node, rename, pin, remove };
 }
 
 function openSessionRename(sessionId: string): void {
@@ -2184,8 +2347,19 @@ function renderConversation(snapshot: DesktopStoreSnapshot): void {
   }
   transcriptState.sessionId = snapshot.selectedSessionId;
   transcriptState.end = offset + messages.length;
+  if (sessionChanged && historyRetry?.sessionId !== snapshot.selectedSessionId) clearHistoryRetry();
   if (messages.length === 0 && !streaming && !thinking) {
     transcriptState.heights.sync([]);
+    if (missingHistoryPage(session, HISTORY_PAGE_SIZE)) {
+      // The conversation exists but none of it is held yet: say so and fetch
+      // it, rather than greet the reader as if the session were new.
+      if (sessionChanged || !transcript.querySelector(":scope > .history-loading")) {
+        transcript.replaceChildren(historyLoading());
+      }
+      sessionSearch.paint();
+      fillShortTranscript(snapshot.selectedSessionId);
+      return;
+    }
     const empty = emptyTranscript(Boolean(child), childEnded);
     transcript.replaceChildren(empty);
     if (sessionChanged) animateTranscriptHero(empty.querySelector(":scope > div"));
@@ -2300,6 +2474,7 @@ function renderConversation(snapshot: DesktopStoreSnapshot): void {
   if (shouldPin) transcript.scrollTo({ top: transcript.scrollHeight, behavior: "auto" });
   scheduleTranscriptMeasurement();
   sessionSearch.paint();
+  fillShortTranscript(snapshot.selectedSessionId);
 }
 
 function currentSessionTexts(snapshot: DesktopStoreSnapshot): string[] {
@@ -2812,6 +2987,19 @@ const MAIN_SESSION_EXAMPLES: ReadonlyArray<{ label: string; prompt: string; atta
     attach: "desktop",
   },
 ];
+
+function historyLoading(): HTMLElement {
+  const loading = element("div", "empty-transcript history-loading");
+  loading.setAttribute("role", "status");
+  const inner = element("div");
+  const heading = element("strong");
+  heading.textContent = t("正在载入这段对话…");
+  const body = element("span");
+  body.textContent = t("历史记录在本机，按需读取；如果后台暂时没有响应，会自动重试。");
+  inner.append(heading, body);
+  loading.append(inner);
+  return loading;
+}
 
 function emptyTranscript(isChild: boolean, childEnded = false): HTMLElement {
   const empty = element("div", "empty-transcript");

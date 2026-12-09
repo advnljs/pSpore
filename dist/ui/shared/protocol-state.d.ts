@@ -1,4 +1,4 @@
-import type { RuntimeMessage } from "../../domain/runtime.js";
+import type { RuntimeMessage, SessionView } from "../../domain/runtime.js";
 import { type KernelState } from "../../kernel/state.js";
 import type { EventEnvelope } from "../../protocol/schema.js";
 export interface ProtocolUiState {
@@ -23,6 +23,17 @@ export interface ProtocolApplyResult {
 }
 export declare function initialProtocolUiState(): ProtocolUiState;
 export declare function replaceProtocolSnapshot(current: ProtocolUiState, kernel: KernelState, cursors: Readonly<Record<string, number>>): ProtocolUiState;
+/**
+ * The history page a client should ask for next, or `undefined` when it already
+ * holds the start of the conversation. A session can arrive holding none of its
+ * messages — a snapshot shared among many long sessions leaves some with only
+ * an offset, and older daemons even left the offset at 0 — so an empty window
+ * that is short of `messageCount` asks for the tail rather than for nothing.
+ */
+export declare function missingHistoryPage(session: Pick<SessionView, "messageOffset" | "messageCount" | "messages"> | undefined, pageSize: number): {
+    from: number;
+    limit: number;
+} | undefined;
 /**
  * Merges an older page of history in front of what a client already holds.
  * Only prepending is supported: the newest messages arrive with events, and a

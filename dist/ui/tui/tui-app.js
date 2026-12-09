@@ -8,6 +8,7 @@ import { TUI_HELP_LINES } from "./commands.js";
 import { PsporeTuiView } from "./view.js";
 import { activityDetailLines } from "../shared/activity.js";
 import { conversationIntent, selectedAgent } from "../shared/presentation.js";
+import { missingHistoryPage } from "../shared/protocol-state.js";
 export const MODEL_SETUP_OFFER_PROMPT = "Run the model setup wizard now? [Y/n]";
 export const MODEL_SETUP_OFFER_LINES = [
     "No model is configured yet, so prompts would fail with model_not_configured.",
@@ -189,12 +190,12 @@ export class PsporeTuiApp {
         const state = this.#store.snapshot();
         const sessionId = state.selectedSessionId;
         const session = state.kernel.sessions[sessionId];
-        if (!session || session.messageOffset === 0)
+        const missing = missingHistoryPage(session, HISTORY_PAGE_SIZE);
+        if (!missing)
             return;
-        const from = Math.max(0, session.messageOffset - HISTORY_PAGE_SIZE);
         this.#loadingHistory = true;
         try {
-            const page = await this.#command("session.transcript", { from, limit: session.messageOffset - from }, sessionId);
+            const page = await this.#command("session.transcript", missing, sessionId);
             if (this.#store.applyTranscriptPage(page))
                 this.#tui.requestRender();
         }
@@ -442,6 +443,10 @@ export class PsporeTuiApp {
             if (input.startsWith("/select ")) {
                 const selected = this.#store.selectSession(input.slice(8).trim());
                 this.#store.setNotice(`Selected session ${selected}`);
+                // A session can arrive with its history held back; fetch its tail now
+                // rather than show an empty conversation until the reader scrolls.
+                if (this.#store.snapshot().kernel.sessions[selected]?.messages.length === 0)
+                    void this.#loadOlderHistory();
                 return;
             }
             if (input.startsWith("/agent-spawn ")) {

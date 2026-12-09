@@ -59,6 +59,26 @@ export function replaceProtocolSnapshot(
 }
 
 /**
+ * The history page a client should ask for next, or `undefined` when it already
+ * holds the start of the conversation. A session can arrive holding none of its
+ * messages — a snapshot shared among many long sessions leaves some with only
+ * an offset, and older daemons even left the offset at 0 — so an empty window
+ * that is short of `messageCount` asks for the tail rather than for nothing.
+ */
+export function missingHistoryPage(
+  session: Pick<SessionView, "messageOffset" | "messageCount" | "messages"> | undefined,
+  pageSize: number,
+): { from: number; limit: number } | undefined {
+  if (!session) return undefined;
+  const end = session.messages.length === 0
+    ? Math.max(session.messageOffset, session.messageCount)
+    : session.messageOffset;
+  if (end <= 0) return undefined;
+  const from = Math.max(0, end - pageSize);
+  return { from, limit: end - from };
+}
+
+/**
  * Merges an older page of history in front of what a client already holds.
  * Only prepending is supported: the newest messages arrive with events, and a
  * page that would leave a hole is refused rather than silently reordered.
@@ -68,7 +88,24 @@ export function applyTranscriptPage(
   page: { sessionId: string; from: number; count: number; messages: readonly RuntimeMessage[] },
 ): ProtocolUiState {
   const session = current.kernel.sessions[page.sessionId];
-  if (!session || page.from >= session.messageOffset) return current;
+  if (!session) return current;
+  if (session.messages.length === 0) {
+    // Nothing is held to join onto, so a page that reaches the end of the
+    // transcript simply becomes the tail. This is how a session an older
+    // daemon published without its messages (and at offset 0) is recovered.
+    if (page.messages.length === 0 || page.from + page.messages.length !== page.count) return current;
+    return {
+      ...current,
+      kernel: {
+        ...current.kernel,
+        sessions: {
+          ...current.kernel.sessions,
+          [page.sessionId]: { ...session, messageOffset: page.from, messages: structuredClone(page.messages) },
+        },
+      },
+    };
+  }
+  if (page.from >= session.messageOffset) return current;
   if (page.from + page.messages.length < session.messageOffset) return current;
   const older = page.messages.slice(0, session.messageOffset - page.from);
   if (older.length === 0) return current;
