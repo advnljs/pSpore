@@ -1,0 +1,38 @@
+name: Smoke bisect 0.1.76
+on:
+  push:
+    branches:
+      - claude/smoke-bisect-076-*
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install desktop test dependencies and CJK fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends --yes xvfb dbus-x11 fonts-noto-cjk libnss3 libgtk-3-0t64 libgbm1 libasound2t64 libxss1 libxtst6
+      - run: npm ci
+      - name: Full Electron desktop smoke
+        env:
+          PSPORE_ELECTRON_NO_SANDBOX: "1"
+          PSPORE_ELECTRON_SMOKE_TIMEOUT_MS: "180000"
+        run: dbus-run-session -- npm run test:electron
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: smoke-${{ github.ref_name }}
+          path: |
+            /tmp/pspore-electron-smoke-*/smoke
+            /tmp/pspore-electron-owned-smoke-*/smoke
+          if-no-files-found: warn
+          retention-days: 2

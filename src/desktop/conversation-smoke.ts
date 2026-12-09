@@ -208,7 +208,30 @@ async function exerciseWheelReading(
   })()`;
   addTools("wheel-reading", 27, 28);
   publish(true);
-  await wait(`${group}?.querySelectorAll('.tool-call').length === 28 && ${preserved}`);
+  const diagnose = `(() => {
+    const t = document.querySelector('#transcript');
+    const a = t.querySelector('[data-wheel-reading-anchor]');
+    const g = document.querySelector('.process-message[data-active=true]');
+    const marked = [...document.querySelectorAll('.tool-call')].find((n) => n.textContent.includes(t.dataset.wheelReadingLabel || '\\u0000'));
+    return JSON.stringify({ count: g ? g.querySelectorAll('.tool-call').length : null,
+      groups: document.querySelectorAll('.process-message').length, activeGroups: document.querySelectorAll('.process-message[data-active=true]').length,
+      anchor: Boolean(a), sameLabelCard: Boolean(marked), sameLabelDelta: marked ? marked.getBoundingClientRect().top - Number(t.dataset.wheelReadingAnchorTop) : null,
+      anchorDelta: a ? a.getBoundingClientRect().top - Number(a.dataset.wheelReadingAnchor) : null,
+      scrollDelta: t.scrollTop - Number(t.dataset.wheelReadingTop), open: a ? a.closest('.process-details')?.open : null,
+      scrollTop: t.scrollTop, scrollHeight: t.scrollHeight, client: t.clientHeight,
+      keys: [...t.querySelectorAll('[data-virtual-key]')].map((n) => n.dataset.virtualKey + '@' + Math.round(n.getBoundingClientRect().top) + '+' + n.offsetHeight),
+      spacers: [...t.children].filter((n) => !n.dataset.virtualKey).map((n) => n.className + ':' + n.offsetHeight),
+      focus: document.activeElement && (document.activeElement.id || document.activeElement.className) });
+  })()`;
+  await webContents.executeJavaScript(`(() => { const t = document.querySelector('#transcript'); const a = t.querySelector('[data-wheel-reading-anchor]'); t.dataset.wheelReadingLabel = a.querySelector('.tool-call-target')?.textContent ?? ''; t.dataset.wheelReadingAnchorTop = a.dataset.wheelReadingAnchor; })()`);
+  const trace: string[] = [String(await webContents.executeJavaScript(diagnose))];
+  const tracer = setInterval(() => { void webContents.executeJavaScript(diagnose).then((value) => trace.push(String(value)), () => undefined); }, 150);
+  try {
+    await wait(`${group}?.querySelectorAll('.tool-call').length === 28 && ${preserved}`);
+  } finally {
+    clearInterval(tracer);
+    await writeFile(join(output, "wheel-trace.json"), `[${trace.join(",\n")}]`);
+  }
   messages.push({ role: "assistant", text: "滚轮阅读用例已完成。" });
   publish(false);
   await wait(`document.querySelector('#session-status').textContent === 'IDLE' && ${preserved}`);
