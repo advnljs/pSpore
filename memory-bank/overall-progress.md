@@ -10,7 +10,9 @@
   - 文档：README 中英文。版本升为 0.1.77，重新生成 `dist/`。
 - 修改文件：`src/policy/policy.ts`、`src/agents/agent-tools.ts`、`src/agents/agent-manager.ts`、`src/application/agent-application.ts`、`src/daemon/daemon.ts`、`src/pi/pi-runtime-adapter.ts`、`src/sessions/session-catalog.ts`、`src/settings/compaction-settings.ts`、`src/domain/runtime.ts`、`src/desktop/{ipc-contract,validation}.ts`、`src/desktop/renderer/{index.html,renderer.ts,icons.ts,styles.css,messages-en.ts}`、`src/cli/main.ts`、`src/ui/tui/{commands,tui-app}.ts`。测试：`test/unit/{host-policy-interfaces,session-catalog,desktop-ipc-validation}.test.ts`、`test/integration/{agent-fork,session-context-window}.test.ts`、`test/desktop/child-sessions.mjs`。
 - 验证（macOS 本地）：类型检查和构建通过；i18n、策略、目录、IPC 解码的定向单元测试通过。单元测试全量 344 项中 8 项失败，全部是既有的 macOS 平台差异（`/private/var` 路径、`/proc`），与本次改动无关。真实 Daemon 集成测试需要 Linux，交给验证分支 `claude/desktop-verify-077` 的 CI。
-- 当前状态：功能提交 `9d79bb5`（`claude/fork-subagents`），Linux 验证运行中。
+- Linux 验证分支 `claude/desktop-verify-077`：首轮 [48227244142](https://github.com/advnljs/pSpore/actions/runs/48227244142) 发现两处问题。一是新集成测试用的 `main` 会话在首次提示前尚未加载，改为测试内自建会话。二是数字输入框的 `max` 触发浏览器原生校验，拦截提交，表单加 `novalidate`，由界面显示中文错误。第二轮 [48227600114](https://github.com/advnljs/pSpore/actions/runs/48227600114) 全部通过：`npm run check`（含新集成测试与 dist 一致性）、Electron 1920×1080 三次重复、真实 Daemon 演示、完整桌面冒烟。截图确认：自动派发全程无审批弹窗；会话行有 4 个操作；上下文窗口对话框与上限标签（窗口 64k）；行内新建子 Agent 对话框写明父会话；新子任务在父会话里显示派发记录。
+- 自查后另修三处：TUI `/window abc` 的 NaN 会被 JSON 序列化成 null、意外清除上限，现改为报用法错误；桌面数字框读不出的输入改为报错，不再当作跟随模型；新建子 Agent 后不再被「列表已刷新」覆盖确认提示。
+- 当前状态：最终提交 `acc3ad6`（`claude/fork-subagents`）。
 
 ## 2026-12-09 CST — 0.1.76 GitHub Release 公开；npm 待补发
 
