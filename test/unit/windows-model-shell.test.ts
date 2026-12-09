@@ -139,3 +139,54 @@ test("recognizes an interpreter in a direct request, not a prohibition, file nam
     assert.throws(() => windowsModelShell(fallback("Get-ChildItem"), input), /pass JavaScript directly to Node/);
   }
 });
+
+test("runs an existing local script for a step Node cannot do, in the interpreter its extension names", () => {
+  const job = String.raw`C:\作业 (1)\job.json`;
+  const script = (path: string, args: readonly string[] = [], extra: Record<string, unknown> = {}) => ({
+    interpreter: "host-shell", fallbackReason: "Embedding a ZIP part in a DOCX needs WPS COM automation.", script: path, args, ...extra,
+  });
+  assert.deepEqual(planWindowsModelShell(script(String.raw`C:\作业 (1)\pack-ole.ps1`, ["-JobPath", job, "-Volume:", "3", "O'Brien’s"])), {
+    interpreter: "powershell",
+    command: String.raw`& 'C:\作业 (1)\pack-ole.ps1' -JobPath 'C:\作业 (1)\job.json' -Volume: '3' 'O''Brien’’s'`,
+  });
+  // Values that only look like options stay literal strings.
+  assert.equal(planWindowsModelShell(script(String.raw`C:\jobs\a.ps1`, ["-5", "--force", "-Path=x", "-a b"])).command,
+    String.raw`& 'C:\jobs\a.ps1' '-5' '--force' '-Path=x' '-a b'`);
+  assert.deepEqual(planWindowsModelShell(script(String.raw`c:\jobs\..\jobs\Merge Parts.BAT`, [job, "a&b|c^d", ""])), {
+    interpreter: "cmd",
+    command: String.raw`"c:\jobs\Merge Parts.BAT" "C:\作业 (1)\job.json" "a&b|c^d" ""`,
+  });
+  assert.equal(planWindowsModelShell(script(String.raw`D:\tools\check.cmd`)).command, String.raw`"D:\tools\check.cmd"`);
+  // The user may name PowerShell 7 for a .ps1; a batch file always runs in Command Prompt.
+  assert.equal(windowsModelShell(script(String.raw`C:\jobs\a.ps1`), "请用 pwsh 运行"), "pwsh");
+  assert.equal(windowsModelShell(script(String.raw`C:\jobs\a.bat`), "请用 PowerShell 运行"), "cmd");
+  assert.equal(windowsModelShell(script(String.raw`C:\jobs\a.ps1`), "use cmd"), "powershell");
+});
+
+test("refuses a malformed script call before approval and names the preflight layer", () => {
+  const base = { interpreter: "host-shell", fallbackReason: "WPS COM automation." };
+  const refused = (input: Record<string, unknown>, pattern: RegExp) =>
+    assert.throws(() => planWindowsModelShell(input), (error: Error) => error.message.startsWith("pSpore preflight refused") && pattern.test(error.message),
+      JSON.stringify(input));
+  refused({ script: String.raw`C:\jobs\a.ps1` }, /interpreter host-shell/);
+  refused({ ...base, script: String.raw`C:\jobs\a.ps1`, command: "Get-Date" }, /either command or script/);
+  refused({ ...base }, /needs a command/);
+  refused({ ...base, script: String.raw`jobs\a.ps1` }, /absolute drive path/);
+  refused({ ...base, script: String.raw`\\server\share\a.ps1` }, /absolute drive path/);
+  refused({ ...base, script: String.raw`C:\jobs\a.exe` }, /\.ps1, \.bat or \.cmd/);
+  refused({ ...base, script: String.raw`C:\jobs\a.js` }, /\.ps1, \.bat or \.cmd/);
+  refused({ ...base, script: String.raw`C:\jobs\a.bat`, args: ['say "hi"'] }, /cannot contain " or %/);
+  refused({ ...base, script: String.raw`C:\jobs\a.cmd`, args: ["%PATH%"] }, /cannot contain " or %/);
+  refused({ ...base, script: String.raw`C:\jobs\a.ps1`, args: ["one\ntwo"] }, /line break/);
+  refused({ ...base, script: String.raw`C:\jobs\a.ps1`, args: "-JobPath x" }, /array of strings/);
+  refused({ ...base, script: String.raw`C:\jobs\a.ps1`, args: Array.from({ length: 65 }, () => "x") }, /at most 64/);
+  assert.throws(() => planWindowsModelShell({ script: String.raw`C:\jobs\a.ps1`, interpreter: "host-shell" }), /requires fallbackReason/);
+  // An ordinary command the preflight does not recognize says so, and points at the script entry.
+  refused({ ...base, command: "Get-ChildItem" }, /not a recognized Windows operation.*existing local \.ps1, \.bat or \.cmd/s);
+});
+
+test("recognizes WPS Office automation servers alongside Microsoft Office", () => {
+  for (const progId of ["KWPS.Application", "Kwps.Application", "WPS.Application", "KET.Application", "KWPP.Application"]) {
+    assert.equal(windowsModelShell(fallback(`$app = New-Object -ComObject ${progId}; $app.Visible = $false; $app.Quit()`)), "powershell", progId);
+  }
+});

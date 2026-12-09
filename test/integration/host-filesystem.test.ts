@@ -27,6 +27,8 @@ test("uses the native spelling, glob dialect and read flags for both supported p
   const windowsShellGuidelines = pipeShellSyntaxGuidelines("win32").join(" ");
   assert.match(windowsShellGuidelines, /For custom general-purpose processing, pass JavaScript ES module source directly to the bundled Node runtime/);
   assert.match(windowsShellGuidelines, /Start Windows-specific work with the matching Windows-native tool/);
+  assert.match(windowsShellGuidelines, /fall back for that step only: run an existing local \.ps1, \.bat or \.cmd file with interpreter host-shell/);
+  assert.match(windowsShellGuidelines, /Say which layer stopped a step: pSpore preflight, approval denied or cancelled, Windows refused/);
 });
 
 test("the Windows standalone adapter retains the Node search text, limits and aborts", async (context) => {

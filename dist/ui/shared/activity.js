@@ -262,7 +262,7 @@ function toolTarget(toolName, input) {
         return [query ? `“${compactText(query, 72)}”` : "workspace", path ? `in ${compactPath(path)}` : ""].filter(Boolean).join(" ");
     }
     if (toolName === "shell")
-        return compactText(redactText(stringValue(input["command"]) ?? "command"), 110);
+        return compactText(redactText(stringValue(input["command"]) ?? stringValue(input["script"]) ?? "command"), 110);
     if (toolName === "memory_append")
         return "durable daily note";
     if (toolName === "memory_curate") {

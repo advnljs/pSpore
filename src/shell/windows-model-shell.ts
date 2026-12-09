@@ -3,6 +3,7 @@ import { pathToFileURL } from "node:url";
 
 import type { ShellResult } from "./shell-service.js";
 import { windowsProcessQuery } from "./windows-process-query.js";
+import { windowsScriptCall } from "./windows-script.js";
 import type { WindowsHostInterpreter } from "./windows-shell.js";
 
 const interpreterName = "`?(powershell(?:\\.exe)?|pwsh(?:\\.exe)?|cmd(?:\\.exe)?|command prompt)`?";
@@ -28,7 +29,11 @@ const systemCommand = /^(?:Get-Service|Get-CimClass|Get-CimInstance|Get-WmiObjec
 const nativeCommand = /^(?:reg(?:\.exe)?\s+(?:query|add|delete|copy|export|import)|sc\.exe\s+(?:query|queryex|qc)|schtasks(?:\.exe)?\s+\/query|systeminfo(?:\.exe)?)(?=$|\s)/iu;
 const registryCommand = /^(?:\(\s*)?(?:Get-ChildItem|(?:Get|New|Set|Remove|Clear)-Item(?:Property(?:Value)?)?)\s+(?:(?:-LiteralPath|-Path)\s+)?['"]?(?:HK(?:LM|CU|CR|U|CC):|(?:Microsoft\.PowerShell\.Core\\)?Registry::HKEY_[A-Z_]+)\\/iu;
 const comActivation = /^(?:\$[a-z_]\w*\s*=\s*)?New-Object\s+-ComObject\s+['"]?([a-z][\w.-]*)(?=$|['"\s;])/iu;
-const automationObjects = new Set(["excel.application", "word.application", "powerpoint.application", "outlook.application", "schedule.service"]);
+const automationObjects = new Set([
+  "excel.application", "word.application", "powerpoint.application", "outlook.application", "schedule.service",
+  // WPS Office registers its own writer, spreadsheet and presentation servers.
+  "kwps.application", "wps.application", "ket.application", "et.application", "kwpp.application", "wpp.application",
+]);
 const shortcutRead = /^(?:\(New-Object\s+-ComObject\s+['"]?WScript\.Shell['"]?\)|\$([a-z_]\w*)\s*=\s*New-Object\s+-ComObject\s+['"]?WScript\.Shell['"]?\s*;\s*\$\1)\.CreateShortcut\(\s*['"][^'"\r\n]+\.lnk['"]\s*\)\.TargetPath$/iu;
 const windowsFolderQuery = /^\[Environment\]::GetFolderPath\(\s*['"](?:Startup|DesktopDirectory)['"]\s*\)$/iu;
 const commandBoundary = String.raw`[ \t]*(?:;|\r?\n)\s*`;
@@ -57,6 +62,9 @@ function windowsOperation(command: string): "host-shell" | "powershell" | undefi
   return undefined;
 }
 
+/** Names the layer that refused, so the model can tell it apart from approval, Windows or the script itself. */
+const PREFLIGHT = "pSpore preflight refused the call before approval or launch:";
+
 interface WindowsModelShellPlan {
   readonly interpreter: "node" | "host-shell" | WindowsHostInterpreter;
   readonly command?: string;
@@ -67,12 +75,25 @@ export function planWindowsModelShell(
   currentUserInput?: string,
 ): WindowsModelShellPlan {
   const host = input["interpreter"] === "host-shell";
+  let script: ReturnType<typeof windowsScriptCall>;
+  try {
+    script = windowsScriptCall(input);
+  } catch (error) {
+    throw new Error(`${PREFLIGHT} ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (script && !host) throw new Error(`${PREFLIGHT} a script runs with interpreter host-shell and a fallbackReason naming the Windows capability it needs.`);
+  if (script && input["command"] !== undefined) throw new Error(`${PREFLIGHT} pass either command or script, not both.`);
+  if (!script && typeof input["command"] !== "string") throw new Error(`${PREFLIGHT} shell needs a command, or a script with interpreter host-shell.`);
   if (host) {
     const reason = input["fallbackReason"];
     if (typeof reason !== "string" || !reason.trim()) {
       throw new Error("host-shell requires fallbackReason. Use the built-in tools or pass JavaScript to Node for ordinary work.");
     }
     const requested = currentUserInput === undefined ? undefined : explicitlyRequestedWindowsInterpreter(currentUserInput);
+    if (script) {
+      // The file decides the interpreter; only PowerShell 7 is a choice the user can make for a .ps1.
+      return { interpreter: script.interpreter === "powershell" && requested === "pwsh" ? "pwsh" : script.interpreter, command: script.command };
+    }
     if (requested) return { interpreter: requested };
   }
   const command = input["command"];
@@ -83,10 +104,12 @@ export function planWindowsModelShell(
   if (!host) return { interpreter: "node" };
   const fallback = typeof command === "string" ? windowsOperation(command) : undefined;
   if (fallback) return { interpreter: fallback };
-  throw new Error("Use list/read/document/search/edit or pass JavaScript directly to Node for listing, sorting, reading bytes and file metadata. "
+  throw new Error(`${PREFLIGHT} this host-shell command is not a recognized Windows operation. `
+    + "Use list/read/document/search/edit or pass JavaScript directly to Node for listing, sorting, reading bytes and file metadata. "
     + "For example: import { readdir } from 'node:fs/promises'; console.log(await readdir(process.cwd())); "
     + "For process memory use Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 10 Name,Id,WorkingSet64 as a standalone query. "
-    + "Use a separate host-shell call for a Windows Registry, service, system information, Authenticode signature, a pSpore shortcut, or another supported COM operation, or when the current user directly requests an interpreter.");
+    + "Use a separate host-shell call for a Windows Registry, service, system information, Authenticode signature, a pSpore shortcut, or another supported COM operation, or when the current user directly requests an interpreter. "
+    + "For a step that needs a Windows capability Node lacks, run an existing local .ps1, .bat or .cmd file with script and args.");
 }
 
 export function windowsModelShell(input: Readonly<Record<string, unknown>>,

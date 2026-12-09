@@ -282,7 +282,92 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
   }, "record for a delivered result whose task is gone");
   assert.ok(await exists(`${goneRecord} .child-dispatch-card:disabled`));
   assert.match(await text(goneRecord), /任务记录已不在/);
-  process.stdout.write("Desktop child sessions passed at 1920×1080: switching paints each conversation; task records open read-only and running tasks; briefs lead back to the parent.\n");
+
+  // A task dispatched mid-run sits right after the running step group. A reader
+  // who scrolled back keeps their place while the group keeps growing.
+  const live = task("task-live", "并行核对 beta 模块的发布清单", "running", "agent", 0);
+  const running = kernel.sessions[parentId].messages;
+  running.push({ role: "user", text: "继续检查，并把 beta 的核对分给子任务。" },
+    { role: "assistant", text: "", toolCalls: [{ id: "spawn-live", name: "agent_spawn", input: JSON.stringify({ objective: live.objective }) }] },
+    { role: "toolResult", text: '{"id":"task-live"}', toolCallId: "spawn-live", toolName: "agent_spawn" });
+  live.parentMessageCount = running.length;
+  let step = 0;
+  const addSteps = (count) => {
+    for (let index = 0; index < count; index += 1) {
+      step += 1;
+      const id = `live-${step}`;
+      running.push({ role: "assistant", text: "", toolCalls: [{ id, name: "list", input: JSON.stringify({ path: `/project/live-${step}` }) }] },
+        { role: "toolResult", text: "样例目录", toolCallId: id, toolName: "list" });
+    }
+  };
+  addSteps(24);
+  kernel.agents[live.id] = live;
+  kernel.sessions[live.sessionId] = view(live.sessionId, [brief(live.objective)], { status: "running" });
+  const publish = (status) => {
+    const session = kernel.sessions[parentId];
+    kernel.sessions[parentId] = { ...session, messages: [...running], messageCount: running.length, status };
+    win.webContents.send("fixture:frame", { version: 1, kind: "snapshot", snapshot: kernel, cursors: { fixture: 0 } });
+  };
+  publish("running");
+  const liveRecord = `[data-virtual-key="dispatch:${live.id}"]`;
+  const group = ".process-message[data-active=true]";
+  await waitFor(() => evaluate(`document.querySelectorAll('${group} .tool-call').length === 25`), "running group with the spawn and 24 steps");
+  await evaluate(`(() => { const t = document.querySelector('#transcript'); t.scrollTop = t.scrollHeight; document.querySelector('#composer-input').focus({ preventScroll: true }); })()`);
+  await waitFor(() => evaluate(`(() => {
+    const record = ${get(liveRecord)};
+    const groupNode = document.querySelector('${group}');
+    return Boolean(record && groupNode && groupNode.nextElementSibling === record);
+  })()`), "record right after the running group");
+  await shoot("05-parent-running-with-record");
+  const box = await evaluate(`(() => { const b = document.querySelector('#transcript').getBoundingClientRect(); return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }; })()`);
+  win.webContents.debugger.attach("1.3");
+  try {
+    await win.webContents.debugger.sendCommand("Input.dispatchMouseEvent", { type: "mouseWheel", ...box, deltaX: 0, deltaY: -350 });
+  } finally {
+    win.webContents.debugger.detach();
+  }
+  await waitFor(() => evaluate(`(() => {
+    const t = document.querySelector('#transcript');
+    const bounds = t.getBoundingClientRect();
+    const anchor = [...document.querySelectorAll('${group} .tool-call')].find((card) => {
+      const b = card.getBoundingClientRect();
+      return b.top >= bounds.top + 80 && b.bottom <= bounds.bottom - 20;
+    });
+    if (!anchor || t.scrollHeight - t.clientHeight - t.scrollTop < 200) return false;
+    document.querySelectorAll('[data-live-anchor]').forEach((node) => node.removeAttribute('data-live-anchor'));
+    anchor.dataset.liveAnchor = String(anchor.getBoundingClientRect().top);
+    t.dataset.liveTop = String(t.scrollTop);
+    return true;
+  })()`), "reader scrolled back into the running group");
+  const kept = `(() => {
+    const t = document.querySelector('#transcript');
+    const anchor = t.querySelector('[data-live-anchor]');
+    return Boolean(anchor?.closest('.process-details')?.open)
+      && Math.abs(anchor.getBoundingClientRect().top - Number(anchor.dataset.liveAnchor)) <= 2
+      && Math.abs(t.scrollTop - Number(t.dataset.liveTop)) <= 2;
+  })()`;
+  for (let round = 0; round < 6; round += 1) {
+    addSteps(2);
+    publish("running");
+    const count = 25 + step - 24;
+    await waitFor(() => evaluate(`document.querySelectorAll('${group} .tool-call').length === ${count}`), `round ${round + 1} steps rendered`);
+    // Hold the check across several frames, not just one lucky sample.
+    for (let sample = 0; sample < 8; sample += 1) {
+      await new Promise((done) => setTimeout(done, 60));
+      assert.ok(await evaluate(kept), `reading position kept in round ${round + 1}, sample ${sample + 1}`);
+    }
+  }
+  running.push({ role: "assistant", text: "beta 已派给子任务，alpha 检查完成。" });
+  publish("idle");
+  await waitFor(() => evaluate(`document.querySelector('#session-status')?.textContent === 'IDLE'`), "run settled");
+  await evaluate(`(() => { const t = document.querySelector('#transcript'); t.scrollTop = t.scrollHeight; t.dispatchEvent(new Event('scroll')); })()`);
+  // The record stays where the task was dispatched, between its step group and the final answer.
+  await waitFor(() => evaluate(`(() => {
+    const record = ${get(liveRecord)};
+    return Boolean(record?.previousElementSibling?.classList.contains('process-message')
+      && record.nextElementSibling?.textContent.includes('alpha 检查完成'));
+  })()`), "record kept between the steps and the final answer");
+  process.stdout.write("Desktop child sessions passed at 1920×1080: switching paints each conversation; task records open read-only and running tasks; briefs lead back to the parent; a record after a running group keeps the reader's place.\n");
 }
 
 async function waitFor(check, label, within = 8_000) {

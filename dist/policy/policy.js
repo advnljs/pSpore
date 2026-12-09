@@ -2,6 +2,7 @@ import { realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { localAbsolutePathComparison } from "../platform/local-filesystem.js";
 import { shellHostPolicy } from "../shell/host-policy.js";
+import { windowsScriptCall } from "../shell/windows-script.js";
 const MUTATING_CAPABILITIES = new Set([
     "fs.write",
     "fs.delete",
@@ -128,16 +129,19 @@ export class PolicyEngine {
                 };
             }
             case "shell": {
-                const command = stringInput(input, "command") ?? "";
+                // Approval shows the exact invocation a Windows script runs with.
+                const script = this.#platform === "win32" ? windowsScriptPreview(input) : undefined;
+                const command = script?.command ?? stringInput(input, "command") ?? "";
                 const cwd = await canonicalizePotentialPath(stringInput(input, "cwd") ?? this.#cwd, this.#cwd);
                 const shellRisks = classifyShellRisk(command, this.#platform);
+                const scriptRisks = script && !isWithin(this.#workspaceRoot, script.path) ? ["script is outside the configured workspace"] : [];
                 return {
                     capability: shellRisks.some((reason) => reason.startsWith("privilege")) ? "privilege.escalate" : "process.exec",
                     canonicalTarget: cwd,
-                    summary: `shell in ${cwd}`,
+                    summary: script ? `run ${script.interpreter === "cmd" ? "batch" : "PowerShell"} script in ${cwd}` : `shell in ${cwd}`,
                     command,
                     cwd,
-                    riskReasons: [...this.#pathRisks(cwd, false), ...shellRisks],
+                    riskReasons: [...this.#pathRisks(cwd, false), ...scriptRisks, ...shellRisks],
                 };
             }
             case "notify":
@@ -210,6 +214,15 @@ export class PolicyEngine {
             risks.push("target path may contain credentials or secrets");
         }
         return risks;
+    }
+}
+function windowsScriptPreview(input) {
+    try {
+        return windowsScriptCall(input);
+    }
+    catch {
+        // The tool's own preflight rejects an invalid script before it reaches approval.
+        return undefined;
     }
 }
 export function classifyShellRisk(command, platform = process.platform) {

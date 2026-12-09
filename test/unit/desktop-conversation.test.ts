@@ -89,8 +89,12 @@ test("shows each child task as one record after the message it followed, not as 
     ],
   });
   assert.deepEqual(rows.map((row) => row.key), [
-    "message:0", "process:1", "dispatch:task-b", "message:3", "dispatch:task-a", "message:4", "message:5", "message:7", "dispatch:task-c",
+    "message:0", "process:1", "dispatch:task-b", "message:3", "dispatch:task-a", "message:4", "message:5", "message:7",
   ]);
+  // A task without a dispatch position never trails the conversation; a delegated one shows where its result arrived.
+  const unanchored = conversationRows(messages, 0, true, { dispatched: [{ agentId: "task-b", objective: "delegated task" }, { agentId: "task-c", objective: "unanchored task" }] });
+  assert.deepEqual(unanchored.map((row) => row.key), ["message:0", "process:1", "message:3", "message:4", "message:5", "dispatch:task-b", "message:7"]);
+  assert.deepEqual(unanchored[5], { kind: "dispatch", key: "dispatch:task-b", agentId: "task-b", text: "delegated task" });
   assert.equal(conversationRowText(rows[2]!), "delegated task");
   // A result from a task no longer on record still shows as one record, with its status.
   const orphan = conversationRows(messages, 0, false);

@@ -7,7 +7,8 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { CmdOutputDecoder, resolveWindowsShell } from "../../src/shell/windows-shell.js";
 import { ShellService, type ShellRequest } from "../../src/shell/shell-service.js";
-import { createCoreShellTool, createCoreTools } from "../../src/tools/core-tools.js";
+import { createCoreShellTool, createCoreTools, validateCoreToolCall } from "../../src/tools/core-tools.js";
+import { planWindowsModelShell } from "../../src/shell/windows-model-shell.js";
 
 const system = "C:\\Windows\\System32";
 const powershell = win32.join(system, "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -166,6 +167,61 @@ describe("native Windows shell", { skip: process.platform !== "win32" }, () => {
     userInput = "现在用 Node 阅读文件";
     await assert.rejects(call({ interpreter: "host-shell", fallbackReason: "User authorized PowerShell before.", command: "Get-ChildItem" }),
       /pass JavaScript directly to Node/);
+  });
+
+  test("runs an existing PS1, BAT or CMD for a step Node cannot do and returns its own output, exit code and Windows refusals", async () => {
+    const { service, request } = await fixture();
+    const tool = createCoreShellTool({
+      workspaceRoot: request.cwd, shell: service, defaultShellTimeoutMs: 25_000, maxShellOutputBytes: 4_096,
+    }, () => "把 ZIP 拆分后装入 WPS 文档，这个要你自动运行");
+    const call = async (params: Record<string, unknown>) => {
+      const result = await tool.execute("s", params, undefined, undefined, {} as never);
+      assert.ok(result.content[0]?.type === "text");
+      return JSON.parse(result.content[0].text) as { shell: string; exitCode: number; stdout: string; stderr: string };
+    };
+    const jobs = join(request.cwd, "作业 (1)");
+    await mkdir(jobs);
+    const job = join(jobs, "job.json");
+    await writeFile(job, "{}");
+    // Windows PowerShell 5.1 reads a script without a BOM in the ANSI code page.
+    const powershellScript = join(jobs, "pack ole.ps1");
+    await writeFile(powershellScript, "\uFEFFparam([string]$JobPath, [int]$Volume = 1, [string]$Note)\r\n"
+      + "Write-Output \"job=$JobPath vol=$Volume note=$Note exists=$(Test-Path -LiteralPath $JobPath)\"\r\n"
+      + "[Console]::Error.Write('脚本 警告')\r\nexit 7\r\n", "utf8");
+    const reason = "Embedding each ZIP part in a DOCX needs WPS COM automation, which Node lacks.";
+    const packed = await call({ interpreter: "host-shell", fallbackReason: reason, script: powershellScript, args: ["-JobPath", job, "-Volume", "3", "-Note", "O'Brien (中文)"] });
+    assert.match(packed.shell, /powershell\.exe$/i);
+    assert.equal(packed.exitCode, 7, packed.stderr);
+    assert.equal(packed.stdout.trim(), `job=${job} vol=3 note=O'Brien (中文) exists=True`);
+    assert.match(packed.stderr, /脚本 警告/);
+
+    const batch = join(jobs, "merge parts.bat");
+    await writeFile(batch, "@echo off\r\necho first=%~1\r\necho second=%~2\r\necho count=%3\r\nexit /b 5\r\n", "utf8");
+    const merged = await call({ interpreter: "host-shell", fallbackReason: reason, script: batch, args: [job, "a&b|c", ""] });
+    assert.match(merged.shell, /cmd\.exe$/i);
+    assert.equal(merged.exitCode, 5, merged.stderr);
+    assert.match(merged.stdout, new RegExp(`first=${job.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}`));
+    assert.match(merged.stdout, /second=a&b\|c/);
+    assert.match(merged.stdout, /count=""/);
+
+    const check = join(jobs, "check.cmd");
+    await writeFile(check, "@echo off\r\necho CHECK_OK\r\n", "utf8");
+    const checked = await call({ interpreter: "host-shell", fallbackReason: reason, script: check });
+    assert.equal(checked.exitCode, 0, checked.stderr);
+    assert.equal(checked.stdout.trim(), "CHECK_OK");
+
+    // The preflight refuses a missing script before approval, and says so.
+    assert.match(validateCoreToolCall("shell", { interpreter: "host-shell", fallbackReason: reason, script: join(jobs, "missing.ps1") }, undefined) ?? "",
+      /^pSpore preflight refused the call before approval or launch: script .*missing\.ps1 does not exist/);
+    assert.equal(validateCoreToolCall("shell", { interpreter: "host-shell", fallbackReason: reason, script: batch, args: [job] }, undefined), undefined);
+
+    // Windows' own execution policy still applies to a script and its refusal comes back as is.
+    const plan = planWindowsModelShell({ interpreter: "host-shell", fallbackReason: reason, script: powershellScript, args: ["-JobPath", job] });
+    assert.equal(plan.interpreter, "powershell");
+    const refused = await service.run({ ...request, command: plan.command ?? "", interpreter: "powershell", envDelta: { PSExecutionPolicyPreference: "Restricted" } });
+    assert.notEqual(refused.exitCode, 0);
+    assert.doesNotMatch(refused.stdout, /job=/);
+    assert.match(refused.stderr, /running scripts is disabled|UnauthorizedAccess|PSSecurityException|禁止运行脚本/i);
   });
 
   test("runs ordinary read-only process queries in the Windows interpreters without a user interpreter request", async () => {

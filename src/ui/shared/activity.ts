@@ -286,7 +286,7 @@ function toolTarget(toolName: string, input: Record<string, unknown>): string {
     const path = stringValue(input["path"]);
     return [query ? `“${compactText(query, 72)}”` : "workspace", path ? `in ${compactPath(path)}` : ""].filter(Boolean).join(" ");
   }
-  if (toolName === "shell") return compactText(redactText(stringValue(input["command"]) ?? "command"), 110);
+  if (toolName === "shell") return compactText(redactText(stringValue(input["command"]) ?? stringValue(input["script"]) ?? "command"), 110);
   if (toolName === "memory_append") return "durable daily note";
   if (toolName === "memory_curate") {
     const entries = Array.isArray(input["entries"]) ? input["entries"].length : undefined;

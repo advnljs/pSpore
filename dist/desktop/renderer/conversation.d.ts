@@ -39,7 +39,7 @@ export interface ChildTaskRows {
         agentId: string;
         objective: string;
     };
-    /** Tasks this conversation dispatched, oldest first, each after the message it followed. */
+    /** Tasks this conversation dispatched, oldest first, each after the message it followed (without one, at its delivered result). */
     dispatched?: readonly {
         agentId: string;
         objective: string;

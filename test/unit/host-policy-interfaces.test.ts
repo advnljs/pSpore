@@ -76,3 +76,22 @@ async function workspace(context: TestContext): Promise<string> {
   context.after(() => rm(root, { recursive: true, force: true }));
   return root;
 }
+
+test("asks to run a Windows script with the exact invocation, its directory and where the script lives", async (context) => {
+  const root = await workspace(context);
+  const engine = await PolicyEngine.create({ workspaceRoot: root, cwd: root, platform: "win32", mode: "ask_risky", rules: [] });
+  const result = await engine.evaluate({
+    sessionId: "s", toolCallId: "script", toolName: "shell",
+    input: { interpreter: "host-shell", fallbackReason: "WPS COM automation.", script: String.raw`C:\outside\pack ole.ps1`, args: ["-JobPath", "C:\\作业\\job.json"], cwd: root },
+  });
+  assert.equal(result.decision, "ask");
+  assert.equal(result.capability, "process.exec");
+  assert.equal(result.command, String.raw`& 'C:\outside\pack ole.ps1' -JobPath 'C:\作业\job.json'`);
+  assert.equal(result.cwd, root);
+  assert.match(result.summary, /PowerShell script/);
+  assert.ok(result.riskReasons.includes("script is outside the configured workspace"));
+  assert.ok(result.riskReasons.includes("Windows shell command requires review"));
+  // Elsewhere the same input is an ordinary shell request with no script preview.
+  const linux = await PolicyEngine.create({ workspaceRoot: root, cwd: root, platform: "linux", mode: "ask_risky", rules: [] });
+  assert.equal((await linux.evaluate({ sessionId: "s", toolCallId: "script", toolName: "shell", input: { command: "true", script: "C:\\a.ps1", cwd: root } })).command, "true");
+});

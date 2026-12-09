@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
 import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { defineTool } from "../pi/define-tool.js";
@@ -10,6 +11,7 @@ import { localPathKey, readOnlyOpenFlags } from "../platform/local-filesystem.js
 import { explainHostAccessError } from "../platform/host-access-error.js";
 import { pipeShellSyntaxGuidelines } from "../shell/shell-service.js";
 import { planWindowsModelShell, windowsModelShell, windowsNodeCommandHint } from "../shell/windows-model-shell.js";
+import { MAX_WINDOWS_SCRIPT_ARG_CHARS, MAX_WINDOWS_SCRIPT_ARGS, windowsScriptCall } from "../shell/windows-script.js";
 import { atomicWriteFile } from "../storage/atomic.js";
 const listParameters = Type.Object({
     path: Type.String({ minLength: 1, description: "Directory path, relative to the workspace or absolute." }),
@@ -62,12 +64,24 @@ const shellFields = {
 };
 const windowsShellParameters = Type.Object({
     ...shellFields,
+    command: Type.Optional(Type.String({
+        minLength: 1, maxLength: 131_072,
+        description: "JavaScript for Node, or a host-shell command. Omit it when running a script.",
+    })),
     interpreter: Type.Optional(Type.Union([Type.Literal("node"), Type.Literal("host-shell")], {
-        description: "Use host-shell directly for supported Windows-native operations or an interpreter requested by the current user. General-purpose JavaScript defaults to node. Supported standalone Get-Process and tasklist.exe queries select the Windows interpreter automatically.",
+        description: "Use host-shell directly for supported Windows-native operations, a local script, or an interpreter requested by the current user. General-purpose JavaScript defaults to node. Supported standalone Get-Process and tasklist.exe queries select the Windows interpreter automatically.",
     })),
     fallbackReason: Type.Optional(Type.String({
         minLength: 1, maxLength: 512,
-        description: "Required for host-shell. Explain which supported Windows operation needs it or which interpreter the current user requested. The explanation does not authorize execution.",
+        description: "Required for host-shell. Explain which Windows capability Node lacks for this step, which supported Windows operation needs it, or which interpreter the current user requested. The explanation does not authorize execution.",
+    })),
+    script: Type.Optional(Type.String({
+        minLength: 1, maxLength: 4_096,
+        description: "Absolute path of an existing local .ps1, .bat or .cmd file to run with host-shell instead of command. The extension selects PowerShell or Command Prompt.",
+    })),
+    args: Type.Optional(Type.Array(Type.String({ maxLength: MAX_WINDOWS_SCRIPT_ARG_CHARS }), {
+        maxItems: MAX_WINDOWS_SCRIPT_ARGS,
+        description: "Arguments for script, one string each; paths with spaces stay one argument. For a .ps1, a bare -Name item is a parameter name.",
     })),
 }, { additionalProperties: false });
 const posixShellParameters = Type.Object(shellFields, { additionalProperties: false });
@@ -327,6 +341,10 @@ export function validateCoreToolCall(toolName, input, currentUserInput) {
         return undefined;
     try {
         const interpreter = windowsModelShell(input, currentUserInput);
+        const script = windowsScriptCall(input);
+        if (script && !existingFile(script.path)) {
+            return `pSpore preflight refused the call before approval or launch: script ${script.path} does not exist or is not a file.`;
+        }
         if (interpreter === "node" && input["interpreter"] !== "node" && typeof input["command"] === "string"
             && /^(?:Get-Process|tasklist(?:\.exe)?)(?=\s|[|;]|$)/iu.test(input["command"].trimStart())) {
             return "This process query uses unsupported arguments. For local memory rankings call process_details with no arguments and report its workingSetBytes. Divide by 1048576 for MiB.";
@@ -335,6 +353,14 @@ export function validateCoreToolCall(toolName, input, currentUserInput) {
     }
     catch (error) {
         return error instanceof Error ? error.message : "Invalid Windows shell request";
+    }
+}
+function existingFile(path) {
+    try {
+        return statSync(path).isFile();
+    }
+    catch {
+        return false;
     }
 }
 export function createCoreShellTool(options, currentUserInput, platform = process.platform) {
@@ -355,14 +381,22 @@ export function createCoreShellTool(options, currentUserInput, platform = proces
         execute: async (_toolCallId, params, signal) => {
             throwIfAborted(signal);
             const plan = platform === "win32" ? planWindowsModelShell(params, currentUserInput?.()) : undefined;
-            const handle = await options.shell.start({
-                command: plan?.command ?? params.command,
+            const command = plan?.command ?? params.command;
+            if (command === undefined)
+                throw new Error("shell needs a command");
+            const start = options.shell.start({
+                command,
                 ...(plan === undefined ? {} : { interpreter: plan.interpreter }),
                 cwd: absolutePath(params.cwd ?? options.workspaceRoot, options.workspaceRoot),
                 mode: "pipe",
                 timeoutMs: params.timeoutMs ?? options.defaultShellTimeoutMs,
                 maxOutputBytes: options.maxShellOutputBytes,
                 ...(signal === undefined ? {} : { signal }),
+            });
+            // A script that never started is a host failure, not a script result.
+            const script = "script" in params ? params.script : undefined;
+            const handle = script === undefined ? await start : await start.catch((error) => {
+                throw new Error(`The Windows host could not start ${script}: ${error instanceof Error ? error.message : String(error)}`);
             });
             const result = await handle.completion;
             const summary = {
@@ -377,7 +411,7 @@ export function createCoreShellTool(options, currentUserInput, platform = proces
                 capturedBytes: result.capturedBytes,
                 artifactPath: result.artifactPath,
                 artifactSha256: result.artifactSha256,
-                hint: plan?.interpreter === "node" ? windowsNodeCommandHint(params.command, result) : undefined,
+                hint: plan?.interpreter === "node" ? windowsNodeCommandHint(command, result) : undefined,
             };
             return {
                 content: [{ type: "text", text: JSON.stringify(summary, null, 2) }],

@@ -22,7 +22,7 @@ export type ConversationRow =
 export interface ChildTaskRows {
   /** This is the session of a child task; its first message is the parent's brief. */
   brief?: { agentId: string; objective: string };
-  /** Tasks this conversation dispatched, oldest first, each after the message it followed. */
+  /** Tasks this conversation dispatched, oldest first, each after the message it followed (without one, at its delivered result). */
   dispatched?: readonly { agentId: string; objective: string; after?: number }[];
 }
 
@@ -59,8 +59,12 @@ export function conversationRows(
     if (delivered) {
       // The task's own record already says it finished; its delivery is not a user turn.
       process = undefined;
-      if (!dispatched.has(delivered.agentId) && !rows.some((row) => row.kind === "dispatch" && row.agentId === delivered.agentId)) {
-        rows.push({ kind: "dispatch", key: `dispatch:${delivered.agentId}`, agentId: delivered.agentId, text: "", status: delivered.status });
+      const task = dispatched.get(delivered.agentId);
+      // A task with no dispatch position (or no record any more) shows where its result arrived.
+      if (task?.after === undefined && !rows.some((row) => row.kind === "dispatch" && row.agentId === delivered.agentId)) {
+        rows.push(task
+          ? { kind: "dispatch", key: `dispatch:${delivered.agentId}`, agentId: delivered.agentId, text: task.objective }
+          : { kind: "dispatch", key: `dispatch:${delivered.agentId}`, agentId: delivered.agentId, text: "", status: delivered.status });
       }
       return;
     }
@@ -87,17 +91,18 @@ function placeDispatches(rows: ConversationRow[], tasks: readonly NonNullable<Ch
     if (placed.some((row) => row.kind === "dispatch" && row.agentId === task.agentId)) continue;
     const row: ConversationRow = { kind: "dispatch", key: `dispatch:${task.agentId}`, agentId: task.agentId, text: task.objective };
     const after = task.after;
+    // A task recorded without its dispatch position would otherwise sit under
+    // whatever comes last, live work included; the session list still has it.
+    if (after === undefined) continue;
     // Followed history that is not loaded yet: it appears when that page is.
-    if (after !== undefined && after < offset - 1) continue;
+    if (after < offset - 1) continue;
     let position = placed.length;
-    if (after !== undefined) {
-      // Just before the loaded window (or before any message) leads it; otherwise
-      // it follows the row holding that message, after records already there.
-      const holder = after < offset ? -1 : placed.findIndex((candidate) => lastIndex(candidate) >= after);
-      if (holder >= 0 || after < offset) {
-        position = holder + 1;
-        while (placed[position]?.kind === "dispatch") position += 1;
-      }
+    // Just before the loaded window (or before any message) leads it; otherwise
+    // it follows the row holding that message, after records already there.
+    const holder = after < offset ? -1 : placed.findIndex((candidate) => lastIndex(candidate) >= after);
+    if (holder >= 0 || after < offset) {
+      position = holder + 1;
+      while (placed[position]?.kind === "dispatch") position += 1;
     }
     placed.splice(position, 0, row);
   }
@@ -127,7 +132,7 @@ export function toolCallSummary(call: RuntimeToolCall): string {
   try { input = JSON.parse(call.input); } catch { return compact(call.input); }
   if (!input || typeof input !== "object" || Array.isArray(input)) return compact(call.input);
   const values = input as Record<string, unknown>;
-  const fields = ["command", "path", "file_path", "query", "url", "title", "serverId", "toolName", "action", "pattern", "objective", "agentId", "sessionId", "id"];
+  const fields = ["command", "script", "path", "file_path", "query", "url", "title", "serverId", "toolName", "action", "pattern", "objective", "agentId", "sessionId", "id"];
   const parts = fields.flatMap((field) => typeof values[field] === "string" && values[field] ? [String(values[field])] : []);
   return compact(parts.length ? parts.slice(0, 2).join(" · ") : call.input === "{}" ? t("无参数") : call.input);
 }
