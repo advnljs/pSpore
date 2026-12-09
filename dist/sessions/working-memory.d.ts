@@ -1,4 +1,6 @@
+import { type ReadSessionFacts } from "./session-facts.js";
 export declare const SESSION_PROGRESS_MAX_CHARS = 3000;
+export declare const SESSION_FACT_STORAGE_BYTES = 12000;
 declare const PROGRESS_SIZE_LIMIT: {
     utf16: number;
     bytes: number;
@@ -17,6 +19,7 @@ export interface SessionProgress {
     text: string;
     facts?: string;
     factsIssue?: "malformed";
+    factsIncomplete?: true;
     capacity?: ProgressCapacity;
     cleared?: true;
     updatedAt?: string;
@@ -49,6 +52,36 @@ export declare class SessionWorkingMemory {
     writeInterruptedRequests(content: string, expectedRevision: string | null): Promise<void>;
     load(): Promise<WorkingMemorySnapshot>;
     readProgress(includeCapacity?: boolean): Promise<SessionProgress>;
+    readFacts(options: ReadSessionFacts): Promise<{
+        status: string;
+        revision: string;
+        total?: never;
+        records?: never;
+        nextOffset?: never;
+    } | {
+        nextOffset: number | null;
+        omitted?: string;
+        status: string;
+        revision: string;
+        ref: string;
+        offset: number;
+        text: string;
+        total?: never;
+        records?: never;
+    } | {
+        status: string;
+        revision: string;
+        total: number;
+        records: ({
+            ref: string;
+            text: string;
+        } | {
+            ref: string;
+            openByRef: boolean;
+        })[];
+        nextOffset: number | null;
+    }>;
+    editFact(expectedRevision: string, ref: string, text: string, signal?: AbortSignal): Promise<SessionProgress>;
     replaceProgress(expectedRevision: string, text: string, signal?: AbortSignal): Promise<SessionProgress>;
     clearProgress(expectedRevision: string, signal?: AbortSignal): Promise<SessionProgress>;
     replaceProgressFacts(expectedRevision: string, text: string, signal?: AbortSignal): Promise<SessionProgress>;

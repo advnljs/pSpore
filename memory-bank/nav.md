@@ -1,5 +1,9 @@
 # Project Navigation
 
+## 在当前会话检索已确认事实
+
+`src/sessions/session-facts.ts` 处理会话事实的引用、检索及分页。`src/sessions/working-memory.ts` 负责写入、修订校验及提供给模型的有界摘录。相关仓库测试在 `test/unit/session-checkpoint-tool.test.ts` 与 `test/integration/session-checkpoint.test.ts`。
+
 ## 后台中断时待核对的用户请求
 
 - `src/sessions/interrupted-requests.ts` 管理每会话有界收件记录。`src/pi/pi-runtime-adapter.ts` 负责入队、转录消费、恢复与按需回查。

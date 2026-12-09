@@ -2,15 +2,17 @@ import { Type } from "typebox";
 
 import { defineTool, type ToolDefinition } from "../pi/define-tool.js";
 import { type RecallRequest, sanitizeEvidenceText, type SessionEvidence } from "../sessions/session-evidence.js";
-import { SESSION_PROGRESS_MAX_CHARS, type SessionProgress, type SessionWorkingMemory } from "../sessions/working-memory.js";
+import { type ReadSessionFacts, SESSION_FACT_REF } from "../sessions/session-facts.js";
+import { SESSION_FACT_STORAGE_BYTES, SESSION_PROGRESS_MAX_CHARS, type SessionProgress, type SessionWorkingMemory } from "../sessions/working-memory.js";
 import { tokenize } from "./tokenizer.js";
 
 export const SESSION_CHECKPOINT_TOOL_NAME = "session_checkpoint";
 
 const REVISION_PATTERN = "^(?:new|[a-f0-9]{64})$";
 const REVISION = new RegExp(REVISION_PATTERN);
+const CHECKPOINT_ACTIONS = ["read", "append", "replace", "replace_facts", "read_facts", "edit_fact", "clear", "recall"] as const;
 const parameters = Type.Object({
-  action: Type.Enum(["read", "append", "replace", "replace_facts", "clear", "recall"], { type: "string" }),
+  action: Type.Enum(CHECKPOINT_ACTIONS, { type: "string" }),
   revision: Type.Optional(Type.String({ pattern: REVISION_PATTERN })),
   text: Type.Optional(Type.String({ maxLength: SESSION_PROGRESS_MAX_CHARS })),
   query: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
@@ -19,7 +21,7 @@ const parameters = Type.Object({
 }, { additionalProperties: false });
 const interruptedParameters = Type.Object({
   ...parameters.properties,
-  action: Type.Enum(["read", "append", "replace", "replace_facts", "clear", "recall", "interrupted"], { type: "string" }),
+  action: Type.Enum([...CHECKPOINT_ACTIONS, "interrupted"], { type: "string" }),
 }, { additionalProperties: false });
 
 type CheckpointIntent = { action: "read" }
@@ -27,11 +29,14 @@ type CheckpointIntent = { action: "read" }
   | { action: "append"; text: string }
   | { action: "replace" | "replace_facts"; revision: string; text: string }
   | { action: "clear"; revision: string }
+  | ({ action: "read_facts" } & ReadSessionFacts)
+  | { action: "edit_fact"; revision: string; ref: string; text: string }
   | ({ action: "recall" } & RecallRequest);
 
 const SOURCE_REF = /^[a-f0-9]{16}:\S{1,111}$/;
 const BROWSE_HINT = "Use recall without query or ref to browse this session's sources. Open a returned ref or try a more specific query.";
-const INVALID_ACTION = "Invalid session_checkpoint parameters. Supply action read, append, replace, replace_facts, clear, recall, or interrupted.";
+const INVALID_ACTION = `Invalid session_checkpoint parameters. Supply one of: ${CHECKPOINT_ACTIONS.join(", ")}, interrupted.`;
+const FACTS_MORE_HINT = "Use read_facts to find saved facts and edit_fact to correct or withdraw them.";
 
 export function createSessionCheckpointTool(memory?: SessionWorkingMemory, evidence?: SessionEvidence,
   inspectInterrupted?: () => boolean | Promise<boolean>): ToolDefinition {
@@ -40,11 +45,11 @@ export function createSessionCheckpointTool(memory?: SessionWorkingMemory, evide
     label: "Session Checkpoint",
     description: [
       "Checkpoint multi-stage work within this session, including facts for later in the task. Skip routine checkpoints. Omit credentials.",
-      "read returns milestones, facts and revision. append saves one evidenced fact that stays true as work advances.",
-      "replace keeps a short current stage and next steps. replace_facts edits saved facts. Empty text clears that part.",
-      "Both parts and formatting share 3,000 UTF-16 units, 4,000 UTF-8 bytes and 850 estimated tokens. Capacity counts ASCII as 1 unit and other code points as 4 (4 units per token).",
-      "For replacements reuse a known current revision from the checkpoint or write result. Use new only when progress is absent. Read when unknown or on conflict. To clear both, use clear with the current saved revision and omit text.",
-      "recall verifies history by query or ref, or browses with neither. Page by integer offset. Use recall when context does not support a requested exact value or relationship. Report missing evidence.",
+      "read returns milestones, visible facts and revision. append saves one distinct fact. replace changes only milestones. replace_facts replaces a complete fact set.",
+      "read_facts searches or pages saved facts by query, ref or offset. edit_fact uses its revision and ref. Empty text withdraws that fact.",
+      `Facts store up to ${SESSION_FACT_STORAGE_BYTES} UTF-8 bytes. Each write has 3,000 UTF-16, 4,000 UTF-8 bytes and 850 estimated tokens. Capacity units count ASCII as 1 and other code points as 4.`,
+      "Reuse the current revision or read on conflict. Use new only when progress is absent. Use clear with the saved revision and omit text. It removes all milestones and facts, including facts outside the current view.",
+      "recall verifies history by query or ref, or browses with neither. Page by integer offset. Use recall for unsupported exact values or relationships. Report missing evidence.",
       ...(inspectInterrupted ? [
         "interrupted looks up previously received requests with unconfirmed execution. Use it only when the current user asks to continue interrupted work.",
       ] : []),
@@ -66,9 +71,14 @@ export function createSessionCheckpointTool(memory?: SessionWorkingMemory, evide
         return { content: [{ type: "text", text: JSON.stringify({ historical: true, ...result }) }], details: {} };
       }
       if (!memory) throw new Error("This session has no persistent checkpoint");
+      if (params.action === "read_facts") {
+        const result = await memory.readFacts(params);
+        return { content: [{ type: "text", text: JSON.stringify(result) }], details: { revision: result.revision } };
+      }
       if (params.action === "read") {
         const { text, facts, capacity, ...metadata } = await memory.readProgress(true);
-        return { content: [{ type: "text", text: JSON.stringify({ ...metadata, text, ...(facts ? { facts } : {}), capacity }) }], details: metadata };
+        const hint = metadata.factsIncomplete ? FACTS_MORE_HINT : undefined;
+        return { content: [{ type: "text", text: JSON.stringify({ ...metadata, text, ...(facts ? { facts } : {}), capacity, hint }) }], details: metadata };
       }
       if (params.action === "append") {
         return sessionFactAppendResult(await memory.appendProgress(params.text, signal));
@@ -77,7 +87,9 @@ export function createSessionCheckpointTool(memory?: SessionWorkingMemory, evide
         ? await memory.clearProgress(params.revision, signal)
         : params.action === "replace_facts"
           ? await memory.replaceProgressFacts(params.revision, params.text, signal)
-          : await memory.replaceProgress(params.revision, params.text, signal);
+          : params.action === "edit_fact"
+            ? await memory.editFact(params.revision, params.ref, params.text, signal)
+            : await memory.replaceProgress(params.revision, params.text, signal);
       const { revision: savedRevision, updatedAt, capacity } = updated;
       const details = { revision: savedRevision, ...(updatedAt ? { updatedAt } : {}) };
       return { content: [{ type: "text", text: JSON.stringify({ ...details, capacity }) }], details };
@@ -85,10 +97,11 @@ export function createSessionCheckpointTool(memory?: SessionWorkingMemory, evide
   });
 }
 
-export function sessionFactAppendResult({ added, revision, updatedAt, capacity }: SessionProgress & { added: boolean },
+export function sessionFactAppendResult({ added, revision, updatedAt, capacity, factsIncomplete }: SessionProgress & { added: boolean },
   scope?: "session") {
   const details = { added, revision, ...(updatedAt ? { updatedAt } : {}), ...(scope ? { scope } : {}) };
-  return { content: [{ type: "text" as const, text: JSON.stringify({ ...details, capacity }) }], details };
+  const hint = factsIncomplete ? FACTS_MORE_HINT : undefined;
+  return { content: [{ type: "text" as const, text: JSON.stringify({ ...details, capacity, factsIncomplete, hint }) }], details };
 }
 
 // Normalize before Pi's schema validation and coercion. Calling execute
@@ -101,6 +114,33 @@ function parseIntent(input: unknown): CheckpointIntent {
   if (input.action === "interrupted") {
     if (Object.keys(input).some((key) => key !== "action")) throw new Error("Interrupted request review takes only action.");
     return { action: "interrupted" };
+  }
+  if (input.action === "read_facts" || input.action === "edit_fact") {
+    const revision = "revision" in input ? input.revision : undefined;
+    const ref = "ref" in input ? input.ref : undefined;
+    const text = "text" in input ? input.text : undefined;
+    if (revision != null && (typeof revision !== "string" || !REVISION.test(revision))) {
+      throw new Error("Use the revision returned by read_facts.");
+    }
+    if (ref != null && (typeof ref !== "string" || !SESSION_FACT_REF.test(ref))) {
+      throw new Error("Use the saved fact reference returned by read_facts.");
+    }
+    const query = "query" in input ? input.query : undefined;
+    const suppliedOffset = "offset" in input ? input.offset : undefined;
+    if (input.action === "edit_fact") {
+      if (typeof revision !== "string" || revision === "new" || typeof ref !== "string" || typeof text !== "string"
+        || query != null || suppliedOffset != null) {
+        throw new Error("Edit a saved fact with revision, ref, and text. Send empty text to withdraw it.");
+      }
+      return { action: "edit_fact", revision, ref, text };
+    }
+    if (text != null || (query != null && (typeof query !== "string" || query.length > 512 || typeof ref === "string"))) {
+      throw new Error("Read saved facts by query or ref, with optional offset and revision.");
+    }
+    const safeQuery = typeof query === "string" ? sanitizeEvidenceText(query) : "";
+    if (typeof query === "string" && query.trim() && !safeQuery) throw new Error("Use a safe query to look up saved facts.");
+    return { action: "read_facts", ...(typeof revision === "string" ? { revision } : {}),
+      ...(typeof ref === "string" ? { ref } : {}), ...(safeQuery ? { query: safeQuery } : {}), ...recallOffset(suppliedOffset) };
   }
   if (input.action === "append") {
     const text = "text" in input ? input.text : undefined;

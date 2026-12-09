@@ -2067,9 +2067,9 @@ function sessionProgressContext({ progress }: WorkingMemorySnapshot, includeGuid
   const text = progress.cleared ? "Cleared. Save new progress only from current user instructions or newly verified work."
     : progress.factsIssue ? "Verify the current stage from recent work. Review the editor's unclassified reference."
       : escapeMemoryBoundary(progress.text) || "No rolling milestone is saved.";
-  const formatCapacity = ({ utf16, units }: { utf16: number; units: number }) => `${utf16}/${units}`;
+  const formatCapacity = ({ utf16, bytes, units }: { utf16: number; bytes: number; units: number }) => `${utf16}/${bytes}/${units}`;
   const capacity = progress.capacity;
-  const room = capacity ? "\nWrite room (UTF-16/estimate units). "
+  const room = capacity ? "\nWrite room (UTF-16/UTF-8 bytes/estimate units). "
     + `append ${formatCapacity(capacity.append)}, replace ${formatCapacity(capacity.replace)}, replace_facts ${formatCapacity(capacity.replace_facts)}.` : "";
   return `${includeGuidance ? `${SESSION_MEMORY_GUIDANCE}\n\n` : ""}${label}\n${text}${room}`;
 }
@@ -2355,7 +2355,7 @@ function sourceRedactionNotice(raw: string, safe: string): string {
   return safe === raw.replace(/\r\n?|[\u0085\u2028\u2029]/g, "\n").trim() ? "" : "\n[Some source text was withheld.]";
 }
 
-const CHECKPOINT_STATE_ACTIONS = new Set(["read", "append", "replace", "replace_facts", "clear"]);
+const CHECKPOINT_STATE_ACTIONS = new Set(["read", "append", "replace", "replace_facts", "read_facts", "edit_fact", "clear"]);
 type MemoryReceipt = Extract<ContextMessage, { role: "toolResult" }>;
 
 function checkpointStateAction(name: string, args: unknown): string | undefined {

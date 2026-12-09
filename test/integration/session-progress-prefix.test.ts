@@ -8,8 +8,9 @@ import { test } from "node:test";
 import { PsporeDaemon } from "../../src/daemon/daemon.js";
 import { createSessionCheckpointTool } from "../../src/memory/session-checkpoint-tool.js";
 import { PiRuntimeAdapter } from "../../src/pi/pi-runtime-adapter.js";
+import { writeFactSection } from "../../src/sessions/progress-sections.js";
 import { ProtocolClient } from "../../src/protocol/client.js";
-import { SessionWorkingMemory } from "../../src/sessions/working-memory.js";
+import { SESSION_FACT_STORAGE_BYTES, SessionWorkingMemory } from "../../src/sessions/working-memory.js";
 import { createPsporeModelRuntime } from "../../src/settings/managed-model-credentials.js";
 import { atomicWriteJson } from "../../src/storage/atomic.js";
 import { loadConfig } from "../../src/storage/home.js";
@@ -337,7 +338,7 @@ test("provider sees operation-specific capacity for mixed-script progress before
       return { first, wire, result: wireText(result) };
     };
 
-    const milestone = "Working stage\n" + "調査".repeat(275);
+    const milestone = "Working stage\n" + "調査".repeat(340);
     await send({ action: "replace", revision: "new", text: milestone });
     const pathText = await readFile(progressPath, "utf8");
     const legacy = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(pathText.replaceAll("\n", "\r\n"), "utf16le")]);
@@ -355,17 +356,17 @@ test("provider sees operation-specific capacity for mixed-script progress before
     const fromRead = JSON.parse(reading.result) as { revision: string; capacity: Record<string, { utf16: number; bytes: number; units: number }> };
     const { capacity, revision } = fromRead;
     const available = capacity["append"]!;
-    assert.ok(available.units > 4 && available.units < 350);
-    assert.ok(capacity["replace"]!.units > available.units && capacity["replace_facts"]!.units > available.units);
+    assert.equal(available.units, 3_400);
+    assert.equal(capacity["replace_facts"]!.units, 0);
     assert.match(reading.first.map(wireText).join("\n"),
-      new RegExp(`Write room.*append ${available.utf16}/${available.units}`));
+      new RegExp(`Write room.*append ${available.utf16}/${available.bytes}/${available.units}`));
+    assert.equal((await memory.readProgress()).text, milestone);
 
     const oneBeyond = "🛰".repeat(Math.floor(available.units / 4) + 1);
     const rejected = await send({ action: "append", text: oneBeyond });
-    assert.match(rejected.result, /too long for append.*3400 estimate units.*existing milestones, facts and storage markers/);
-    assert.ok(rejected.result.includes(revision));
+    assert.match(rejected.result, /too long for append.*3400 estimate units/);
     assert.deepEqual(await readFile(progressPath), filled);
-    const fitted = "🛰".repeat(Math.floor(available.units / 4));
+    const fitted = "The final pressure reading was observed at the western gauge.";
     const accepted = await send({ action: "append", text: fitted });
     assert.match(accepted.result, /"added":true/);
 
@@ -374,7 +375,9 @@ test("provider sees operation-specific capacity for mixed-script progress before
     await send({ action: "replace", revision: beforeMilestoneEdit.revision, text: shortened });
     const afterMilestoneEdit = await memory.readProgress();
     assert.equal(afterMilestoneEdit.text, shortened);
-    assert.equal(afterMilestoneEdit.facts, beforeMilestoneEdit.facts);
+    assert.match(afterMilestoneEdit.facts ?? "", /Local fixture/);
+    assert.ok(afterMilestoneEdit.facts?.includes(fitted));
+    assert.equal(beforeMilestoneEdit.factsIncomplete, true);
     const correction = "- Use the confirmed amber clamp.";
     await send({ action: "replace_facts", revision: afterMilestoneEdit.revision, text: correction });
     const fresh = await memory.readProgress();
@@ -387,6 +390,67 @@ test("provider sees operation-specific capacity for mixed-script progress before
     assert.match(cleared.wire.map(wireText).join("\n"), /Cleared\. Save new progress/);
     assert.equal((await memory.readProgress()).cleared, true);
     assert.equal((await readFile(progressPath)).subarray(2).toString("utf16le"), "");
+
+    const entry = "Routine independent measurements remain in the workshop ledger. ".repeat(9).slice(0, 470).trimEnd();
+    const archive = Array.from({ length: 24 }, (_, number) => `- Station S${number + 1}. ${entry}`);
+    archive[23] = "- Quasarium valve located behind the third shield. " + entry;
+    const stored = writeFactSection("Complete the accepted workshop handoff.\r\n", undefined, archive.join("\n"));
+    await writeFile(progressPath, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(stored, "utf16le")]));
+    const readArchive = async (input: Record<string, unknown>) => JSON.parse((await send({ action: "read_facts", ...input })).result);
+    const firstPage = await readArchive({});
+    assert.ok(firstPage.nextOffset > 0);
+    const deep = await readArchive({ revision: firstPage.revision, offset: 20 });
+    assert.ok(deep.records.length > 0);
+    const unique = await readArchive({ revision: deep.revision, query: "Quasarium" });
+    assert.equal(unique.total, 1);
+    const originalArchive = await readFile(progressPath);
+    const remaining = SESSION_FACT_STORAGE_BYTES - Buffer.byteLength(archive.join("\r\n") + "\r\n");
+    assert.ok(remaining > 0 && remaining < 800);
+    const oversizeFact = "An independent bounded measurement was entered in the durable workshop notes. "
+      .repeat(15).slice(0, remaining + 40).trimEnd();
+    const full = await send({ action: "append", text: oversizeFact });
+    assert.match(full.result, /fact storage is too long/);
+    assert.deepEqual(await readFile(progressPath), originalArchive);
+    const partial = await send({ action: "replace_facts", revision: unique.revision, text: "Do not overwrite the archive with one visible item." });
+    assert.match(partial.result, /beyond the current view/);
+    assert.deepEqual(await readFile(progressPath), originalArchive);
+    const obsolete = await readArchive({ offset: 0 });
+    const withdrawn = await send({ action: "edit_fact", revision: obsolete.revision, ref: obsolete.records[0].ref, text: "" });
+    assert.equal(typeof JSON.parse(withdrawn.result).revision, "string");
+    const appended = await send({ action: "append", text: oversizeFact });
+    assert.equal(JSON.parse(appended.result).added, true);
+    const selected = await readArchive({ query: "Quasarium" });
+    const corrected = await send({ action: "edit_fact", revision: selected.revision, ref: selected.records[0].ref,
+      text: "- The violet valve is mounted by the third shield." });
+    assert.equal(typeof JSON.parse(corrected.result).revision, "string");
+    assert.equal((await readArchive({ query: "Quasarium" })).total, 0);
+    assert.ok((await readArchive({ query: "violet valve" })).total >= 1);
+
+    const selectedUser = adapter.branch("capacity").find((item) => item.role === "user");
+    assert.ok(selectedUser?.id);
+    const fork = await adapter.fork("capacity", selectedUser.id);
+    assert.ok(fork.sessionFile && fork.sessionFile !== sessionFile);
+    assert.equal((await readArchive({})).total, 0);
+    await adapter.dispose("capacity");
+    await adapter.resume({ sessionId: "capacity", workspaceId: "fixture", cwd: paths.workspace, sessionFile,
+      model: { provider: "custom-openai", model: "article-fixture" }, thinking: "off" });
+    const resumedPage = await readArchive({});
+    assert.ok(resumedPage.total > 20);
+    const clearedArchive = await send({ action: "clear", revision: resumedPage.revision });
+    assert.match(clearedArchive.wire.map(wireText).join("\n"), /Cleared\. Save new progress/);
+    assert.doesNotMatch(clearedArchive.wire.map(wireText).join("\n"), /violet valve|Quasarium|Station S[0-9]/i);
+    assert.equal((await readArchive({})).total, 0);
+    assert.equal((await readFile(progressPath)).subarray(2).toString("utf16le"), "");
+
+    await adapter.dispose("capacity");
+    await adapter.resume({ sessionId: "capacity", workspaceId: "fixture", cwd: paths.workspace, sessionFile,
+      model: { provider: "custom-openai", model: "article-fixture" }, thinking: "off" });
+    assert.equal((await readArchive({})).total, 0);
+    const empty = await memory.readProgress();
+    await send({ action: "replace", revision: empty.revision, text: "Start the new task." });
+    await send({ action: "append", text: "The new task uses the chartreuse shelf." });
+    await rm(progressPath);
+    assert.equal((await readArchive({})).total, 0);
     assert.deepEqual(api.errors, []);
   } finally {
     await adapter?.disposeAll();

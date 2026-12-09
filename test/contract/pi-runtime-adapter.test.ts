@@ -1944,9 +1944,9 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.match(checkpoint, /Checkpoint multi-stage work/);
     assert.match(checkpoint, /Skip routine checkpoints/);
     assert.match(checkpoint, /within this session.*facts for later in the task/);
-    assert.match(checkpoint, /reuse a known current revision from the checkpoint or write result/);
-    assert.match(checkpoint, /Use new only when progress is absent\. Read when unknown or on conflict/);
-    assert.match(checkpoint, /To clear both, use clear with the current saved revision and omit text/);
+    assert.match(checkpoint, /Reuse the current revision or read on conflict/);
+    assert.match(checkpoint, /Use new only when progress is absent/);
+    assert.match(checkpoint, /clear with the saved revision and omit text.*removes all milestones and facts, including facts outside the current view/);
     assert.match(checkpoint, /read.*replace.*recall.*query.*ref.*offset.*Report missing evidence/);
     assert.match(systemPrompt, /USER\.md">\n# Background\n\nThe original profile was Cedar/);
     assert.match(systemPrompt, /MEMORY\.md">\n# Curated Memory/);

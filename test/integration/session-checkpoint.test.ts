@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { PsporeDaemon } from "../../src/daemon/daemon.js";
 import type { SessionView } from "../../src/domain/runtime.js";
 import { ProtocolClient } from "../../src/protocol/client.js";
+import { writeFactSection } from "../../src/sessions/progress-sections.js";
 import { SessionWorkingMemory } from "../../src/sessions/working-memory.js";
 import { atomicWriteJson } from "../../src/storage/atomic.js";
 import { loadConfig } from "../../src/storage/home.js";
@@ -472,7 +473,8 @@ test("single-step checkpoint append saves a bounded session fact without losing 
       syncBuiltinESMExports();
     }
 
-    const full = Buffer.from("Routine workshop records remain.\n".repeat(90));
+    const full = Buffer.from(writeFactSection("Routine workshop records remain.\n", undefined,
+      Array.from({ length: 22 }, (_, index) => `- Station ${index + 1}. ${"Retain the independent workshop measurements. ".repeat(13)}`).join("\n")));
     await writeFile(progressPath, full);
     const capacity = await inspect("Check total progress limits.", append("Additional confirmed measurements belong in the workshop log."));
     assert.match(capacity.output, /too long/);

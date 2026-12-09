@@ -8,7 +8,8 @@ import { test, type TestContext } from "node:test";
 import { decodeUnicodeText, encodeUnicodeText } from "../../src/documents/plain-text.js";
 import { createSessionCheckpointTool } from "../../src/memory/session-checkpoint-tool.js";
 import { PolicyEngine } from "../../src/policy/policy.js";
-import { SessionWorkingMemory } from "../../src/sessions/working-memory.js";
+import { writeFactSection } from "../../src/sessions/progress-sections.js";
+import { SESSION_FACT_STORAGE_BYTES, SessionWorkingMemory } from "../../src/sessions/working-memory.js";
 
 async function workingMemory(t: TestContext) {
   const home = await mkdtemp(join(tmpdir(), "pspore-progress-"));
@@ -21,12 +22,19 @@ async function workingMemory(t: TestContext) {
 
 test("interrupted review is a session read and its tool result contains no recovered text", async (t) => {
   const { root, memory } = await workingMemory(t);
-  assert.doesNotMatch(JSON.stringify(createSessionCheckpointTool(memory).parameters), /interrupted/);
+  const ordinary = createSessionCheckpointTool(memory);
+  assert.doesNotMatch(JSON.stringify(ordinary.parameters), /"interrupted"/);
+  assert.doesNotMatch(ordinary.description, /interrupted/);
   let reviewed = false;
   const tool = createSessionCheckpointTool(memory, undefined, async () => {
     reviewed = true;
     return true;
   });
+  assert.match(JSON.stringify(tool.parameters), /"interrupted"/);
+  for (const variant of [ordinary, tool]) {
+    assert.match(JSON.stringify(variant.parameters), /"read_facts"/);
+    assert.match(JSON.stringify(variant.parameters), /"edit_fact"/);
+  }
   const result = await tool.execute("review", { action: "interrupted" }, undefined, undefined, {} as never);
   assert.equal(reviewed, true);
   assert.deepEqual(result.details, {});
@@ -273,18 +281,79 @@ test("a legacy checkpoint beyond the write budget remains readable and permits a
   await writeFile(path, edited);
   const current = await memory.readProgress(true);
   assert.match(current.text, /Keep the original direction.*Finish the authorized review/s);
-  assert.equal(current.capacity?.append.utf16, 0);
+  assert.equal(current.capacity?.append.utf16, 3_000);
   assert.equal(current.capacity?.replace.utf16, 3_000);
-  await assert.rejects(memory.appendProgress("Add a fresh fact."), /too long for append.*saved revision/i);
-  assert.equal(await readFile(path, "utf8"), edited);
+  const appended = await memory.appendProgress("Add a fresh fact.");
+  assert.equal(appended.added, true);
+  assert.ok((await readFile(path, "utf8")).startsWith(edited));
 
-  const replaced = await memory.replaceProgress(current.revision, "Keep the original direction.\nFinish the authorized review.");
+  const replaced = await memory.replaceProgress(appended.revision, "Keep the original direction.\nFinish the authorized review.");
   assert.match(replaced.text, /Keep the original direction/);
   assert.match(await readFile(path, "utf8"), /direction\.\r\nFinish/);
   await writeFile(path, `${replaced.text}\nPassword: fixture-private-capacity-value`);
   const filtered = await memory.readProgress(true);
   assert.doesNotMatch(filtered.text, /fixture-private-capacity-value/);
   assert.equal(filtered.capacity, undefined, "raw hidden text contributes no measured length to the result");
+});
+
+
+test("paged fact records keep wrapped editor text and use CAS to update a single range", async (t) => {
+  const { memory, forSession } = await workingMemory(t);
+  await memory.initializeNotes();
+  const path = join(memory.directory, "progress.md");
+  const body = "- The steel collar sits beneath the cover.\n  Hold the handwheel still while inspecting it.\n\n"
+    + "- The gasket test uses the blue tray.\n\n"
+    + "A technician maintains the receiving inventory.\nTwo handwritten notes document its contents.";
+  const edited = writeFactSection("Work continues.\r\n", undefined, body);
+  await writeFile(path, encodeUnicodeText(edited, { encoding: "utf-16be", bom: true }));
+  const found = await memory.readFacts({ query: "handwheel steel" });
+  assert.ok("records" in found);
+  assert.equal(found.records.length, 1);
+  const record = found.records[0]!;
+  const ref = record.ref;
+  assert.ok("text" in record);
+  assert.match(record.text, /steel collar.*handwheel/s);
+  const other = await forSession("main");
+  const outcome = await Promise.allSettled([
+    memory.editFact(found.revision, ref, "The aluminum collar sits beside the cover."),
+    other.editFact(found.revision, ref, "The bronze collar sits beside the cover."),
+  ]);
+  assert.equal(outcome.filter(({ status }) => status === "fulfilled").length, 1);
+  const rejected = outcome.find(({ status }) => status === "rejected");
+  assert.ok(rejected && rejected.status === "rejected");
+  assert.match((rejected.reason as Error).message, /progress changed/);
+  const written = decodeUnicodeText(await readFile(path));
+  assert.equal(written?.encoding, "utf-16be");
+  assert.equal(written?.bom, true);
+  assert.match(written?.text ?? "", /- The (?:aluminum|bronze) collar.*cover\.\r\n\r\n- The gasket test/);
+  assert.doesNotMatch(written?.text ?? "", /handwheel|steel collar/);
+  assert.match(written?.text ?? "", /A technician maintains the receiving inventory\.\r\nTwo handwritten notes/);
+  await assert.rejects(memory.readFacts({ revision: found.revision, ref }), /progress changed/);
+});
+
+test("an over-limit hand-edited archive can shrink by reference without losing its other facts", async (t) => {
+  const { memory } = await workingMemory(t);
+  await memory.initializeNotes();
+  const path = join(memory.directory, "progress.md");
+  const fact = "A documented measurement remains in the workshop register. ".repeat(12).trimEnd();
+  const large = Array.from({ length: 22 }, (_, index) => `- Cell ${index + 1} ${fact}`);
+  assert.ok(Buffer.byteLength(large.join("\n")) > SESSION_FACT_STORAGE_BYTES);
+  await writeFile(path, writeFactSection("Continue verifying the last device.\n", undefined, large.join("\n")));
+  const prior = await readFile(path);
+  const progress = await memory.readProgress(true);
+  assert.equal(progress.factsIncomplete, true);
+  await assert.rejects(memory.appendProgress("An extra verified fact."), /fact storage is too long/);
+  assert.deepEqual(await readFile(path), prior);
+  await assert.rejects(memory.replaceProgressFacts(progress.revision, progress.facts ?? ""), /beyond the current view/);
+  assert.deepEqual(await readFile(path), prior);
+
+  const query = await memory.readFacts({ query: "Cell 1" });
+  assert.ok("records" in query);
+  const first = query.records[0]!;
+  await memory.editFact(query.revision, first.ref, "");
+  assert.ok((await readFile(path)).length < prior.length);
+  assert.match(await readFile(path, "utf8"), /Cell 22/);
+  assert.equal((await memory.readProgress()).text, "Continue verifying the last device.");
 });
 
 test("session checkpoint follows read and write policy with a session-specific target", async (t) => {

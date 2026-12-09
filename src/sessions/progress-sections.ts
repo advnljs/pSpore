@@ -1,6 +1,7 @@
 const OPEN_FACTS = "<!-- pSpore-session-facts:begin -->";
 const CLOSE_FACTS = "<!-- pSpore-session-facts:end -->";
 const LINE_BREAK = /\r\n|[\r\n\u0085\u2028\u2029]/u;
+export const PROGRESS_LINE = /[^\r\n\u0085\u2028\u2029]*(?:\r\n|[\r\n\u0085\u2028\u2029])|[^\r\n\u0085\u2028\u2029]+$/gu;
 
 export const PROGRESS_FACTS_HEADING = "## Confirmed session facts";
 
@@ -19,7 +20,7 @@ function containsFactMarker(text: string): boolean {
 
 export function inspectProgressSections(text: string): FactSection | "malformed" | undefined {
   if (!containsFactMarker(text)) return undefined;
-  const lines = [...text.matchAll(/[^\r\n\u0085\u2028\u2029]*(?:\r\n|[\r\n\u0085\u2028\u2029])|[^\r\n\u0085\u2028\u2029]+$/gu)];
+  const lines = [...text.matchAll(PROGRESS_LINE)];
   const markers = lines.flatMap(([line], index) => {
     const marker = line.trim();
     return marker === OPEN_FACTS || marker === CLOSE_FACTS ? [{ index, marker }] : [];

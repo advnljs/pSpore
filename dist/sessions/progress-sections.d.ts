@@ -1,3 +1,4 @@
+export declare const PROGRESS_LINE: RegExp;
 export declare const PROGRESS_FACTS_HEADING = "## Confirmed session facts";
 export interface FactSection {
     markerLines: readonly [number, number];
