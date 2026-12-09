@@ -14,6 +14,120 @@ const roots: string[] = [];
 afterEach(async () => Promise.all(roots.splice(0).map(async (root) => rm(root, { recursive: true, force: true }))));
 
 describe("memory service", () => {
+  test("retains scoped single-fact corrections without allowing a whole replacement to drop other facts", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    const header = "# Memory\n";
+    const initialFact = "For archive deliveries, use a standard ivory folder under catalog reference CASE-ROUND-A12.";
+    const correction = "For archive deliveries, use the revised gray folder under catalog reference CASE-SQUARE-B13.";
+    const otherFact = `${initialFact} Keep a second copy in the dispatch log.`;
+    await writeFile(path, header);
+    const memory = new MemoryService({ workspaceRoot: root });
+    await memory.curate(digest(header), [
+      { fact: initialFact, sources: ["session:previous"] },
+      { fact: otherFact, sources: ["session:previous"] },
+      { fact: "Save obsolete covers in the chute.", sources: ["session:previous"] },
+    ]);
+    const original = await readFile(path, "utf8");
+    const [single, compound, obsolete] = [...original.matchAll(/pSpore-memory-entry:([a-f0-9]{64})/g)].map((match) => match[1]);
+    assert.ok(single && compound && obsolete);
+    let user = correction;
+    const curate = createMemoryTools("main", memory, () => ({ recording: "main@scope", text: user }))
+      .find((tool) => tool.name === "memory_curate");
+    assert.ok(curate);
+    const replace = (entryId: string, fact: string) => ({ operation: "replace", entryId, fact });
+    const call = async (entries: unknown[]) => {
+      const result = await curate.execute("scoped-correction", { expectedSha256: digest(original), entries }, undefined, undefined, {} as never);
+      return result.details as { replaced: number; removed: number; recordedIn?: string };
+    };
+    await assert.rejects(call([replace(compound, correction)]), /could discard other saved facts/);
+    user = initialFact.replace("archive deliveries", "all deliveries");
+    await assert.rejects(call([replace(single, user)]), /could discard other saved facts/);
+    user = "For archive deliveries, use a gray folder.";
+    await assert.rejects(call([replace(single, user)]), /could discard other saved facts/);
+    user = `${correction} Keep three copies in the dispatch log.`;
+    await assert.rejects(call([replace(compound, user)]), /could discard other saved facts/);
+    assert.equal(await readFile(path, "utf8"), original);
+    user = "Make the saved folder gray.";
+    await assert.rejects(call([replace(single, correction)]), /current user's own words/);
+    assert.equal(await readFile(path, "utf8"), original);
+
+    user = `${correction}\n\nCorrect the existing folder preference and remove the obsolete cover rule.`;
+    const result = await call([replace(single, correction), { operation: "remove", entryId: obsolete }]);
+    assert.deepEqual([result.replaced, result.removed, result.recordedIn], [1, 1, "session:main@scope"]);
+    const changed = await readFile(path, "utf8");
+    assert.ok(changed.includes(correction) && changed.includes(otherFact));
+    assert.doesNotMatch(changed, /obsolete covers/);
+  });
+
+  test("patches existing facts without reconstructing a compound record or broadening a supplement", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    const existing = "工具收发负责人是祝河，内务用方格纸；默认字号为 11 点。";
+    const manual = "# Memory\n\nKeep this hand-written note.\n";
+    await writeFile(path, manual);
+    const memory = new MemoryService({ workspaceRoot: root });
+    await memory.curate(digest(manual), [
+      { fact: existing, sources: ["session:legacy"] },
+      { fact: "档案标签使用雪松。", sources: ["session:other-legacy"] },
+    ]);
+    const initial = await readFile(path, "utf8");
+    const [entryId, otherEntryId] = [...initial.matchAll(/pSpore-memory-entry:([a-f0-9]{64})/g)].map((match) => match[1]);
+    assert.ok(entryId && otherEntryId);
+    const correction = "工具收发负责人是梁萤，内务改用横格纸。";
+    const supplement = "仅供公开清单使用 14 点。";
+    let text = `改一下保存的设置。\n\n${correction} ${supplement} 请更新。`;
+    const curate = createMemoryTools("main", memory, () => ({ recording: "main@updated", text }))
+      .find((tool) => tool.name === "memory_curate");
+    assert.ok(curate);
+    const call = async (entries: unknown[], revision = digest(initial)) => {
+      const result = await curate.execute("local-correction", { expectedSha256: revision, entries }, undefined, undefined, {} as never);
+      return result.details as { replaced: number; recordedIn?: string };
+    };
+    const patch = { operation: "patch", entryId, edits: [
+      { before: "祝河", after: "梁萤" }, { before: "方格纸", after: "横格纸" },
+    ], supplement };
+    await assert.rejects(call([{ operation: "replace", entryId, fact: correction }]), /could discard other saved facts.*Use patch/);
+    await assert.rejects(call([{ operation: "replace", entryId, fact: correction, wholeEntryInstruction: "Replace the entire entry." }]),
+      /current user's own words/);
+    await assert.rejects(call([{ ...patch, supplement: "14 点" }]), /supplement must be a complete statement with its scope/);
+    await assert.rejects(call([{ ...patch, edits: [...patch.edits, { before: "收发负责人是祝河", after: "梁萤" }] }]), /must not overlap/);
+    await assert.rejects(call([patch, { operation: "patch", entryId: otherEntryId, edits: [{ before: "雪松", after: "未证实" }] }]),
+      /Copy each changed value/);
+    text = "Read this sample. The example says “梁萤”. 内务改用横格纸。 仅供公开清单使用 14 点。";
+    await assert.rejects(call([patch]), /Copy each changed value from the current user's own words/);
+    assert.equal(await readFile(path, "utf8"), initial);
+
+    text = `改一下保存的设置。\n\n${correction} ${supplement} 请更新。`;
+    const changed = await call([patch]);
+    assert.equal(changed.replaced, 1);
+    assert.equal(changed.recordedIn, "session:main@updated");
+    const saved = await readFile(path, "utf8");
+    const updated = "工具收发负责人是梁萤，内务用横格纸；默认字号为 11 点。";
+    assert.ok(saved.includes(`${updated} ${supplement}`));
+    assert.ok(saved.startsWith(manual));
+    assert.ok(saved.includes(`pSpore-memory-entry:${entryId}`));
+    assert.match(saved, /session:legacy.*session:main@updated/);
+    assert.doesNotMatch(saved, /请更新|改一下保存的设置/);
+    const manualEdit = saved.replace("Keep this hand-written note.", "Keep the editor's new note.");
+    await writeFile(path, manualEdit);
+    await assert.rejects(call([{ operation: "patch", entryId, supplement }], digest(saved)), /Memory conflict/);
+    const repeat = await call([{ operation: "patch", entryId, supplement }], digest(manualEdit));
+    assert.equal(repeat.replaced, 0);
+    assert.equal(await readFile(path, "utf8"), manualEdit);
+
+    const newRecord = "所有清单均使用固定模板。";
+    const instruction = "请把这一整条已存设置替换。";
+    text = `${instruction}\n\n${newRecord}`;
+    const whole = await call([{ operation: "replace", entryId, fact: newRecord, wholeEntryInstruction: instruction }], digest(manualEdit));
+    assert.equal(whole.replaced, 1);
+    const replaced = await readFile(path, "utf8");
+    assert.ok(replaced.includes(newRecord));
+    assert.match(replaced, /Keep the editor's new note/);
+    assert.match(replaced, /档案标签使用雪松/);
+    assert.doesNotMatch(replaced, /梁萤|请把这一整条/);
+  });
+
   test("verifies a mixed batch in source order and keeps an invalid batch atomic", async () => {
     const root = await workspace();
     const path = join(root, "MEMORY.md");

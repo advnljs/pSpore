@@ -8,6 +8,8 @@ import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js
 import { atomicWriteFile } from "../storage/atomic.js";
 import { PinnedContextLoader } from "./context-loader.js";
 import { inspectMemory, type ManagedEntry, normalizeFactForDedup } from "./curated-memory.js";
+import { applyMemoryPatch, type MemoryPatchEdit, MAX_MEMORY_PATCH_PARTS, mayContainMultipleFacts,
+  preservesFactStructure } from "./curated-memory-patch.js";
 import { GLOBAL_MEMORY_FILE } from "./memory-paths.js";
 import { filterMemoryText, splitMemoryLines } from "./memory-privacy.js";
 
@@ -23,12 +25,14 @@ interface SourcedFact {
 
 export type CuratedEntry =
   | (SourcedFact & { operation?: "add" })
-  | (SourcedFact & { operation: "replace"; entryId: string; replaceSources?: boolean })
+  | (SourcedFact & { operation: "replace"; entryId: string; replaceSources?: boolean; wholeEntryInstruction?: string })
+  | { operation: "patch"; entryId: string; edits: readonly MemoryPatchEdit[]; supplement?: string }
   | { operation: "remove"; entryId: string };
 
 interface CuratedFactVerifier {
   (fact: string, candidates?: readonly string[]): string | Promise<string>;
   confirmSource?(): void;
+  verifyPatch?(fragments: readonly string[], supplements: readonly string[]): Promise<void>;
 }
 
 export interface MemoryServiceOptions {
@@ -165,15 +169,27 @@ async function curateEntries(current: string, entries: readonly CuratedEntry[], 
   }
   const findTarget = (id: string) => ENTRY_ID.test(id) && markerCounts.get(id) === 1
     ? existing.managed.find((item) => item.id === id) : undefined;
+  const patches = entries.filter((entry) => entry.operation === "patch");
+  if (patches.length) {
+    const fragments = patches.flatMap(({ edits }) => edits.map(({ after }) => after));
+    const supplements = patches.flatMap(({ supplement }) => supplement === undefined ? [] : [supplement]);
+    if (fragments.length + supplements.length > MAX_MEMORY_PATCH_PARTS) {
+      throw new Error(`memory_curate accepts at most ${MAX_MEMORY_PATCH_PARTS} patch parts per update.`);
+    }
+    if (!recordedIn || !verifyFact?.verifyPatch) throw new Error("A memory patch needs the current user's direct request.");
+    await verifyFact.verifyPatch(fragments, supplements);
+  }
   let candidates: string[] | undefined;
   const verify = verifyFact && ((fact: string) => {
-    candidates ??= entries.length > 1 ? entries.flatMap((entry) => {
-      if (entry.operation === "remove") return [];
+    candidates ??= entries.flatMap((entry) => {
+      if (entry.operation === "remove" || entry.operation === "patch") return [];
       const text = curatedFactText(entry.fact);
       if (entry.operation !== "replace") return [text];
       const target = findTarget(entry.entryId);
-      return target && text !== target.fact ? [text] : [];
-    }) : [];
+      return target && text !== target.fact
+        ? [text, ...(entry.wholeEntryInstruction === undefined ? [] : [entry.wholeEntryInstruction])]
+        : [];
+    });
     return verifyFact(fact, candidates.length > 1 ? candidates : undefined);
   });
   const edits = new Map<string, { target: ManagedEntry; content: string }>();
@@ -189,7 +205,9 @@ async function curateEntries(current: string, entries: readonly CuratedEntry[], 
       additions.push({ fact, sources: validateMemorySources(entry.sources) });
       continue;
     }
-    if (entry.operation !== "replace" && entry.operation !== "remove") throw new Error("Unknown memory curation operation");
+    if (entry.operation !== "replace" && entry.operation !== "remove" && entry.operation !== "patch") {
+      throw new Error("Unknown memory curation operation");
+    }
     const id = entry.entryId;
     const target = findTarget(id);
     if (!target) {
@@ -200,18 +218,35 @@ async function curateEntries(current: string, entries: readonly CuratedEntry[], 
       edits.set(id, { target, content: "" });
       removed += 1;
     } else {
-      const proposed = validateCuratedFact(entry.fact);
-      const fact = verify && proposed !== target.fact ? validateCuratedFact(await verify(proposed)) : proposed;
+      let fact: string;
+      let supplied: string[];
+      let replaceSources = false;
+      if (entry.operation === "patch") {
+        fact = validateCuratedFact(applyMemoryPatch(target.fact, entry.edits, entry.supplement));
+        supplied = validateMemorySources(recordedIn ? [recordedIn] : []);
+      } else {
+        const proposed = validateCuratedFact(entry.fact);
+        if (verify && !proposed.includes(target.fact) && mayContainMultipleFacts(target.fact)
+          && !preservesFactStructure(target.fact, proposed)) {
+          const instruction = entry.wholeEntryInstruction?.trim();
+          if (!instruction || proposed.includes(instruction) || instruction.includes(proposed)) {
+            throw new Error("A whole replacement could discard other saved facts. Use patch for local changes. If the user expressly replaces the whole entry, copy that separate request in wholeEntryInstruction.");
+          }
+          await verify(instruction);
+        }
+        fact = verify && proposed !== target.fact ? validateCuratedFact(await verify(proposed)) : proposed;
+        supplied = validateMemorySources(entry.sources);
+        replaceSources = entry.replaceSources ?? false;
+      }
       const changed = fact !== target.fact;
-      const supplied = validateMemorySources(entry.sources);
       const incoming = verifyFact && !changed ? supplied.filter((source) => source !== recordedIn) : supplied;
-      const unchanged = verifyFact ? !changed : entry.fact.trim() === target.fact.trim();
-      if (recordedIn && !entry.replaceSources && unchanged &&
+      const unchanged = verifyFact || entry.operation === "patch" ? !changed : entry.fact.trim() === target.fact.trim();
+      if (recordedIn && !replaceSources && unchanged &&
         incoming.every((source) => source === recordedIn || target.sources.includes(source))) {
         edits.set(id, { target, content: current.slice(target.start, target.end) });
         continue;
       }
-      const references = entry.replaceSources && incoming.length ? incoming : [...new Set([...target.sources, ...incoming])];
+      const references = replaceSources && incoming.length ? incoming : [...new Set([...target.sources, ...incoming])];
       if (references.length > 20) {
         throw new Error("Memory source limit reached. Use replaceSources with up to 20 confirmed references to replace the source list.");
       }

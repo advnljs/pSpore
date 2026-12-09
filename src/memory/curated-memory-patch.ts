@@ -1,0 +1,167 @@
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+
+import { filterMemoryText } from "./memory-privacy.js";
+import { QUOTED_SPAN, userProse } from "./user-fact-source.js";
+
+export interface MemoryPatchEdit {
+  before: string;
+  after: string;
+}
+
+export const MAX_MEMORY_PATCH_PARTS = 50;
+export const MAX_MEMORY_PATCH_TEXT = 2_000;
+const WORDS = new Intl.Segmenter(undefined, { granularity: "word" });
+const SENTENCES = new Intl.Segmenter(undefined, { granularity: "sentence" });
+const CLAUSE_END = /[;；]/u;
+const LIST_SEPARATOR = /[;；,，、]/u;
+const CLAUSE_SEPARATOR = /[;；,，、]/gu;
+const MAX_SHORT_RECORD_WORDS = 16;
+
+export function mayContainMultipleFacts(fact: string): boolean {
+  const masked = maskQuotations(fact);
+  return LIST_SEPARATOR.test(masked) || [...SENTENCES.segment(masked)].length > 1
+    || [...WORDS.segment(masked)].filter(({ isWordLike }) => isWordLike).length > MAX_SHORT_RECORD_WORDS;
+}
+
+export function preservesFactStructure(before: string, after: string): boolean {
+  const oldParts = factParts(before);
+  const newParts = factParts(after);
+  if (oldParts.length !== newParts.length) return false;
+  const changed = oldParts.flatMap((part, index) => part === newParts[index] ? [] : [index]);
+  if (changed.length !== 1) return false;
+  const index = changed[0]!;
+  // Keep leading qualifiers when the record has separated clauses.
+  if (index === 0 && oldParts.length > 1) return false;
+  const oldWords = [...WORDS.segment(oldParts[index]!)];
+  const newWords = [...WORDS.segment(newParts[index]!)];
+  if (oldWords.length !== newWords.length) return false;
+  let matched = 0;
+  let edited = 0;
+  let consecutive = 0;
+  let longest = 0;
+  for (const [i, oldWord] of oldWords.entries()) {
+    const newWord = newWords[i]!;
+    if (oldWord.segment === newWord.segment) {
+      if (oldWord.isWordLike) {
+        matched += 1;
+        longest = Math.max(longest, ++consecutive);
+      }
+    } else {
+      if (!oldWord.isWordLike || !newWord.isWordLike || matched === 0) return false;
+      edited += 1;
+      consecutive = 0;
+    }
+  }
+  return edited > 0 && longest >= 2 && matched > edited;
+}
+
+function factParts(text: string): string[] {
+  const parts: string[] = [];
+  for (const { segment, index } of SENTENCES.segment(maskQuotations(text))) {
+    let start = index;
+    for (const separator of segment.matchAll(CLAUSE_SEPARATOR)) {
+      const end = index + separator.index;
+      parts.push(text.slice(start, end), separator[0]);
+      start = end + separator[0].length;
+    }
+    parts.push(text.slice(start, index + segment.length));
+  }
+  return parts;
+}
+
+export function applyMemoryPatch(fact: string, edits: readonly MemoryPatchEdit[], supplement: string | undefined): string {
+  const boundaries = wordBoundaries(fact);
+  const ranges = edits.map(({ before, after }) => {
+    if (completeClauses(before).length > 1) throw new Error("Use separate exact fragments to edit different parts of an entry.");
+    const start = fact.indexOf(before);
+    const end = start + before.length;
+    if (!before || before.length > MAX_MEMORY_PATCH_TEXT || !boundaries.has(start) || !boundaries.has(end)
+      || fact.indexOf(before, start + 1) >= 0) {
+      throw new Error("Each patch must identify one exact old fragment. Read MEMORY.md again and include more context if it repeats.");
+    }
+    return { start, end, after };
+  }).sort((a, b) => a.start - b.start);
+  let previousEnd = 0;
+  let remaining = "";
+  let updated = "";
+  for (const { start, end, after } of ranges) {
+    if (start < previousEnd) throw new Error("Old fragments in one patch must not overlap.");
+    const unchanged = fact.slice(previousEnd, start);
+    remaining += unchanged;
+    updated += unchanged + after;
+    previousEnd = end;
+  }
+  const tail = fact.slice(previousEnd);
+  if (ranges.length && !/[\p{L}\p{N}]/u.test(remaining + tail)) {
+    throw new Error("A patch must preserve part of the existing fact. Use replace only for an explicit whole-entry replacement.");
+  }
+  updated += tail;
+  if (supplement && !updated.endsWith(` ${supplement}`) && !completeClauses(updated).includes(supplement)) {
+    updated += `${/[.?!。！？;；]$/u.test(updated) ? " " : "; "}${supplement}`;
+  }
+  return updated;
+}
+
+export async function verifyMemoryPatchSource(input: string, fragments: readonly string[], supplements: readonly string[],
+  signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  const values = new Set(fragments);
+  const clauses = new Set(supplements);
+  for (const proposed of [...values, ...clauses]) {
+    if (!proposed.trim() || proposed.length > MAX_MEMORY_PATCH_TEXT || proposed !== proposed.trim() || /[\r\n\u0085\u2028\u2029]/u.test(proposed)
+      || filterMemoryText(proposed) !== proposed) {
+      throw new Error("Supply concise, single-line patch text copied from the current user, without credentials.");
+    }
+  }
+  let examined = 0;
+  for (const paragraph of userProse(input)) {
+    for (const clause of completeClauses(paragraph)) {
+      clauses.delete(clause);
+      if (values.size) matchFragments(clause, values);
+      if (!values.size && !clauses.size) return;
+      if (++examined % 128 === 0) await yieldToEventLoop(undefined, signal ? { signal } : undefined);
+    }
+  }
+  signal?.throwIfAborted();
+  if (values.size || clauses.size) {
+    throw new Error("Copy each changed value from the current user's own words. A supplement must be a complete statement with its scope. Keep directions to the assistant out of the fact.");
+  }
+}
+
+function completeClauses(text: string): string[] {
+  const masked = maskQuotations(text);
+  const result: string[] = [];
+  for (const { segment, index } of SENTENCES.segment(masked)) {
+    let position = index;
+    for (const part of segment.split(CLAUSE_END)) {
+      const raw = text.slice(position, position + part.length).trim();
+      if (raw && !/^["'`“‘«‹「『]/u.test(raw)) result.push(raw);
+      position += part.length + 1;
+    }
+  }
+  return result;
+}
+
+function matchFragments(clause: string, values: Set<string>): void {
+  const quotes = [...clause.matchAll(QUOTED_SPAN)].map(({ 0: quoted, index }) => ({ start: index, end: index + quoted.length }));
+  const boundaries = wordBoundaries(clause);
+  for (const value of values) {
+    for (let start = clause.indexOf(value); start >= 0; start = clause.indexOf(value, start + 1)) {
+      const end = start + value.length;
+      if (boundaries.has(start) && boundaries.has(end) && !quotes.some((quote) => start < quote.end && quote.start < end)) {
+        values.delete(value);
+        break;
+      }
+    }
+  }
+}
+
+function wordBoundaries(text: string): ReadonlySet<number> {
+  const boundaries = new Set([...WORDS.segment(text)].map(({ index }) => index));
+  boundaries.add(text.length);
+  return boundaries;
+}
+
+function maskQuotations(text: string): string {
+  return text.replace(QUOTED_SPAN, (quote) => "x".repeat(quote.length));
+}

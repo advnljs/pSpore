@@ -12,7 +12,7 @@ const LIST_MARKER = /^ {0,3}(?:[-+*]|\p{Nd}{1,9}[.)、])[ \t]+/u;
 const CODE_INDENT = /^(?: {4}| {0,3}\t)/u;
 const FENCE = /^(`{3,}|~{3,})(.*)$/u;
 const QUOTE_START = /^(?:>|["'`“‘«‹„‟「『〈《]|<\/?[A-Za-z!])/u;
-const QUOTED_SPAN = /"[^"]*"|“[^”]*”|‘[^’]*’|«[^»]*»|‹[^›]*›|„[^“]*“|「[^」]*」|『[^』]*』|〈[^〉]*〉|《[^》]*》|`[^`]*`|(?<!\p{L})'[^']*'(?!\p{L})/gu;
+export const QUOTED_SPAN = /"[^"]*"|“[^”]*”|‘[^’]*’|«[^»]*»|‹[^›]*›|„[^“]*“|「[^」]*」|『[^』]*』|〈[^〉]*〉|《[^》]*》|`[^`]*`|(?<!\p{L})'[^']*'(?!\p{L})/gu;
 const SENTENCES = new Intl.Segmenter(undefined, { granularity: "sentence" });
 
 /** Compare complete prose units and write the matching user wording, preserving its scope and language. */
@@ -73,7 +73,7 @@ function* matchingProse(input: string): Iterable<string> {
   }
 }
 
-function* userProse(input: string): Iterable<string> {
+export function* userProse(input: string): Iterable<string> {
   const lines = splitMemoryLines(input);
   const safe = splitMemoryLines(filterMemoryText(input, { preserveLineNumbers: true }));
   let paragraph = "";

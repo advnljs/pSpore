@@ -3,6 +3,7 @@ import { Value } from "typebox/value";
 
 import { defineTool, type ToolDefinition } from "../pi/define-tool.js";
 import type { SessionWorkingMemory } from "../sessions/working-memory.js";
+import { MAX_MEMORY_PATCH_TEXT, verifyMemoryPatchSource } from "./curated-memory-patch.js";
 import { type CuratedEntry, ENTRY_ID_PATTERN, type MemoryService, SOURCE_REFERENCE_PATTERN, validateMemorySources } from "./memory-service.js";
 import { MEMORY_REMEMBER_TOOL_NAME, REMEMBER_FACT_MAX_LENGTH, REMEMBER_INPUT_ERROR, rememberIntent } from "./remember-intent.js";
 import { sessionFactAppendResult } from "./session-checkpoint-tool.js";
@@ -21,7 +22,7 @@ const revisionParameters = Type.Object(
     expectedSha256: Type.String({ pattern: ENTRY_ID_PATTERN }),
     entries: Type.Array(
       Type.Object({
-        operation: Type.Optional(Type.Enum(["add", "replace", "remove"], { type: "string" })),
+        operation: Type.Optional(Type.Enum(["add", "replace", "patch", "remove"], { type: "string" })),
         entryId: Type.Optional(Type.String({ pattern: ENTRY_ID_PATTERN })),
         fact: Type.Optional(Type.String({ minLength: 1, maxLength: 2_000 })),
         sources: Type.Optional(Type.Array(
@@ -29,6 +30,12 @@ const revisionParameters = Type.Object(
           { minItems: 1, maxItems: 20 },
         )),
         replaceSources: Type.Optional(Type.Boolean()),
+        wholeEntryInstruction: Type.Optional(Type.String()),
+        edits: Type.Optional(Type.Array(Type.Object({
+          before: Type.String(),
+          after: Type.String(),
+        }, { additionalProperties: false }), { maxItems: 20 })),
+        supplement: Type.Optional(Type.String()),
       }, { additionalProperties: false }),
       { minItems: 1, maxItems: 50 },
     ),
@@ -102,9 +109,10 @@ export function createMemoryTools(
     name: "memory_curate",
     label: "Curate Memory",
     description: [
-      "Correct, remove or batch-edit durable cross-session facts with entries and the exact expectedSha256 from reading MEMORY.md. Use memory_remember for one new fact.",
+      "Curate durable cross-session facts with entries and the expectedSha256 from reading MEMORY.md. Use memory_remember for one new fact.",
       "Batch adds require user-stated future-session scope or a standing preference.",
-      "Add or replace with the complete current user's original wording. Replace and remove take the pSpore-memory-entry hash as entryId.",
+      "Add or replace with the complete current user's original wording. Use the pSpore-memory-entry hash as entryId for changes.",
+      "Patch local changes with exact edits.before and user wording in edits.after. Put narrower scoped facts in supplement. Omit action requests. wholeEntryInstruction quotes the separate request to replace the entire entry.",
       "The runtime records the session. Optional file:workspace/path.md or run:ID sources are declarations. On replace, merge sources by default or set replaceSources.",
     ].join(" "),
     parameters: curateParameters,
@@ -116,14 +124,27 @@ export function createMemoryTools(
       if ("fact" in prepared) return saveFact(prepared.fact, signal);
       const recording = requireRecording();
       const recordedIn = `session:${recording.recording}`;
-      const verify = createUserFactVerifier(recording, () => {
+      const assertCurrentSource = () => {
         const current = requireRecording();
         if (current.recording !== recording.recording || current.text !== recording.text) {
           throw new Error("The current user source changed while verifying the memory edit. Check the source and try again.");
         }
-      }, signal);
+      };
+      const verify = createUserFactVerifier(recording, assertCurrentSource, signal);
+      const confirmFactSource = verify.confirmSource;
+      let patchVerified = false;
       const result = await memory.curate(prepared.expectedSha256, parseCurateEntries(prepared.entries, recordedIn), recordedIn,
-        verify, signal);
+        Object.assign(verify, {
+          verifyPatch: async (fragments: readonly string[], supplements: readonly string[]) => {
+            await verifyMemoryPatchSource(recording.text, fragments, supplements, signal);
+            assertCurrentSource();
+            patchVerified = true;
+          },
+          confirmSource: () => {
+            confirmFactSource();
+            if (patchVerified) assertCurrentSource();
+          },
+        }), signal);
       return curationResult(result);
     },
   });
@@ -137,8 +158,16 @@ function curationResult(result: Awaited<ReturnType<MemoryService["curate"]>>, re
 
 function parseCurateEntries(entries: Static<typeof revisionParameters>["entries"], recordedIn: string): CuratedEntry[] {
   return entries.map((entry, index): CuratedEntry => {
-    const { operation = "add", entryId, fact, sources: supplied, replaceSources } = entry;
+    const { operation = "add", entryId, fact, sources: supplied, replaceSources, wholeEntryInstruction, edits, supplement } = entry;
     const invalid = (message: string) => new Error(`memory_curate entries[${index}]: ${message}`);
+    if (operation === "patch") {
+      if (entryId === undefined || (!edits?.length && !supplement)) throw invalid("patch requires entryId and edits or supplement");
+      if (fact !== undefined || supplied !== undefined || replaceSources !== undefined || wholeEntryInstruction !== undefined) {
+        throw invalid("patch preserves the existing sources and uses only edits or supplement for the changed text");
+      }
+      return { operation, entryId, edits: edits ?? [], ...(supplement === undefined ? {} : { supplement }) };
+    }
+    if (edits !== undefined || supplement !== undefined) throw invalid("edits and supplement require operation patch");
     if (operation === "remove") {
       if (entryId === undefined) throw invalid("remove requires entryId");
       return { operation, entryId };
@@ -148,7 +177,11 @@ function parseCurateEntries(entries: Static<typeof revisionParameters>["entries"
     if (fact === undefined) throw invalid(`${operation} requires fact`);
     if (operation === "add") return { operation, fact, sources };
     if (entryId === undefined) throw invalid("replace requires entryId");
-    return { operation, entryId, fact, sources, ...(replaceSources === undefined ? {} : { replaceSources }) };
+    if (wholeEntryInstruction !== undefined && (!wholeEntryInstruction.trim() || wholeEntryInstruction.length > MAX_MEMORY_PATCH_TEXT)) {
+      throw invalid("wholeEntryInstruction requires a concise, separate user request");
+    }
+    return { operation, entryId, fact, sources, ...(replaceSources === undefined ? {} : { replaceSources }),
+      ...(wholeEntryInstruction === undefined ? {} : { wholeEntryInstruction }) };
   });
 }
 
@@ -174,6 +207,9 @@ function prepareCurateParameters(input: unknown): Static<typeof factParameters> 
 function projectCurateEntry(entry: unknown): unknown {
   if (!isRecord(entry)) return entry;
   const projected = { ...entry };
+  for (const key of ["edits", "supplement", "wholeEntryInstruction"]) {
+    if (projected[key] === null) delete projected[key];
+  }
   const operation = projected["operation"];
   if (operation === undefined || operation === "add") {
     delete projected["entryId"];
@@ -182,6 +218,10 @@ function projectCurateEntry(entry: unknown): unknown {
     delete projected["fact"];
     delete projected["sources"];
     delete projected["replaceSources"];
+  } else if (operation === "patch") {
+    for (const key of ["fact", "sources", "replaceSources"]) {
+      if (projected[key] === null) delete projected[key];
+    }
   }
   return projected;
 }

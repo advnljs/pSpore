@@ -94,7 +94,7 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
 
     if (policy === "default") {
       const global = join(paths.workspace, "MEMORY.md");
-      const preference = "以后所有会话的每周摘要都用纯文本，请记住。";
+      const preference = "以后所有会话的每周摘要都用纯文本。";
       const correction = "更正之前的长期偏好：以后每周摘要用 Markdown。";
       const paraphrases = { add: "Use plain text in weekly summaries.", replace: "Use Markdown in weekly summaries." };
       const curateAfterRejection = (id: string, operation: "add" | "replace", fact: string) => async (response: ServerResponse) => {

@@ -1932,7 +1932,7 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
       /current user's direct request/);
     assert.equal(await readFile(file, "utf8"), manual);
 
-    const spanish = "En futuras conversaciones, prefiero diagramas con etiquetas.";
+    const spanish = "Prefiero diagramas con etiquetas en todas las conversaciones futuras.";
     const chinese = "今后的报告都署名「林小舟」。";
     const savedSpanish = await run(`Preferencias:\n- **${spanish}**`, "memory_curate", { fact: spanish });
     assert.equal(JSON.parse(savedSpanish.text).added, 1);
@@ -1961,7 +1961,7 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
 
     const id = current.match(/pSpore-memory-entry:([a-f0-9]{64})/)?.[1];
     assert.ok(id);
-    const corrected = "En futuras conversaciones, prefiero tablas compactas.";
+    const corrected = "Prefiero tablas compactas en todas las conversaciones futuras.";
     const revision = { expectedSha256: sha(current) };
     const entries = [{ operation: "replace", entryId: id, fact: corrected }];
     assert.match((await run(corrected, "memory_curate", { ...revision, entries: [...entries, { fact: unrelated }] })).text,
@@ -2029,7 +2029,7 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.match(systemPrompt, /past tasks as history unless current evidence applies/);
     assert.match(tools.get("memory_append") ?? "", /sourced observation as history/);
     assert.match(tools.get("memory_remember") ?? "", /only sessionFact or crossSessionFact.*Session is the default scope.*No read or hash needed/);
-    assert.match(tools.get("memory_curate") ?? "", /Batch adds require user-stated future-session scope.*standing preference.*complete current user's original wording.*Replace and remove/);
+    assert.match(tools.get("memory_curate") ?? "", /Batch adds require user-stated future-session scope.*standing preference.*complete current user's original wording.*Patch local changes/);
     const checkpoint = tools.get("session_checkpoint") ?? "";
     assert.match(checkpoint, /Checkpoint multi-stage work/);
     assert.match(checkpoint, /Skip routine checkpoints/);

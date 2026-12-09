@@ -1,4 +1,5 @@
 import { PinnedContextLoader } from "./context-loader.js";
+import { type MemoryPatchEdit } from "./curated-memory-patch.js";
 export interface MemorySource {
     sessionId: string;
     runId?: string;
@@ -13,13 +14,20 @@ export type CuratedEntry = (SourcedFact & {
     operation: "replace";
     entryId: string;
     replaceSources?: boolean;
+    wholeEntryInstruction?: string;
 }) | {
+    operation: "patch";
+    entryId: string;
+    edits: readonly MemoryPatchEdit[];
+    supplement?: string;
+} | {
     operation: "remove";
     entryId: string;
 };
 interface CuratedFactVerifier {
     (fact: string, candidates?: readonly string[]): string | Promise<string>;
     confirmSource?(): void;
+    verifyPatch?(fragments: readonly string[], supplements: readonly string[]): Promise<void>;
 }
 export interface MemoryServiceOptions {
     workspaceRoot: string;
