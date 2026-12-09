@@ -12,6 +12,9 @@ const assets = [
   ["src/desktop/renderer/styles.css", "dist/desktop/renderer/styles.css"],
   ["src/desktop/assets/pspore.svg", "dist/desktop/assets/pspore.svg"],
   ["src/desktop/assets/pspore.png", "dist/desktop/assets/pspore.png"],
+  // Twemoji as a COLR font for hosts without a colour emoji font; part of the app payload, so overlays carry it.
+  ["src/desktop/assets/fonts/twemoji.woff2", "dist/desktop/assets/fonts/twemoji.woff2"],
+  ["src/desktop/assets/fonts/TWEMOJI-LICENSE.md", "dist/desktop/assets/fonts/TWEMOJI-LICENSE.md"],
   ["src/desktop/splash/index.html", "dist/desktop/splash/index.html"],
   ["src/desktop/splash/styles.css", "dist/desktop/splash/styles.css"],
   ["src/desktop/notification/index.html", "dist/desktop/notification/index.html"],

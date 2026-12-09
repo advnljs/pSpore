@@ -10,6 +10,7 @@ import { parseMarkdown, } from "../../ui/shared/markdown.js";
 import { blockKeysOf, commonBlockPrefix } from "../../ui/shared/markdown-stream.js";
 import { isLocalPathLink, isWindowsDrivePath, localTextParts } from "../../ui/shared/local-links.js";
 import { t } from "./i18n.js";
+import { uiIcon } from "./icons.js";
 const ALIGNMENT_CLASS = {
     left: "md-align-left",
     center: "md-align-center",
@@ -169,7 +170,8 @@ function renderListItem(item) {
         const box = element("span", `md-check${item.checked ? " checked" : ""}`);
         box.setAttribute("role", "img");
         box.setAttribute("aria-label", item.checked ? t("已完成") : t("未完成"));
-        box.textContent = item.checked ? "✓" : "";
+        if (item.checked)
+            box.append(uiIcon("check"));
         entry.append(box);
     }
     const [first, ...rest] = item.blocks;
