@@ -45,9 +45,7 @@ export function createSessionCheckpointTool(memory, evidence) {
                 return { content: [{ type: "text", text: JSON.stringify({ ...metadata, text, ...(facts ? { facts } : {}), capacity }) }], details: metadata };
             }
             if (params.action === "append") {
-                const { added, revision, updatedAt, capacity } = await memory.appendProgress(params.text, signal);
-                const details = { added, revision, ...(updatedAt ? { updatedAt } : {}) };
-                return { content: [{ type: "text", text: JSON.stringify({ ...details, capacity }) }], details };
+                return sessionFactAppendResult(await memory.appendProgress(params.text, signal));
             }
             const updated = params.action === "clear"
                 ? await memory.clearProgress(params.revision, signal)
@@ -59,6 +57,10 @@ export function createSessionCheckpointTool(memory, evidence) {
             return { content: [{ type: "text", text: JSON.stringify({ ...details, capacity }) }], details };
         },
     });
+}
+export function sessionFactAppendResult({ added, revision, updatedAt, capacity }, scope) {
+    const details = { added, revision, ...(updatedAt ? { updatedAt } : {}), ...(scope ? { scope } : {}) };
+    return { content: [{ type: "text", text: JSON.stringify({ ...details, capacity }) }], details };
 }
 // Normalize before Pi's schema validation and coercion. Calling execute
 // directly uses the same checks and never infers a write from optional fields.

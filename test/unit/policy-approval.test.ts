@@ -63,11 +63,26 @@ describe("policy", () => {
     for (const { rules, mode, decision, target } of ruleCases) {
       const policy = await PolicyEngine.create({ ...options, mode, rules });
       for (const toolName of ["memory_remember", "memory_curate"]) {
-        const result = await policy.evaluate({ ...request, toolName, input: { ...request.input, path: "other.md" } });
+        const result = await policy.evaluate({ ...request, toolName });
         assert.equal(result.decision, decision, `${toolName} follows ${JSON.stringify(rules)}`);
         assert.equal(result.canonicalTarget, target);
       }
     }
+    const globalPolicy = await PolicyEngine.create({ ...options, mode: "allow_all", rules: [fileRule("deny")] });
+    const local = { ...request, input: { sessionFact: request.input.fact, crossSessionFact: null } };
+    const global = { ...request, input: { crossSessionFact: request.input.fact } };
+    assert.equal((await globalPolicy.evaluate(global)).decision, "deny");
+    assert.deepEqual(await globalPolicy.evaluate(local), {
+      decision: "allow", capability: "memory.write", canonicalTarget: "session:main",
+      summary: "Append a fact to the current session checkpoint", riskReasons: [],
+    });
+    const localDeny = await PolicyEngine.create({ ...options, mode: "allow_all",
+      rules: [{ capability: "memory.write", effect: "deny", target: "session:main" }] });
+    assert.equal((await localDeny.evaluate(local)).decision, "deny");
+    assert.equal((await localDeny.evaluate(global)).decision, "allow");
+    const malformed = await globalPolicy.evaluate({ ...local, input: { ...local.input, path: "other.md" } });
+    assert.equal(malformed.decision, "deny");
+    assert.equal(malformed.canonicalTarget, undefined);
     assert.equal((await ask.evaluate({ ...request, toolName: "memory_curate" })).decision, "ask");
     const approvals = new ApprovalService({
       pendingPath: join(state, "pending.json"), auditPath: join(state, "audit.jsonl"), timeoutMs: 2_000,
@@ -101,6 +116,17 @@ describe("policy", () => {
       assert.equal(filePending?.canonicalTarget, file);
       await approvals.resolve(filePending!.id, { approved: false, scope: "once", actor: "tester" });
       assert.equal((await fileApproval).decision, "deny");
+
+      const localApproval = fileGate.authorize({ ...local, toolCallId: "remember-session" });
+      await waitFor(() => approvals.list().length === 1);
+      const [localPending] = approvals.list();
+      assert.equal(localPending?.canonicalTarget, "session:main", "workspace approval does not grant a different memory destination");
+      await approvals.resolve(localPending!.id, { approved: true, scope: "once", actor: "tester" });
+      assert.deepEqual(await localApproval, { decision: "allow" });
+      const audited = (await readFile(join(state, "audit.jsonl"), "utf8")).trim().split("\n")
+        .map((line) => JSON.parse(line) as { approvalId: string; canonicalTarget: string });
+      assert.equal(audited.find((entry) => entry.approvalId === localPending!.id)?.canonicalTarget, "session:main");
+      assert.equal(audited.find((entry) => entry.approvalId === filePending!.id)?.canonicalTarget, file);
     } finally {
       await approvals.close();
     }

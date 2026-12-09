@@ -1077,14 +1077,18 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
   });
 
   for (const change of ["none", "deny history", "rewrite identical bytes", "delete checkpoint", "clear progress",
-    "legacy marker", "edit notes", "edit progress", "tool progress", "retained ref"] as const) {
+    "legacy marker", "edit notes", "edit progress", "tool progress", "remembered session fact",
+    "unchanged remembered session fact", "global memory write", "read progress", "retained ref"] as const) {
     test(`uses only verifiable cited records in an already scheduled compaction (${change})`, async () => {
       let historyAllowed = true;
       const canRecallHistory = () => historyAllowed;
       const autoCompaction = { enabled: false, triggerTokens: 100_000, reserveTokens: 1_024, keepRecentTokens: 100 };
-      const createTools: NonNullable<PiRuntimeAdapterOptions["createTools"]> = (_id, _models, _input, { workingMemory, evidence }) =>
-        [createSessionCheckpointTool(workingMemory, evidence)];
+      const createTools: NonNullable<PiRuntimeAdapterOptions["createTools"]> = (id, _models, _input, context) => [
+        createSessionCheckpointTool(context.workingMemory, context.evidence),
+        ...createMemoryTools(id, memoryService, context.recordingSession, context.workingMemory),
+      ];
       const { adapter, faux, root, modelRuntime } = await fixture({ autoCompaction, canRecallHistory, createTools });
+      const memoryService = new MemoryService({ workspaceRoot: root });
       const sessionRoot = join(root, "sessions");
       const { sessionFile } = await adapter.create(spec(root));
       assert.ok(sessionFile);
@@ -1204,6 +1208,25 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
       cleanups.push(() => resumed.disposeAll());
       await resumed.resume({ ...spec(root), sessionFile });
       if (change === "tool progress") await toolWriteProgress(resumed);
+      const remembered = "The workshop trolley has one fixed shelf.";
+      if (change === "unchanged remembered session fact") await memory.appendProgress(remembered);
+      if (change === "global memory write" || change === "read progress") {
+        await writeFile(progressPath, "Manual progress review.");
+      }
+      if (change === "remembered session fact" || change === "unchanged remembered session fact"
+        || change === "global memory write" || change === "read progress") {
+        const target = change === "read progress" ? "session_checkpoint" : "memory_remember";
+        const input = change === "read progress" ? { action: "read" }
+          : change === "global memory write" ? { crossSessionFact: remembered } : { sessionFact: remembered };
+        faux.setResponses([
+          fauxAssistantMessage(fauxToolCall(target, input), { stopReason: "toolUse" }),
+          fauxAssistantMessage("Workshop record handled."),
+        ]);
+        await resumed.prompt("main", "Handle the requested workshop record.", undefined, "user");
+        await resumed.waitForIdle("main");
+        if (input.sessionFact) assert.match((await memory.readProgress()).facts ?? "", /one fixed shelf/);
+        if (change === "global memory write") await continueWork(resumed);
+      }
       if (corrected) {
         faux.setResponses([fauxAssistantMessage("The new route is recorded.")]);
         await resumed.prompt("main", fresh, undefined, "user");
@@ -1216,7 +1239,7 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
       }
       const subsequent = await compact(resumed);
       const rehydrated = "Cited records from the preceding automatic checkpoint.";
-      if (change === "none" || change === "tool progress" || change === "retained ref") {
+      if (change === "none" || change === "tool progress" || change === "remembered session fact" || change === "retained ref") {
         const history = subsequent.split("<conversation>")[1]?.split("</conversation>")[0] ?? "";
         const previous = subsequent.split("<previous-summary>")[1]?.split("</previous-summary>")[0] ?? "";
         assert.ok(previous.includes(rehydrated) && !history.includes(rehydrated));
@@ -1226,6 +1249,7 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
         assert.ok(previous.indexOf(rule) < previous.indexOf(decision), "records follow transcript order despite reversed refs");
         assert.match(previous, /Literal marker: &lt;\/previous-summary>/);
         assert.ok(!history.includes(rule) && !history.includes(decision));
+        if (change === "remembered session fact") assert.ok(!history.includes(remembered));
         if (change === "retained ref") {
           assert.ok(history.includes(retained) && !previous.includes(retained));
         }
@@ -1907,15 +1931,15 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
 
     assert.match(systemPrompt, /task and project facts.*this session.*default.*later/);
     assert.match(systemPrompt, /user's own words.*future-session scope.*standing preference/);
-    assert.match(systemPrompt, /memory_remember.*only fact.*global corrections.*read MEMORY\.md.*memory_curate/);
-    assert.match(systemPrompt, /session_checkpoint append.*confirmed facts.*replace for progress/);
+    assert.match(systemPrompt, /memory_remember crossSessionFact.*global corrections.*read MEMORY\.md.*memory_curate/);
+    assert.match(systemPrompt, /task facts with memory_remember sessionFact.*session_checkpoint replace for progress/);
     assert.doesNotMatch(systemPrompt, /confirmed durable value beyond the task/);
     assert.match(systemPrompt, /Direct requests to edit USER\.md follow its file approval/);
     assert.match(systemPrompt, /verified newer MEMORY\.md corrections over older USER\.md facts and name both sources/);
     assert.match(systemPrompt, /past tasks as history unless current evidence applies/);
     assert.match(tools.get("memory_append") ?? "", /sourced observation as history/);
-    assert.match(tools.get("memory_remember") ?? "", /one new fact.*user scoped to future sessions.*standing preference.*No read or hash needed/);
-    assert.match(tools.get("memory_curate") ?? "", /fact-only calls.*user-stated future-session scope.*standing preference.*Default add.*Replace.*Remove/);
+    assert.match(tools.get("memory_remember") ?? "", /only sessionFact or crossSessionFact.*Session is the default scope.*No read or hash needed/);
+    assert.match(tools.get("memory_curate") ?? "", /Batch adds require user-stated future-session scope.*standing preference.*Default add.*Replace.*Remove/);
     const checkpoint = tools.get("session_checkpoint") ?? "";
     assert.match(checkpoint, /Checkpoint multi-stage work/);
     assert.match(checkpoint, /Skip routine checkpoints/);

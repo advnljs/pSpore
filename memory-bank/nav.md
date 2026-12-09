@@ -1,6 +1,6 @@
 # Project Navigation
 
-- 长期事实新增工具 `memory_remember` 与修订工具 `memory_curate` 定义在 `src/memory/memory-tools.ts`。跨会话继承与真实工具协议的集成回归位于 `test/integration/memory-curate.test.ts`。
+- 单条会话/全局事实保存工具 `memory_remember` 与全局修订工具 `memory_curate` 定义在 `src/memory/memory-tools.ts`。权限、实际写入与活动显示共用 `src/memory/remember-intent.ts` 识别目的地。跨会话继承与真实工具协议的集成回归位于 `test/integration/memory-curate.test.ts`。
 
 `p-spore session source REF` 离线定位 MEMORY.md 中的实际保存会话和行号，入口为 `src/sessions/memory-source.ts`，跨会话写入及重启回查见 `test/integration/memory-curate.test.ts`。
 

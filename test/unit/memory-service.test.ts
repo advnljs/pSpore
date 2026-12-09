@@ -99,7 +99,7 @@ describe("memory service", () => {
     assert.equal(current.split(fact).length, 2);
 
     const foreign = "Do not save this separate sentence.";
-    await assert.rejects(invoke({ fact: foreign, sources: ["session:invented"] }), /Use memory_remember with only fact/);
+    await assert.rejects(invoke({ fact: foreign, sources: ["session:invented"] }), /Use memory_remember with crossSessionFact/);
     await assert.rejects(invoke({ fact: "First line.\nSecond line." }), /single line/);
     await assert.rejects(invoke({ fact: "password = synthetic-only-fixture" }), /Credential-like/);
     const entries = [{ operation: "replace", entryId: id, fact: "Use gray headings.", sources: ["session:actual-session"] }];
@@ -128,9 +128,14 @@ describe("memory service", () => {
     const fact = "File planning reports in the approved archive.";
     await assert.rejects(call({ fact }), /persistent session recording source/);
     recording = "actual-session@user-entry";
-    await assert.rejects(call({}), /Supply only fact/);
-    await assert.rejects(call({ fact, sources: ["session:invented"] }), /Supply only fact/);
-    await assert.rejects(call({ fact, expectedSha256: digest("") }), /Supply only fact/);
+    await assert.rejects(call({}), /Supply only one field/);
+    await assert.rejects(call({ fact, sources: ["session:invented"] }), /Supply only one field/);
+    await assert.rejects(call({ fact, expectedSha256: digest("") }), /Supply only one field/);
+    await assert.rejects(call({ sessionFact: fact }), /no persistent checkpoint/);
+    for (const invalid of [{ fact, sessionFact: null }, { sessionFact: fact, crossSessionFact: fact },
+      { sessionFact: null }, { crossSessionFact: fact, path: "override.md" }]) {
+      await assert.rejects(call(invalid), /Supply only one field/);
+    }
     await assert.rejects(call({ fact: "First line.\nSecond line." }), /single line/);
     const fixtureValue = "imaginary-credential-value";
     await assert.rejects(call({ fact: `Password: ${fixtureValue}` }),

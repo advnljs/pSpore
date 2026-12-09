@@ -2,7 +2,7 @@ import { Type } from "typebox";
 
 import { defineTool, type ToolDefinition } from "../pi/define-tool.js";
 import { type RecallRequest, sanitizeEvidenceText, type SessionEvidence } from "../sessions/session-evidence.js";
-import { SESSION_PROGRESS_MAX_CHARS, type SessionWorkingMemory } from "../sessions/working-memory.js";
+import { SESSION_PROGRESS_MAX_CHARS, type SessionProgress, type SessionWorkingMemory } from "../sessions/working-memory.js";
 import { tokenize } from "./tokenizer.js";
 
 export const SESSION_CHECKPOINT_TOOL_NAME = "session_checkpoint";
@@ -55,9 +55,7 @@ export function createSessionCheckpointTool(memory?: SessionWorkingMemory, evide
         return { content: [{ type: "text", text: JSON.stringify({ ...metadata, text, ...(facts ? { facts } : {}), capacity }) }], details: metadata };
       }
       if (params.action === "append") {
-        const { added, revision, updatedAt, capacity } = await memory.appendProgress(params.text, signal);
-        const details = { added, revision, ...(updatedAt ? { updatedAt } : {}) };
-        return { content: [{ type: "text", text: JSON.stringify({ ...details, capacity }) }], details };
+        return sessionFactAppendResult(await memory.appendProgress(params.text, signal));
       }
       const updated = params.action === "clear"
         ? await memory.clearProgress(params.revision, signal)
@@ -69,6 +67,12 @@ export function createSessionCheckpointTool(memory?: SessionWorkingMemory, evide
       return { content: [{ type: "text", text: JSON.stringify({ ...details, capacity }) }], details };
     },
   });
+}
+
+export function sessionFactAppendResult({ added, revision, updatedAt, capacity }: SessionProgress & { added: boolean },
+  scope?: "session") {
+  const details = { added, revision, ...(updatedAt ? { updatedAt } : {}), ...(scope ? { scope } : {}) };
+  return { content: [{ type: "text" as const, text: JSON.stringify({ ...details, capacity }) }], details };
 }
 
 // Normalize before Pi's schema validation and coercion. Calling execute

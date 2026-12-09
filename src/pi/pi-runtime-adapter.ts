@@ -55,6 +55,7 @@ import { ArticlePreviewBus, type ArticleDraft } from "../articles/preview.js";
 import { publishedArticleValue } from "../articles/publish.js";
 import type { AutoCompactionConfig } from "../config/config.js";
 import { filterMemoryText } from "../memory/memory-privacy.js";
+import { MEMORY_REMEMBER_TOOL_NAME, rememberIntent } from "../memory/remember-intent.js";
 import { SESSION_CHECKPOINT_TOOL_NAME } from "../memory/session-checkpoint-tool.js";
 import { authorizeEditPath } from "../platform/edit-path.js";
 import type { SessionSkill } from "../plugins/types.js";
@@ -1113,10 +1114,13 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             const previous = checkpoint.text;
             if (previous) preparation.previousSummary = escapeMemoryBoundary(previous);
             else delete preparation.previousSummary;
-            const refs = evidence ? compactionSourceRefs(branchEntries,
-              [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages], evidence, canRecall) : new Map<ContextMessage, string>();
-            preparation.messagesToSummarize = attributeCompactionSources(preparation.messagesToSummarize, refs);
-            preparation.turnPrefixMessages = attributeCompactionSources(preparation.turnPrefixMessages, refs);
+            const summaries = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages];
+            const refs = evidence ? compactionSourceRefs(branchEntries, summaries, evidence, canRecall) : new Map<ContextMessage, string>();
+            const sessionFactCalls = new Set(summaries.flatMap((message) => message.role === "assistant"
+              ? message.content.flatMap((part) => part.type === "toolCall" && part.name === MEMORY_REMEMBER_TOOL_NAME
+                && checkpointStateAction(part.name, part.arguments) === "append" ? [part.id] : []) : []));
+            preparation.messagesToSummarize = attributeCompactionSources(preparation.messagesToSummarize, refs, sessionFactCalls);
+            preparation.turnPrefixMessages = attributeCompactionSources(preparation.turnPrefixMessages, refs, sessionFactCalls);
 
             if (preparation.messagesToSummarize.length && previous && evidence && verified
               && !checkpoint.cleared && !checkpoint.fileSource && canRecall) {
@@ -1955,10 +1959,14 @@ function insertSessionNotes(messages: ContextMessage[], notes: ReturnType<typeof
   return messages.toSpliced(index, 0, notes);
 }
 
-function filterCompactionMessage(message: ContextMessage): ContextMessage | undefined {
-  if (message.role === "toolResult") return message.toolName === SESSION_CHECKPOINT_TOOL_NAME ? undefined : filterCompactionOutput(message);
+function filterCompactionMessage(message: ContextMessage, sessionFactCalls: ReadonlySet<string>): ContextMessage | undefined {
+  if (message.role === "toolResult") {
+    const sessionFact = message.toolName === MEMORY_REMEMBER_TOOL_NAME && sessionFactCalls.has(message.toolCallId);
+    return isSessionMemoryReceipt(message) || sessionFact ? undefined : filterCompactionOutput(message);
+  }
   if (message.role !== "assistant") return message;
-  const content = message.content.filter((part) => part.type !== "toolCall" || part.name !== SESSION_CHECKPOINT_TOOL_NAME);
+  const content = message.content.filter((part) => part.type !== "toolCall" || (part.name !== SESSION_CHECKPOINT_TOOL_NAME
+    && !(part.name === MEMORY_REMEMBER_TOOL_NAME && sessionFactCalls.has(part.id))));
   if (content.length === message.content.length) return filterCompactionOutput(message);
   return content.length > 0 ? filterCompactionOutput({ ...message, content }) : undefined;
 }
@@ -1976,9 +1984,10 @@ function compactionSourceRefs(branch: readonly SessionEntry[], messages: readonl
   return refs;
 }
 
-function attributeCompactionSources(messages: ContextMessage[], refs: ReadonlyMap<ContextMessage, string>): ContextMessage[] {
+function attributeCompactionSources(messages: ContextMessage[], refs: ReadonlyMap<ContextMessage, string>,
+  sessionFactCalls: ReadonlySet<string>): ContextMessage[] {
   const projectedMessages = messages.flatMap((original): ContextMessage[] => {
-    const message = filterCompactionMessage(original);
+    const message = filterCompactionMessage(original, sessionFactCalls);
     if (!message) return [];
     const ref = refs.get(original);
     if (message.role === "user") {
@@ -2106,25 +2115,38 @@ function sourceRedactionNotice(raw: string, safe: string): string {
   return safe === raw.replace(/\r\n?|[\u0085\u2028\u2029]/g, "\n").trim() ? "" : "\n[Some source text was withheld.]";
 }
 
-const CHECKPOINT_STATE_ACTIONS = new Set<unknown>(["read", "append", "replace", "replace_facts", "clear"]);
+const CHECKPOINT_STATE_ACTIONS = new Set(["read", "append", "replace", "replace_facts", "clear"]);
+type MemoryReceipt = Extract<ContextMessage, { role: "toolResult" }>;
+
+function checkpointStateAction(name: string, args: unknown): string | undefined {
+  if (name === MEMORY_REMEMBER_TOOL_NAME && rememberIntent(args)?.target === "session") return "append";
+  const action = asRecord(args)["action"];
+  return name === SESSION_CHECKPOINT_TOOL_NAME && typeof action === "string" && CHECKPOINT_STATE_ACTIONS.has(action) ? action : undefined;
+}
+
+function isSessionMemoryReceipt(message: MemoryReceipt): boolean {
+  return message.toolName === SESSION_CHECKPOINT_TOOL_NAME
+    || (message.toolName === MEMORY_REMEMBER_TOOL_NAME && asRecord(message.details)["scope"] === "session");
+}
 
 function hasCheckpointWrite(branch: readonly SessionEntry[], revision: string): boolean {
-  const results = new Map<string, boolean>();
+  const results = new Map<string, MemoryReceipt>();
   for (let index = branch.length - 1; index >= 0; index -= 1) {
     const entry = branch[index];
     if (entry?.type !== "message") continue;
     const message = entry.message;
     if (message.role === "toolResult") {
-      if (message.toolName === SESSION_CHECKPOINT_TOOL_NAME && !message.isError) {
-        const details = asRecord(message.details);
-        if (details["revision"] === revision) results.set(message.toolCallId, details["added"] === true);
+      if (!message.isError && isSessionMemoryReceipt(message) && asRecord(message.details)["revision"] === revision) {
+        results.set(message.toolCallId, message);
       }
       continue;
     }
     if (message.role === "assistant" && results.size && message.content.some((part) => {
-      if (part.type !== "toolCall" || part.name !== SESSION_CHECKPOINT_TOOL_NAME || !results.has(part.id)) return false;
-      const action = part.arguments?.["action"];
-      if (action === "append") return results.get(part.id);
+      if (part.type !== "toolCall") return false;
+      const receipt = results.get(part.id);
+      if (!receipt || receipt.toolName !== part.name) return false;
+      const action = checkpointStateAction(part.name, part.arguments);
+      if (action === "append") return asRecord(receipt.details)["added"] === true;
       const previous = part.arguments?.["revision"];
       return (action === "replace" || action === "replace_facts") && typeof previous === "string" && previous !== revision;
     })) return true;
@@ -2144,7 +2166,7 @@ function projectSessionMessages(messages: readonly ContextMessage[], projectedMe
   const project = (message: ContextMessage, index: number): ContextMessage[] => {
     if (index >= historyEnd) return [projectToolResult(message)];
     if (message.role === "toolResult") {
-      if (message.toolName === SESSION_CHECKPOINT_TOOL_NAME) {
+      if (message.toolName === SESSION_CHECKPOINT_TOOL_NAME || message.toolName === MEMORY_REMEMBER_TOOL_NAME) {
         if (omitted.delete(message.toolCallId)) return [];
         if (failed.delete(message.toolCallId)) return [projectCheckpointFailure(message)];
       }
@@ -2153,23 +2175,25 @@ function projectSessionMessages(messages: readonly ContextMessage[], projectedMe
     omitted.clear();
     failed.clear();
     if (message.role !== "assistant") return [message];
-    const checkpointResults = new Map<string, Extract<ContextMessage, { role: "toolResult" }>>();
+    const checkpointResults = new Map<string, MemoryReceipt>();
     for (let next = index + 1; next < historyEnd; next += 1) {
       const result = messages[next];
       if (result?.role !== "toolResult") break;
-      if (result.toolName === SESSION_CHECKPOINT_TOOL_NAME) checkpointResults.set(result.toolCallId, result);
+      if (result.toolName === SESSION_CHECKPOINT_TOOL_NAME || result.toolName === MEMORY_REMEMBER_TOOL_NAME) {
+        checkpointResults.set(result.toolCallId, result);
+      }
     }
     const content = message.content.flatMap((part): typeof message.content => {
-      if (part.type !== "toolCall" || part.name !== SESSION_CHECKPOINT_TOOL_NAME) return [part];
-      const action = part.arguments?.["action"];
+      if (part.type !== "toolCall") return [part];
+      const action = checkpointStateAction(part.name, part.arguments);
       const result = checkpointResults.get(part.id);
-      if (!CHECKPOINT_STATE_ACTIONS.has(action) || !result) return [part];
+      if (!action || !result || result.toolName !== part.name || (!result.isError && !isSessionMemoryReceipt(result))) return [part];
       // A withdrawal can occur mid-turn. Preserve tool acknowledgements that
       // observe the new disk revision while removing superseded state pairs.
       if (index >= latestUser && !result.isError && asRecord(result.details)["revision"] === progressRevision) return [part];
       if (result.isError) {
         failed.add(part.id);
-        return [{ ...part, arguments: { action } }];
+        return [{ ...part, arguments: part.name === MEMORY_REMEMBER_TOOL_NAME ? {} : { action } }];
       }
       omitted.add(part.id);
       return [];
@@ -2193,7 +2217,7 @@ function projectSessionMessages(messages: readonly ContextMessage[], projectedMe
 function projectCheckpointFailure(message: Extract<ContextMessage, { role: "toolResult" }>): ContextMessage {
   const output = message.content.map((part) => part.type === "text" ? part.text : "").join("\n");
   // Older Pi validation failures can include the full submitted arguments.
-  const text = output.startsWith(`Validation failed for tool "${SESSION_CHECKPOINT_TOOL_NAME}":`)
+  const text = output.startsWith(`Validation failed for tool "${message.toolName}":`)
     ? "Checkpoint validation failed. Check the selected action's inputs and read the current revision before retrying a write."
     : filterMemoryText(output).trim();
   return { ...message, details: undefined, content: [{

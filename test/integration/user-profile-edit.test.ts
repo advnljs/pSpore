@@ -88,7 +88,7 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
 
     const blocked = await askToEdit("generic-memory", "请记住长期偏好：报告用纯文本。", "USER.md", approvedText, "no-approval");
     assert.equal(blocked.isError, true);
-    assert.match(blocked.text, /session_checkpoint with action append.*user's own words.*future-session scope.*memory_remember with fact.*read MEMORY\.md.*runtime records the session source/);
+    assert.match(blocked.text, /memory_remember sessionFact.*user's own words.*future-session scope.*memory_remember crossSessionFact.*read MEMORY\.md.*runtime records the session source/);
     assert.doesNotMatch(blocked.text, askAgain);
     assert.equal(await readFile(profile, "utf8"), initial);
 
@@ -129,8 +129,8 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
       const detail = "The draft's review slot is Wednesday morning.";
       const savedProgress = await askToEdit("checkpoint-fallback", "请记下周三上午复核这份草稿，之后要用。", "USER.md",
         approvedText, "no-approval", async (response) => {
-          assert.match(lastToolText(api.requests.at(-1)), /task and project facts.*this session.*default.*Use session_checkpoint with action append/);
-          callTool(response, "save-progress", "session_checkpoint", { action: "append", text: detail });
+          assert.match(lastToolText(api.requests.at(-1)), /task and project facts.*this session.*default.*Use memory_remember sessionFact/);
+          callTool(response, "save-progress", "memory_remember", { sessionFact: detail });
           return api.next();
         });
       assert.equal(savedProgress.isError, true);
@@ -196,7 +196,8 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
       for (const [index, target] of ["memory/profile-backing.md", "workspace-alias/USER.md"].entries()) {
         const refused = await askToEdit(`backing-${index}`, "Save this project detail.", target, initial, "no-approval");
         assert.equal(refused.isError, true);
-        assert.match(refused.text, /session_checkpoint.*memory_curate/);
+        assert.match(refused.text, /memory_remember sessionFact.*confirmed task facts/);
+        assert.match(refused.text, /existing global correction.*read MEMORY\.md.*memory_curate/);
         assert.equal(await readFile(backing, "utf8"), approvedText);
       }
       const accepted = await askToEdit("backing-accepted", "Edit USER.md through memory/profile-backing.md.",

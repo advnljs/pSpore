@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { PsporeDaemon } from "../../src/daemon/daemon.js";
+import { MemoryService } from "../../src/memory/memory-service.js";
+import { createMemoryTools } from "../../src/memory/memory-tools.js";
 import { createSessionCheckpointTool } from "../../src/memory/session-checkpoint-tool.js";
 import { estimateTokens } from "../../src/memory/tokenizer.js";
 import { estimateTextTokens } from "../../src/pi/context-budget.js";
@@ -243,10 +245,14 @@ test("preserves the provider prefix while adding distinct excerpts and respects 
   let adapter: PiRuntimeAdapter | undefined;
   try {
     const paths = await api.configure(home);
+    const workspaceMemory = new MemoryService({ workspaceRoot: paths.workspace });
     const start = async () => PiRuntimeAdapter.create({
       agentDir: paths.agentDir, sessionRoot: paths.sessions,
       modelRuntime: await createPsporeModelRuntime(paths.agentDir, paths.credentials),
-      createTools: (_id, _models, _user, context) => [createSessionCheckpointTool(context.workingMemory, context.evidence)],
+      createTools: (id, _models, _user, context) => [
+        createSessionCheckpointTool(context.workingMemory, context.evidence),
+        ...createMemoryTools(id, workspaceMemory, context.recordingSession, context.workingMemory),
+      ],
       canRecallHistory: async () => true,
       autoCompaction: { enabled: false, triggerTokens: 100_000, reserveTokens: 1_024, keepRecentTokens: 120 },
     });
@@ -277,9 +283,9 @@ test("preserves the provider prefix while adding distinct excerpts and respects 
       await adapter.resume({ ...spec, sessionFile });
     };
     let checkpointCall = 0;
-    const checkpoint = async (input: Record<string, unknown>) => {
+    const checkpoint = async (input: Record<string, unknown>, tool = "session_checkpoint") => {
       await adapter!.prompt(spec.sessionId, "Check the recorded workshop stage.", undefined, "user");
-      sendCheckpointCall(await api.next(), input, `checkpoint-${++checkpointCall}`);
+      sendCheckpointCall(await api.next(), input, `checkpoint-${++checkpointCall}`, tool);
       const next = await api.next();
       const result = readCheckpointResult(api.requests.at(-1));
       reply(next, "Checkpoint handled.");
@@ -310,7 +316,8 @@ test("preserves the provider prefix while adding distinct excerpts and respects 
       await prompt(input);
     }
     await compact();
-    const initial = await checkpoint({ action: "replace", revision: "new", text: "The previous dispatch review is complete." });
+    const initial = await checkpoint({ sessionFact: "The dispatch floor has three service panels." }, "memory_remember");
+    assert.equal(initial["added"], true);
     assert.notEqual(initial["revision"], "new");
     assert.equal(initial["revision"], (await memory.readProgress()).revision);
     await restart();
@@ -392,10 +399,10 @@ function recall(response: ServerResponse, input: { query?: string; ref?: string 
   sendCheckpointCall(response, { action: "recall", ...input }, id);
 }
 
-function sendCheckpointCall(response: ServerResponse, input: Record<string, unknown>, id: string): void {
+function sendCheckpointCall(response: ServerResponse, input: Record<string, unknown>, id: string, tool = "session_checkpoint"): void {
   response.write(`data: ${JSON.stringify({ id: "chatcmpl-article-fixture", object: "chat.completion.chunk", created: 0, model: "article-fixture",
     choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id, type: "function",
-      function: { name: "session_checkpoint", arguments: JSON.stringify(input) } }] }, finish_reason: null }] })}\n\n`);
+      function: { name: tool, arguments: JSON.stringify(input) } }] }, finish_reason: null }] })}\n\n`);
   finishTool(response);
 }
 

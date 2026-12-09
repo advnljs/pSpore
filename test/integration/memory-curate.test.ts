@@ -7,10 +7,18 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { PsporeDaemon } from "../../src/daemon/daemon.js";
+import { PinnedContextLoader } from "../../src/memory/context-loader.js";
+import { MemoryService } from "../../src/memory/memory-service.js";
+import { createMemoryTools } from "../../src/memory/memory-tools.js";
+import { PiRuntimeAdapter } from "../../src/pi/pi-runtime-adapter.js";
+import { ApprovalService, PolicyToolGate } from "../../src/policy/approval-service.js";
+import { PolicyEngine } from "../../src/policy/policy.js";
 import type { SessionView } from "../../src/domain/runtime.js";
 import { ProtocolClient } from "../../src/protocol/client.js";
 import { locateSessionMemorySource } from "../../src/sessions/memory-source.js";
 import { SessionWorkingMemory } from "../../src/sessions/working-memory.js";
+import { createPsporeModelRuntime } from "../../src/settings/managed-model-credentials.js";
+import { applyCoworkActivityEvent, type CoworkActivity } from "../../src/ui/shared/activity.js";
 import { articleApi, finishCompletion, finishTool, textChunk, waitFor } from "../fixtures/article-api.js";
 
 test("Pi curates operation-specific entries from model arguments and new sessions inherit the current memory", { timeout: 20_000 }, async () => {
@@ -227,13 +235,14 @@ test("Pi saves one durable fact with the dedicated schema after MEMORY.md is del
       const schema = tools.find((tool) => tool.function?.name === "memory_remember")?.function;
       assert.match(JSON.stringify(request?.["messages"]), /task and project facts.*this session.*default/);
       assert.match(description("session_checkpoint"), /within this session.*facts for later in the task/);
-      assert.match(description("memory_remember"), /user scoped to future sessions.*standing preference/);
-      assert.match(description("memory_curate"), /fact-only calls.*user-stated future-session scope.*standing preference/);
+      assert.match(description("memory_remember"), /only sessionFact or crossSessionFact.*Session is the default scope/);
+      assert.match(description("memory_curate"), /Batch adds require user-stated future-session scope.*standing preference/);
       assert.match(schema?.description ?? "", /No read or hash needed, even when MEMORY\.md is missing/);
-      assert.deepEqual(schema?.parameters, {
-        type: "object", properties: { fact: { type: "string", minLength: 1, maxLength: 2_000 } },
-        required: ["fact"], additionalProperties: false,
-      });
+      const parameters = schema?.parameters as { properties?: Record<string, { description?: string }>; maxProperties?: number };
+      assert.deepEqual(Object.keys(parameters?.properties ?? {}), ["sessionFact", "crossSessionFact"]);
+      assert.match(parameters.properties?.["sessionFact"]?.description ?? "", /this task or later work/);
+      assert.match(parameters.properties?.["crossSessionFact"]?.description ?? "", /explicit future-session scope/);
+      assert.equal(parameters.maxProperties, 1);
       assert.ok(!JSON.stringify(request).includes(retired));
       callTool(response, id, "memory_remember", input);
       const next = await api.next();
@@ -250,7 +259,7 @@ test("Pi saves one durable fact with the dedicated schema after MEMORY.md is del
     await assert.rejects(readFile(memoryPath), { code: "ENOENT" });
     const taskFact = "This workshop exercise uses the violet paper marker.";
     await protocol.command("session.prompt", { text: "记一下，这次演练后面还用紫色纸标。" }, { sessionId: current.sessionId });
-    callTool(await api.next(), "save-task-fact", "session_checkpoint", { action: "append", text: taskFact });
+    callTool(await api.next(), "save-task-fact", "memory_remember", { sessionFact: taskFact, crossSessionFact: null });
     reply(await api.next(), "Recorded this exercise's marker.");
     await waitForIdle(current.sessionId, "Recorded this exercise's marker.");
     const { sessionFile } = await protocol.command<SessionView>("session.snapshot", {}, { sessionId: current.sessionId });
@@ -260,7 +269,7 @@ test("Pi saves one durable fact with the dedicated schema after MEMORY.md is del
     await assert.rejects(readFile(memoryPath), { code: "ENOENT" });
 
     const prompt = `Remember this for all future sessions: ${fact}`;
-    const saved = await callRemember("remember-once", prompt, { fact });
+    const saved = await callRemember("remember-once", prompt, { crossSessionFact: fact });
     assert.notEqual(saved.isError, true, saved.text);
     const details = JSON.parse(saved.text) as { added: number; recordedIn: string };
     assert.equal(details.added, 1);
@@ -294,7 +303,7 @@ test("Pi saves one durable fact with the dedicated schema after MEMORY.md is del
       fact: "Do not save this ambiguous request.", entries: [{ operation: "remove", fact: `Password: ${privateFixture}` }],
     });
     assert.equal(mixed.isError, true);
-    assert.match(mixed.text, /Supply only fact/);
+    assert.match(mixed.text, /Supply only one field/);
     assert.ok(!mixed.text.includes(privateFixture));
     assert.equal(await readFile(memoryPath, "utf8"), stored);
     assert.deepEqual(api.errors, []);
@@ -302,6 +311,146 @@ test("Pi saves one durable fact with the dedicated schema after MEMORY.md is del
     await client?.close();
     await api.close();
     await daemon?.stop();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+
+test("Pi sends one scoped fact and honors independent current-session and global permissions", { timeout: 20_000 }, async () => {
+  const home = await mkdtemp(join(tmpdir(), "pspore-scoped-memory-"));
+  const api = await articleApi();
+  let adapter: PiRuntimeAdapter | undefined;
+  let approvals: ApprovalService | undefined;
+  try {
+    const paths = await api.configure(home);
+    const workspace = await realpath(paths.workspace);
+    const target = join(workspace, "MEMORY.md");
+    await rm(target);
+    const pinned = new PinnedContextLoader({ workspaceRoot: workspace, pinnedFiles: ["MEMORY.md"], maxPinnedTokens: 600 });
+    const memory = new MemoryService({ workspaceRoot: workspace, pinnedContext: pinned });
+    approvals = new ApprovalService({ pendingPath: join(home, "pending.json"), auditPath: join(home, "audit.jsonl"), timeoutMs: 5_000 });
+    await approvals.initialize();
+    const setup = { workspaceRoot: workspace, cwd: workspace, mode: "allow_all" } as const;
+    const gate = async (target: string) => new PolicyToolGate(await PolicyEngine.create({
+      ...setup, rules: [{ capability: "memory.write", effect: "deny", target }],
+    }), approvals!);
+    const fileDenied = await gate(target);
+    const sessionDenied = await gate("session:session-denied");
+    adapter = await PiRuntimeAdapter.create({
+      agentDir: paths.agentDir, sessionRoot: paths.sessions,
+      modelRuntime: await createPsporeModelRuntime(paths.agentDir, paths.credentials),
+      createTools: (id, _models, _user, context) => createMemoryTools(id, memory, context.recordingSession, context.workingMemory),
+      toolGate: { authorize: (request) => (request.sessionId === "session-denied" ? sessionDenied : fileDenied).authorize(request) },
+    });
+    let activities: readonly CoworkActivity[] = [];
+    let eventSequence = 0;
+    const open = async (sessionId: string) => {
+      const handle = await adapter!.create({
+        sessionId, workspaceId: "fixture", cwd: workspace, thinking: "off",
+        model: { provider: "custom-openai", model: "article-fixture" },
+        contextFiles: (await pinned.load()).files,
+      });
+      adapter!.subscribe(sessionId, (event) => {
+        if (event.type !== "tool.started" && event.type !== "tool.completed") return;
+        activities = applyCoworkActivityEvent(activities, {
+          v: 1, kind: "event", id: event.id, streamId: sessionId, seq: ++eventSequence, ts: event.ts,
+          durable: !event.transient, type: event.type, payload: { ...event.payload, sessionId },
+        });
+      });
+      return handle;
+    };
+    const reply = (response: ServerResponse) => {
+      textChunk(response, "The fixture has completed.");
+      finishCompletion(response);
+    };
+    let sequence = 0;
+    const call = async (sessionId: string, message: string, input: Record<string, unknown>) => {
+      const before = api.requests.length;
+      const id = `scope-${++sequence}`;
+      await adapter!.prompt(sessionId, message, id, "user");
+      const response = await api.next();
+      const first = api.requests.at(-1);
+      callTool(response, id, "memory_remember", input);
+      reply(await api.next());
+      await adapter!.waitForIdle(sessionId);
+      assert.equal(api.requests.length - before, 2);
+      const result = adapter!.branch(sessionId).findLast((item) => item.toolCallId === id && item.role === "toolResult");
+      assert.ok(result);
+      return { first, result };
+    };
+
+    const session = await open("file-denied");
+    assert.ok(session.sessionFile);
+    const working = await SessionWorkingMemory.forTranscript(session.sessionFile, paths.sessions);
+    const local = "Use the silver tray for the current workshop.";
+    const added = await call("file-denied", "这次车间工作后面继续用银托盘。", { sessionFact: local, crossSessionFact: null });
+    assert.equal(added.result.isError, false);
+    const localActivity = activities.find((item) => item.id === added.result.toolCallId);
+    assert.equal(localActivity?.summary, "session progress");
+    assert.equal(localActivity?.label, "Saved session fact");
+    assert.equal(localActivity?.resultSummary, "1 fact added");
+    const saved = await working.readProgress();
+    assert.equal(saved.facts, `- ${local}`);
+    assert.deepEqual(JSON.parse(added.result.text), { added: true, revision: saved.revision, updatedAt: saved.updatedAt, scope: "session" });
+    await assert.rejects(readFile(target), { code: "ENOENT" });
+
+    const deniedGlobal = await call("file-denied", "Remember this for future sessions.", { crossSessionFact: "Unapproved global value." });
+    assert.equal(deniedGlobal.result.isError, true);
+    assert.match(deniedGlobal.result.text, /Denied by pSpore policy/);
+    const replay = await call("file-denied", "Keep the same workshop fact.", { sessionFact: local });
+    assert.equal(JSON.parse(replay.result.text).added, false);
+    assert.ok(!JSON.stringify(replay.first).includes(added.result.toolCallId!), "an old session write pair does not follow the current state");
+    const progressPath = join(working.directory, "progress.md");
+    const original = await readFile(progressPath);
+    for (const input of [
+      { sessionFact: "Ambiguous local value.", crossSessionFact: "Ambiguous global value." },
+      { fact: "Legacy mixed value.", sessionFact: null },
+      { sessionFact: "Wrong target.", path: "other-session.md" },
+      { sessionFact: "Password: synthetic-scoped-secret" },
+      { crossSessionFact: null },
+    ]) {
+      const bad = await call("file-denied", "Check the proposed memory action.", input);
+      assert.equal(bad.result.isError, true);
+      assert.doesNotMatch(bad.result.text, /synthetic-scoped-secret/);
+    }
+    assert.deepEqual(await readFile(progressPath), original);
+    await assert.rejects(readFile(target), { code: "ENOENT" });
+
+    const other = await open("session-denied");
+    assert.ok(other.sessionFile);
+    const deniedLocal = await call("session-denied", "Keep this only for the current workshop.", { sessionFact: local });
+    assert.equal(deniedLocal.result.isError, true);
+    assert.match(deniedLocal.result.text, /Denied by pSpore policy/);
+    assert.doesNotMatch(JSON.stringify(deniedLocal.first), /silver tray/);
+    const otherWorking = await SessionWorkingMemory.forTranscript(other.sessionFile, paths.sessions);
+    assert.equal((await otherWorking.readProgress()).revision, "new");
+
+    const global = "Prefer labeled diagrams in all planning summaries.";
+    const explicit = await call("session-denied", "Para todas las sesiones futuras, prefiere diagramas etiquetados.", { crossSessionFact: global });
+    assert.equal(JSON.parse(explicit.result.text).added, 1);
+    assert.match(JSON.parse(explicit.result.text).recordedIn, /@/);
+    assert.equal(activities.find((item) => item.id === explicit.result.toolCallId)?.summary, "MEMORY.md");
+    assert.match(await readFile(target, "utf8"), /labeled diagrams/);
+    await rm(target);
+    const legacy = await call("session-denied", "Remember the standard naming convention for future conversations.",
+      { fact: "Use date labels for durable archives." });
+    assert.equal(JSON.parse(legacy.result.text).added, 1);
+    const final = await readFile(target, "utf8");
+    assert.match(final, /date labels/);
+    assert.doesNotMatch(final, /silver tray|labeled diagrams/);
+    await open("observer");
+    await adapter.prompt("observer", "Which durable naming convention is available in this session?", undefined, "user");
+    const observer = await api.next();
+    const observed = JSON.stringify(api.requests.at(-1));
+    assert.match(observed, /date labels for durable archives/);
+    assert.doesNotMatch(observed, /silver tray|labeled diagrams/);
+    reply(observer);
+    await adapter.waitForIdle("observer");
+    assert.deepEqual(api.errors, []);
+  } finally {
+    await adapter?.disposeAll();
+    await approvals?.close();
+    await api.close();
     await rm(home, { recursive: true, force: true });
   }
 });

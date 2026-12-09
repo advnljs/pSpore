@@ -280,7 +280,7 @@ function sha256(value: string | Buffer): string {
 }
 
 function missingMemoryConflict(): Error {
-  return new Error("Memory conflict: MEMORY.md is missing. For a user-authorized cross-session fact, call memory_remember with only fact.");
+  return new Error("Memory conflict: MEMORY.md is missing. For a user-authorized cross-session fact, call memory_remember with crossSessionFact.");
 }
 
 async function reserveMemoryFile(path: string): Promise<void> {

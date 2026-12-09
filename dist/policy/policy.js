@@ -2,6 +2,7 @@ import { realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { GLOBAL_MEMORY_FILE, USER_MEMORY_FILE } from "../memory/memory-paths.js";
 import { isUserProfileTarget, namesUserProfile, PROFILE_EDIT_GUIDANCE } from "../memory/profile-edit.js";
+import { MEMORY_REMEMBER_TOOL_NAME, REMEMBER_INPUT_ERROR, rememberIntent } from "../memory/remember-intent.js";
 import { resolveEditPath } from "../platform/edit-path.js";
 import { localAbsolutePathComparison, localPathKey } from "../platform/local-filesystem.js";
 import { shellHostPolicy } from "../shell/host-policy.js";
@@ -38,7 +39,9 @@ export class PolicyEngine {
         return new PolicyEngine(options, await realpath(options.workspaceRoot), await realpath(options.cwd));
     }
     async evaluate(request) {
-        const { profileTargetNamed, globalMemoryTarget, ...classified } = await this.#classify(request);
+        const { invalidInput, profileTargetNamed, globalMemoryTarget, ...classified } = await this.#classify(request);
+        if (invalidInput)
+            return { ...classified, decision: "deny", denialReason: invalidInput };
         const shellDenyCapability = request.toolName === "process_details" || request.toolName === "process_details.admin" ? "process.exec"
             : request.toolName === "shell" ? shellHostPolicy(this.#platform).generalDenyCapability : undefined;
         const profilePath = profileTargetNamed === undefined ? undefined : join(this.#workspaceRoot, USER_MEMORY_FILE);
@@ -88,6 +91,16 @@ export class PolicyEngine {
                 return { ...classified, decision: classified.riskReasons.length > 0 ? "ask" : "allow" };
         }
     }
+    #classifyGlobalMemory(toolName) {
+        const globalMemoryTarget = join(this.#workspaceRoot, GLOBAL_MEMORY_FILE);
+        return {
+            capability: "memory.write",
+            canonicalTarget: this.#workspaceRoot,
+            globalMemoryTarget,
+            summary: toolName === MEMORY_REMEMBER_TOOL_NAME ? "Save a fact for future sessions" : `memory_curate ${globalMemoryTarget}`,
+            riskReasons: this.#pathRisks(globalMemoryTarget, false),
+        };
+    }
     async #classify(request) {
         const input = request.input;
         switch (request.toolName) {
@@ -128,17 +141,21 @@ export class PolicyEngine {
                     riskReasons: [],
                 };
             }
-            case "memory_remember":
-            case "memory_curate": {
-                const globalMemoryTarget = join(this.#workspaceRoot, GLOBAL_MEMORY_FILE);
-                return {
-                    capability: "memory.write",
-                    canonicalTarget: this.#workspaceRoot,
-                    globalMemoryTarget,
-                    summary: request.toolName === "memory_remember" ? "Save a fact for future sessions" : `memory_curate ${globalMemoryTarget}`,
-                    riskReasons: this.#pathRisks(globalMemoryTarget, false),
-                };
+            case MEMORY_REMEMBER_TOOL_NAME: {
+                const intent = rememberIntent(input);
+                if (!intent)
+                    return { capability: "memory.write", summary: "Save a memory fact", riskReasons: [], invalidInput: REMEMBER_INPUT_ERROR };
+                if (intent.target === "session")
+                    return {
+                        capability: "memory.write",
+                        canonicalTarget: `session:${request.sessionId}`,
+                        summary: "Append a fact to the current session checkpoint",
+                        riskReasons: [],
+                    };
+                return this.#classifyGlobalMemory(request.toolName);
             }
+            case "memory_curate":
+                return this.#classifyGlobalMemory(request.toolName);
             case "edit":
             case "memory_append": {
                 const path = stringInput(input, "path") ?? this.#workspaceRoot;

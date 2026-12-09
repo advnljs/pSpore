@@ -19,7 +19,7 @@ export interface CoworkActivity {
     detail?: string;
 }
 export declare function applyCoworkActivityEvent(current: readonly CoworkActivity[], event: EventEnvelope, maximum?: number): readonly CoworkActivity[];
-export declare function toolLabel(toolName: string, status: CoworkActivityStatus): string;
+export declare function toolLabel(toolName: string, status: CoworkActivityStatus, target?: string): string;
 export declare function activityDetailLines(activity: CoworkActivity): string[];
 export declare function formatDuration(durationMs: number): string;
 /** Tool inputs shown in the transcript use the activity panel's redaction policy. */

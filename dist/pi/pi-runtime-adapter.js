@@ -7,6 +7,7 @@ import { articleDraftFromToolUpdate, articleDraftFromUpdate } from "../articles/
 import { ArticlePreviewBus } from "../articles/preview.js";
 import { publishedArticleValue } from "../articles/publish.js";
 import { filterMemoryText } from "../memory/memory-privacy.js";
+import { MEMORY_REMEMBER_TOOL_NAME, rememberIntent } from "../memory/remember-intent.js";
 import { SESSION_CHECKPOINT_TOOL_NAME } from "../memory/session-checkpoint-tool.js";
 import { authorizeEditPath } from "../platform/edit-path.js";
 import { compactionMemoryText, mergeCompactionMemory } from "../sessions/compaction-memory.js";
@@ -944,9 +945,13 @@ export class PiRuntimeAdapter {
                             preparation.previousSummary = escapeMemoryBoundary(previous);
                         else
                             delete preparation.previousSummary;
-                        const refs = evidence ? compactionSourceRefs(branchEntries, [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages], evidence, canRecall) : new Map();
-                        preparation.messagesToSummarize = attributeCompactionSources(preparation.messagesToSummarize, refs);
-                        preparation.turnPrefixMessages = attributeCompactionSources(preparation.turnPrefixMessages, refs);
+                        const summaries = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages];
+                        const refs = evidence ? compactionSourceRefs(branchEntries, summaries, evidence, canRecall) : new Map();
+                        const sessionFactCalls = new Set(summaries.flatMap((message) => message.role === "assistant"
+                            ? message.content.flatMap((part) => part.type === "toolCall" && part.name === MEMORY_REMEMBER_TOOL_NAME
+                                && checkpointStateAction(part.name, part.arguments) === "append" ? [part.id] : []) : []));
+                        preparation.messagesToSummarize = attributeCompactionSources(preparation.messagesToSummarize, refs, sessionFactCalls);
+                        preparation.turnPrefixMessages = attributeCompactionSources(preparation.turnPrefixMessages, refs, sessionFactCalls);
                         if (preparation.messagesToSummarize.length && previous && evidence && verified
                             && !checkpoint.cleared && !checkpoint.fileSource && canRecall) {
                             const sources = compactionCheckpointReferences(snapshot.checkpoint, branchEntries, evidence, markerPrefix, verified.firstKeptEntryId, compactingHistoryFloor, compactingClearRevision);
@@ -1768,12 +1773,15 @@ function insertSessionNotes(messages, notes, start) {
     }
     return messages.toSpliced(index, 0, notes);
 }
-function filterCompactionMessage(message) {
-    if (message.role === "toolResult")
-        return message.toolName === SESSION_CHECKPOINT_TOOL_NAME ? undefined : filterCompactionOutput(message);
+function filterCompactionMessage(message, sessionFactCalls) {
+    if (message.role === "toolResult") {
+        const sessionFact = message.toolName === MEMORY_REMEMBER_TOOL_NAME && sessionFactCalls.has(message.toolCallId);
+        return isSessionMemoryReceipt(message) || sessionFact ? undefined : filterCompactionOutput(message);
+    }
     if (message.role !== "assistant")
         return message;
-    const content = message.content.filter((part) => part.type !== "toolCall" || part.name !== SESSION_CHECKPOINT_TOOL_NAME);
+    const content = message.content.filter((part) => part.type !== "toolCall" || (part.name !== SESSION_CHECKPOINT_TOOL_NAME
+        && !(part.name === MEMORY_REMEMBER_TOOL_NAME && sessionFactCalls.has(part.id))));
     if (content.length === message.content.length)
         return filterCompactionOutput(message);
     return content.length > 0 ? filterCompactionOutput({ ...message, content }) : undefined;
@@ -1789,9 +1797,9 @@ function compactionSourceRefs(branch, messages, evidence, canRecall) {
     }
     return refs;
 }
-function attributeCompactionSources(messages, refs) {
+function attributeCompactionSources(messages, refs, sessionFactCalls) {
     const projectedMessages = messages.flatMap((original) => {
-        const message = filterCompactionMessage(original);
+        const message = filterCompactionMessage(original, sessionFactCalls);
         if (!message)
             return [];
         const ref = refs.get(original);
@@ -1927,6 +1935,16 @@ function sourceRedactionNotice(raw, safe) {
     return safe === raw.replace(/\r\n?|[\u0085\u2028\u2029]/g, "\n").trim() ? "" : "\n[Some source text was withheld.]";
 }
 const CHECKPOINT_STATE_ACTIONS = new Set(["read", "append", "replace", "replace_facts", "clear"]);
+function checkpointStateAction(name, args) {
+    if (name === MEMORY_REMEMBER_TOOL_NAME && rememberIntent(args)?.target === "session")
+        return "append";
+    const action = asRecord(args)["action"];
+    return name === SESSION_CHECKPOINT_TOOL_NAME && typeof action === "string" && CHECKPOINT_STATE_ACTIONS.has(action) ? action : undefined;
+}
+function isSessionMemoryReceipt(message) {
+    return message.toolName === SESSION_CHECKPOINT_TOOL_NAME
+        || (message.toolName === MEMORY_REMEMBER_TOOL_NAME && asRecord(message.details)["scope"] === "session");
+}
 function hasCheckpointWrite(branch, revision) {
     const results = new Map();
     for (let index = branch.length - 1; index >= 0; index -= 1) {
@@ -1935,19 +1953,20 @@ function hasCheckpointWrite(branch, revision) {
             continue;
         const message = entry.message;
         if (message.role === "toolResult") {
-            if (message.toolName === SESSION_CHECKPOINT_TOOL_NAME && !message.isError) {
-                const details = asRecord(message.details);
-                if (details["revision"] === revision)
-                    results.set(message.toolCallId, details["added"] === true);
+            if (!message.isError && isSessionMemoryReceipt(message) && asRecord(message.details)["revision"] === revision) {
+                results.set(message.toolCallId, message);
             }
             continue;
         }
         if (message.role === "assistant" && results.size && message.content.some((part) => {
-            if (part.type !== "toolCall" || part.name !== SESSION_CHECKPOINT_TOOL_NAME || !results.has(part.id))
+            if (part.type !== "toolCall")
                 return false;
-            const action = part.arguments?.["action"];
+            const receipt = results.get(part.id);
+            if (!receipt || receipt.toolName !== part.name)
+                return false;
+            const action = checkpointStateAction(part.name, part.arguments);
             if (action === "append")
-                return results.get(part.id);
+                return asRecord(receipt.details)["added"] === true;
             const previous = part.arguments?.["revision"];
             return (action === "replace" || action === "replace_facts") && typeof previous === "string" && previous !== revision;
         }))
@@ -1967,7 +1986,7 @@ function projectSessionMessages(messages, projectedMemory, withdrawnStateEnd, pr
         if (index >= historyEnd)
             return [projectToolResult(message)];
         if (message.role === "toolResult") {
-            if (message.toolName === SESSION_CHECKPOINT_TOOL_NAME) {
+            if (message.toolName === SESSION_CHECKPOINT_TOOL_NAME || message.toolName === MEMORY_REMEMBER_TOOL_NAME) {
                 if (omitted.delete(message.toolCallId))
                     return [];
                 if (failed.delete(message.toolCallId))
@@ -1984,15 +2003,16 @@ function projectSessionMessages(messages, projectedMemory, withdrawnStateEnd, pr
             const result = messages[next];
             if (result?.role !== "toolResult")
                 break;
-            if (result.toolName === SESSION_CHECKPOINT_TOOL_NAME)
+            if (result.toolName === SESSION_CHECKPOINT_TOOL_NAME || result.toolName === MEMORY_REMEMBER_TOOL_NAME) {
                 checkpointResults.set(result.toolCallId, result);
+            }
         }
         const content = message.content.flatMap((part) => {
-            if (part.type !== "toolCall" || part.name !== SESSION_CHECKPOINT_TOOL_NAME)
+            if (part.type !== "toolCall")
                 return [part];
-            const action = part.arguments?.["action"];
+            const action = checkpointStateAction(part.name, part.arguments);
             const result = checkpointResults.get(part.id);
-            if (!CHECKPOINT_STATE_ACTIONS.has(action) || !result)
+            if (!action || !result || result.toolName !== part.name || (!result.isError && !isSessionMemoryReceipt(result)))
                 return [part];
             // A withdrawal can occur mid-turn. Preserve tool acknowledgements that
             // observe the new disk revision while removing superseded state pairs.
@@ -2000,7 +2020,7 @@ function projectSessionMessages(messages, projectedMemory, withdrawnStateEnd, pr
                 return [part];
             if (result.isError) {
                 failed.add(part.id);
-                return [{ ...part, arguments: { action } }];
+                return [{ ...part, arguments: part.name === MEMORY_REMEMBER_TOOL_NAME ? {} : { action } }];
             }
             omitted.add(part.id);
             return [];
@@ -2026,7 +2046,7 @@ function projectSessionMessages(messages, projectedMemory, withdrawnStateEnd, pr
 function projectCheckpointFailure(message) {
     const output = message.content.map((part) => part.type === "text" ? part.text : "").join("\n");
     // Older Pi validation failures can include the full submitted arguments.
-    const text = output.startsWith(`Validation failed for tool "${SESSION_CHECKPOINT_TOOL_NAME}":`)
+    const text = output.startsWith(`Validation failed for tool "${message.toolName}":`)
         ? "Checkpoint validation failed. Check the selected action's inputs and read the current revision before retrying a write."
         : filterMemoryText(output).trim();
     return { ...message, details: undefined, content: [{

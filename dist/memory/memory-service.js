@@ -258,7 +258,7 @@ function sha256(value) {
     return createHash("sha256").update(value).digest("hex");
 }
 function missingMemoryConflict() {
-    return new Error("Memory conflict: MEMORY.md is missing. For a user-authorized cross-session fact, call memory_remember with only fact.");
+    return new Error("Memory conflict: MEMORY.md is missing. For a user-authorized cross-session fact, call memory_remember with crossSessionFact.");
 }
 async function reserveMemoryFile(path) {
     const file = await open(path, "wx", 0o600).catch((error) => {

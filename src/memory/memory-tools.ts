@@ -2,7 +2,10 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
 import { defineTool, type ToolDefinition } from "../pi/define-tool.js";
+import type { SessionWorkingMemory } from "../sessions/working-memory.js";
 import { type CuratedEntry, ENTRY_ID_PATTERN, type MemoryService, SOURCE_REFERENCE_PATTERN, validateMemorySources } from "./memory-service.js";
+import { MEMORY_REMEMBER_TOOL_NAME, REMEMBER_FACT_MAX_LENGTH, REMEMBER_INPUT_ERROR, rememberIntent } from "./remember-intent.js";
+import { sessionFactAppendResult } from "./session-checkpoint-tool.js";
 
 const appendParameters = Type.Object(
   {
@@ -33,14 +36,21 @@ const revisionParameters = Type.Object(
 );
 
 const factParameters = Type.Object({ fact: Type.String({ minLength: 1, maxLength: 2_000 }) }, { additionalProperties: false });
+const rememberParameters = Type.Object({
+  sessionFact: Type.Optional(Type.String({ minLength: 1, maxLength: REMEMBER_FACT_MAX_LENGTH,
+    description: "Use for this task or later work in its project when scope is unstated." })),
+  crossSessionFact: Type.Optional(Type.String({ minLength: 1, maxLength: REMEMBER_FACT_MAX_LENGTH,
+    description: "Use for explicit future-session scope or a user-stated standing preference." })),
+}, { additionalProperties: false, minProperties: 1, maxProperties: 1 });
 const curateParameters = Type.Object({
-  fact: Type.Optional(factParameters.properties.fact),
+  fact: Type.Optional(Type.String({ minLength: 1, maxLength: REMEMBER_FACT_MAX_LENGTH, deprecated: true,
+    description: "Legacy global field. Use memory_remember for a new fact." })),
   expectedSha256: Type.Optional(revisionParameters.properties.expectedSha256),
   entries: Type.Optional(revisionParameters.properties.entries),
 }, { additionalProperties: false });
 
 export function createMemoryTools(
-  sessionId: string, memory: MemoryService, recordingSession?: () => string | undefined,
+  sessionId: string, memory: MemoryService, recordingSession?: () => string | undefined, workingMemory?: SessionWorkingMemory,
 ): readonly ToolDefinition[] {
   const requireRecording = () => {
     const recording = recordingSession?.();
@@ -70,16 +80,21 @@ export function createMemoryTools(
       return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }], details: result };
     },
   });
-  const remember = defineTool({
-    name: "memory_remember",
+  const remember = defineTool<typeof rememberParameters,
+    ReturnType<typeof sessionFactAppendResult>["details"] | ReturnType<typeof curationResult>["details"]>({
+    name: MEMORY_REMEMBER_TOOL_NAME,
     label: "Remember Fact",
-    description: "Save one new fact the user scoped to future sessions or stated as a standing preference. Supply only fact. No read or hash needed, even when MEMORY.md is missing. Omit credentials.",
-    parameters: factParameters,
+    description: "Save one fact using only sessionFact or crossSessionFact. Session is the default scope. No read or hash needed, even when MEMORY.md is missing. Omit credentials.",
+    parameters: rememberParameters,
     prepareArguments: prepareRememberParameters,
     executionMode: "sequential",
     execute: async (_toolCallId, params, signal) => {
       throwIfAborted(signal);
-      return saveFact(prepareRememberParameters(params).fact, signal);
+      const intent = rememberIntent(params);
+      if (!intent) throw new Error(REMEMBER_INPUT_ERROR);
+      if (intent.target === "global") return saveFact(intent.fact, signal);
+      if (!workingMemory) throw new Error("This session has no persistent checkpoint.");
+      return sessionFactAppendResult(await workingMemory.appendProgress(intent.fact, signal), "session");
     },
   });
   const curate = defineTool({
@@ -87,7 +102,7 @@ export function createMemoryTools(
     label: "Curate Memory",
     description: [
       "Correct, remove or batch-edit durable cross-session facts with entries and the exact expectedSha256 from reading MEMORY.md. Use memory_remember for one new fact.",
-      "Adds, including fact-only calls, require user-stated future-session scope or a standing preference.",
+      "Batch adds require user-stated future-session scope or a standing preference.",
       "Default add takes fact. Replace also takes entryId, the pSpore-memory-entry hash. Remove takes entryId only.",
       "The runtime records the session. Optional file:workspace/path.md or run:ID sources are declarations. On replace, merge sources by default or set replaceSources.",
     ].join(" "),
@@ -129,11 +144,10 @@ function parseCurateEntries(entries: Static<typeof revisionParameters>["entries"
   });
 }
 
-function prepareRememberParameters(input: unknown): Static<typeof factParameters> {
-  if (!Value.Check(factParameters, input)) {
-    throw new Error("Invalid memory_remember parameters. Supply only fact as one concise line of text.");
-  }
-  return input;
+function prepareRememberParameters(input: unknown): Static<typeof rememberParameters> {
+  const intent = rememberIntent(input);
+  if (!intent) throw new Error(REMEMBER_INPUT_ERROR);
+  return intent.target === "session" ? { sessionFact: intent.fact } : { crossSessionFact: intent.fact };
 }
 
 function prepareCurateParameters(input: unknown): Static<typeof factParameters> | Static<typeof revisionParameters> {
@@ -146,7 +160,7 @@ function prepareCurateParameters(input: unknown): Static<typeof factParameters> 
   } else if (Value.Check(factParameters, input)) {
     return input;
   }
-  throw new Error("Invalid memory_curate parameters. Use memory_remember with only fact for a user-authorized cross-session fact. For entry changes, read MEMORY.md and use its exact expectedSha256 with 1 to 50 entry objects.");
+  throw new Error("Invalid memory_curate parameters. Use memory_remember with crossSessionFact for a user-authorized cross-session fact. For entry changes, read MEMORY.md and use its exact expectedSha256 with 1 to 50 entry objects.");
 }
 
 function projectCurateEntry(entry: unknown): unknown {
