@@ -112,6 +112,21 @@ export function narrowFramedLiteralEdit({ before, after }) {
         return undefined;
     return { before: old.value, after: next.value };
 }
+export function hasStandaloneInlineValue(input, { before, after }) {
+    if (Buffer.byteLength(input) > 2_048 || before.length > 256 || after.length > 256
+        || filterMemoryText(input) !== input)
+        return false;
+    const complete = input.trim();
+    const [paragraph, extra] = [...userProse(input)];
+    if (extra || paragraph !== complete.split(/\r?\n/u).map((line) => line.trim()).join(" "))
+        return false;
+    const [quote, other] = [...complete.matchAll(QUOTED_SPAN)];
+    if (!quote || other || quote[0] !== "`" + after + "`" || complete.indexOf(after) !== complete.lastIndexOf(after))
+        return false;
+    const outside = complete.slice(0, quote.index) + " " + complete.slice(quote.index + quote[0].length);
+    return /\p{L}/u.test(outside) && !QUOTATION_DELIMITER.test(outside)
+        && literalSlots(outside).every(({ value }) => value === before);
+}
 function literalSlots(text) {
     const slots = [];
     const add = (value, start, delimited = false) => {

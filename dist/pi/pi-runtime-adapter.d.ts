@@ -3,6 +3,7 @@ import { ModelRuntime, type ToolDefinition } from "@earendil-works/pi-coding-age
 import type { Accepted, AgentHandle, AgentRuntimePort, AgentSessionSpec, ModelRef, ResumeSessionSpec, InterruptedRequest, PromptCancellation, ArticleDraftView, RuntimeEvent, RuntimeMessage, SessionId, SessionMetadata, ToolGate, TranscriptMessageSlice, TranscriptPage, PromptOrigin } from "../domain/runtime.js";
 import type { ArticleWriterModels } from "../articles/writer.js";
 import type { AutoCompactionConfig } from "../config/config.js";
+import type { InlineLiteralPreview } from "../memory/inline-literal-review.js";
 import type { UserFactSource } from "../memory/user-fact-source.js";
 import type { SessionSkill } from "../plugins/types.js";
 import { SessionEvidence } from "../sessions/session-evidence.js";
@@ -16,6 +17,7 @@ export interface PiSessionToolContext {
     workingMemory: SessionWorkingMemory | undefined;
     evidence: SessionEvidence | undefined;
     inspectInterrupted?: () => Promise<boolean>;
+    offerInlineLiteralReview?: (preview: InlineLiteralPreview) => void;
 }
 export interface PiRuntimeAdapterOptions {
     agentDir: string;

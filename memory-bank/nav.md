@@ -2,6 +2,8 @@
 
 ## 长期记忆、历史交付与停滞处理
 
+- `src/memory/inline-literal-review.ts` 约束内联值复核所用的上下文和配置身份，`src/pi/inline-literal-review.ts` 只在一次正常工具续请求提供临时说明与参数，`test/integration/memory-inline-literal-review.test.ts` 验证提交、取消、冲突及预览记录。
+
 - `src/memory/curation-receipt.ts` 汇总全局记忆的实际编辑动作，供整理工具和桌面、终端的共享活动视图使用。
 
 - `docs/long-run-memory.md` 说明用户如何查看或更正记忆、找回旧答复，以及如何接续已停止的工作。

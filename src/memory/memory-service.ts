@@ -8,7 +8,7 @@ import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js
 import { atomicWriteFile } from "../storage/atomic.js";
 import { PinnedContextLoader } from "./context-loader.js";
 import { inspectMemory, type ManagedEntry, normalizeFactForDedup } from "./curated-memory.js";
-import { applyMemoryPatchWithChanges, type MemoryPatchEdit, MAX_MEMORY_PATCH_PARTS, MemoryPatchEditError,
+import { applyMemoryPatch, applyMemoryPatchWithChanges, type MemoryPatchEdit, MAX_MEMORY_PATCH_PARTS, MemoryPatchEditError,
   MemoryPatchSourceError, narrowFramedLiteralEdit, narrowWholeEntryEdit } from "./curated-memory-patch.js";
 import { describeCurationChanges, type CurationChangeCounts } from "./curation-receipt.js";
 import { GLOBAL_MEMORY_FILE } from "./memory-paths.js";
@@ -31,11 +31,21 @@ export type CuratedEntry =
   | { operation: "patch"; entryId: string; edits: readonly MemoryPatchEdit[]; supplement?: string; expectedSources?: readonly string[] }
   | { operation: "remove"; entryId: string };
 
+export type InlineLiteralDraft = { fact: string; edit: MemoryPatchEdit };
+
+export class InlineLiteralReviewRequired extends Error {
+  constructor(readonly draft: InlineLiteralDraft, readonly rejection: Error) {
+    super(rejection.message);
+  }
+}
+
 interface CuratedFactVerifier {
   (fact: string, candidates?: readonly string[]): string | Promise<string>;
   confirmSource?(): void;
   verifyPatch?(fragments: readonly string[], supplements: readonly string[]): Promise<void>;
   verifiesWholePatchStatement?(statement: string): boolean;
+  inlineLiteralReview?(draft: InlineLiteralDraft): "review" | "approved" | undefined;
+  confirmInlineLiteral?(): Promise<void>;
 }
 
 export interface MemoryServiceOptions {
@@ -107,6 +117,12 @@ export class MemoryService {
     return this.#writeCurated(entries, expectedSha256, signal, recordedIn, verifyFact);
   }
 
+  async checkRevision(expectedSha256: string): Promise<void> {
+    const current = await readMemoryFile(join(this.#workspaceRoot, GLOBAL_MEMORY_FILE), 512 * 1024);
+    if (current === undefined) throw missingMemoryConflict();
+    checkExpectedHash(expectedSha256, sha256(current));
+  }
+
   async rememberFact(fact: string, sessionId: string, signal?: AbortSignal, verifyFact?: (fact: string) => string,
     confirmSource?: () => void) {
     validateSourceId(sessionId, "sessionId");
@@ -135,6 +151,11 @@ export class MemoryService {
       if (!content.equals(current)) {
         await this.#pinnedContext.validateMemoryUpdate(current, content);
         await atomicWriteFile(path, content, 0o600, async () => {
+          if (verifyFact?.confirmInlineLiteral) {
+            signal?.throwIfAborted();
+            await verifyFact.confirmInlineLiteral();
+            signal?.throwIfAborted();
+          }
           if (existing === undefined) {
             signal?.throwIfAborted();
             confirmSource?.();
@@ -236,13 +257,27 @@ async function curateEntries(current: string, entries: readonly CuratedEntry[], 
         if (entry.supplement !== undefined) supplementFields.push(`entries[${index}].supplement`);
       }
       const supplement = error.invalid ? error.message : "A supplement must be a complete statement with its scope.";
-      throw curationRejected([
+      const patch = entries.length === 1 ? patches[0] : undefined;
+      const singleEdit = patch?.edits.length === 1 && patch.supplement === undefined ? patch.edits[0] : undefined;
+      const draft = !error.invalid && patch && singleEdit && verifyFact.inlineLiteralReview
+        ? inlineLiteralDraft(requireTarget(patch.entryId).fact, singleEdit) : undefined;
+      const rejection = curationRejected([
         ...error.fragments.map((index) => {
           const { field, derived } = fragmentFields[index]!;
+          if (!draft && verifyFact.inlineLiteralReview && !error.invalid && error.fragmentFailures?.get(index) === "excluded") {
+            return `${field} Patch after value unverified. Preserve the original qualifiers and isolate the exact old and new value only if the change is independent. Keep a required atomic batch together. No entry has been changed.`;
+          }
           return `${field} ${error.describeFragment(index, derived)}`;
         }),
         ...error.supplements.map((index) => `${supplementFields[index]} ${supplement}`),
       ]);
+      // Release the serialized file operation before asking the configured
+      // model to assess meaning. A second attempt must pass the same CAS.
+      if (!draft || !patch) throw rejection;
+      const decision = verifyFact.inlineLiteralReview?.(draft);
+      if (decision === "review") throw new InlineLiteralReviewRequired(draft, rejection);
+      if (decision !== "approved") throw rejection;
+      normalizedPatches.set(patch, { edit: draft.edit });
     }
   }
   let candidates: string[] | undefined;
@@ -400,6 +435,20 @@ function overlapsCurationFact(instruction: string, entries: readonly CuratedEntr
   });
 }
 
+function inlineLiteralDraft(fact: string, edit: MemoryPatchEdit): InlineLiteralDraft | undefined {
+  try {
+    const updated = edit.before === fact ? edit.after : applyMemoryPatch(fact, [edit], undefined);
+    const narrowed = narrowFramedLiteralEdit({ before: fact, after: updated });
+    if (!narrowed || applyMemoryPatch(fact, [narrowed], undefined) !== updated) return undefined;
+    validateCuratedFact(updated);
+    if (filterMemoryText(fact) !== fact) return undefined;
+    return { fact, edit: narrowed };
+  } catch (error) {
+    if (error instanceof MemoryPatchEditError) return undefined;
+    throw error;
+  }
+}
+
 function curationRejected(issues: readonly string[]): Error {
   const visible = issues.slice(0, MAX_CURATION_ISSUES);
   const remaining = issues.length - visible.length;
@@ -494,13 +543,24 @@ async function reserveMemoryFile(path: string): Promise<void> {
   }
 }
 
-async function readMemoryFile(path: string): Promise<Buffer | undefined> {
+async function readMemoryFile(path: string, maximumBytes?: number): Promise<Buffer | undefined> {
   if (!await unlinkedRegularFileExists(path)) return undefined;
   const flags = constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK);
   const file = await open(path, flags);
   try {
     const metadata = await file.stat();
     if (!metadata.isFile() || metadata.nlink > 1) throw new Error("Memory must use a regular, unlinked file");
+    if (maximumBytes !== undefined) {
+      if (metadata.size > maximumBytes) throw new Error("Memory is too large for inline value review");
+      const content = Buffer.alloc(metadata.size + 1);
+      let length = 0;
+      while (length < content.length) {
+        const { bytesRead } = await file.read(content, length, content.length - length, length);
+        if (bytesRead === 0) return content.subarray(0, length);
+        length += bytesRead;
+      }
+      throw new Error("Memory changed during inline value review");
+    }
     return await file.readFile();
   } finally {
     await file.close();

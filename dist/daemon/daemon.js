@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { createPsporeModelRuntime } from "../settings/managed-model-credentials.js";
+import { modelConfigurationIdentity } from "../memory/inline-literal-review.js";
 import { AgentManager } from "../agents/agent-manager.js";
 import { createAgentTools } from "../agents/agent-tools.js";
 import { AgentApplication } from "../application/agent-application.js";
@@ -238,7 +239,13 @@ export class PsporeDaemon {
                         }),
                     })] : []),
                 ...createArticleTools(sessionId, articles, models),
-                ...createMemoryTools(sessionId, memory, context?.recordingSession, context?.workingMemory),
+                ...createMemoryTools(sessionId, memory, context?.recordingSession, context?.workingMemory, context?.offerInlineLiteralReview ? {
+                    offer: context.offerInlineLiteralReview,
+                    generation: (provider) => modelConfigurationIdentity(paths, provider),
+                    canRead: async () => (await policy.evaluate({
+                        sessionId, toolCallId: "inline-memory-review", toolName: "read", input: { path: join(paths.workspace, "MEMORY.md") },
+                    })).decision === "allow",
+                } : undefined),
                 ...(!context || context.workingMemory ? [
                     createSessionCheckpointTool(context?.workingMemory, context?.evidence, context?.inspectInterrupted),
                 ] : []),

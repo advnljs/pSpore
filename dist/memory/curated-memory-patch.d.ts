@@ -30,6 +30,7 @@ export declare function mayContainMultipleFacts(fact: string): boolean;
 export declare function narrowWholeEntryEdit({ before, after }: MemoryPatchEdit): MemoryPatchEdit | undefined;
 /** Isolate one typed value while preserving every byte around it. The caller must verify the entire new statement. */
 export declare function narrowFramedLiteralEdit({ before, after }: MemoryPatchEdit): MemoryPatchEdit | undefined;
+export declare function hasStandaloneInlineValue(input: string, { before, after }: MemoryPatchEdit): boolean;
 export declare function applyMemoryPatch(fact: string, edits: readonly MemoryPatchEdit[], supplement: string | undefined): string;
 export declare function applyMemoryPatchWithChanges(fact: string, edits: readonly MemoryPatchEdit[], supplement: string | undefined): {
     text: string;

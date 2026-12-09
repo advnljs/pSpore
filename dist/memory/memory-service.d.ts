@@ -25,11 +25,22 @@ export type CuratedEntry = (SourcedFact & {
     operation: "remove";
     entryId: string;
 };
+export type InlineLiteralDraft = {
+    fact: string;
+    edit: MemoryPatchEdit;
+};
+export declare class InlineLiteralReviewRequired extends Error {
+    readonly draft: InlineLiteralDraft;
+    readonly rejection: Error;
+    constructor(draft: InlineLiteralDraft, rejection: Error);
+}
 interface CuratedFactVerifier {
     (fact: string, candidates?: readonly string[]): string | Promise<string>;
     confirmSource?(): void;
     verifyPatch?(fragments: readonly string[], supplements: readonly string[]): Promise<void>;
     verifiesWholePatchStatement?(statement: string): boolean;
+    inlineLiteralReview?(draft: InlineLiteralDraft): "review" | "approved" | undefined;
+    confirmInlineLiteral?(): Promise<void>;
 }
 export interface MemoryServiceOptions {
     workspaceRoot: string;
@@ -59,6 +70,7 @@ export declare class MemoryService {
         replaced: number;
         removed: number;
     }>;
+    checkRevision(expectedSha256: string): Promise<void>;
     rememberFact(fact: string, sessionId: string, signal?: AbortSignal, verifyFact?: (fact: string) => string, confirmSource?: () => void): Promise<{
         recordedIn?: string;
         changeSummary?: string;

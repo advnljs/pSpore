@@ -56,6 +56,7 @@ import { ArticlePreviewBus, type ArticleDraft } from "../articles/preview.js";
 import { publishedArticleValue } from "../articles/publish.js";
 import type { AutoCompactionConfig } from "../config/config.js";
 import { filterMemoryText } from "../memory/memory-privacy.js";
+import type { InlineLiteralPreview } from "../memory/inline-literal-review.js";
 import { MEMORY_REMEMBER_TOOL_NAME, rememberIntent } from "../memory/remember-intent.js";
 import { SESSION_CHECKPOINT_TOOL_NAME } from "../memory/session-checkpoint-tool.js";
 import type { UserFactSource } from "../memory/user-fact-source.js";
@@ -72,6 +73,7 @@ import { toolInputText } from "../ui/shared/activity.js";
 import { filterCompactionOutput } from "./compaction-privacy.js";
 import { boundToolResult, estimateTextTokens, withoutDuplicateToolPreview } from "./context-budget.js";
 import { installCurationRetryPause } from "./curation-retry-pause.js";
+import { installInlineLiteralReview } from "./inline-literal-review.js";
 import { ReadStall } from "./read-stall.js";
 
 type Clock = () => Date;
@@ -97,6 +99,7 @@ export interface PiSessionToolContext {
   workingMemory: SessionWorkingMemory | undefined;
   evidence: SessionEvidence | undefined;
   inspectInterrupted?: () => Promise<boolean>;
+  offerInlineLiteralReview?: (preview: InlineLiteralPreview) => void;
 }
 
 export interface PiRuntimeAdapterOptions {
@@ -1005,9 +1008,13 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         record.interruptedReviewCommand = command;
         return true;
       };
+      let inlineLiteralPreview: InlineLiteralPreview | undefined;
       const customTools = this.#createTools(spec.sessionId, this.#modelRuntime, currentUserInput, {
         currentUserCommand, recordingSession, authorization: spec.authorization, workingMemory, evidence,
         ...(canInspectInterrupted ? { inspectInterrupted } : {}),
+        ...(spec.authorization === undefined ? { offerInlineLiteralReview: (preview: InlineLiteralPreview) => {
+          inlineLiteralPreview = preview;
+        } } : {}),
       }).map((tool): ToolDefinition => ({
         ...tool,
         execute: async (...args) => {
@@ -1032,6 +1039,11 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         ...(enabledTools.length > 0 ? { tools: enabledTools } : { noTools: "all" as const }),
       });
       installCurationRetryPause(result.session, currentUserCommand);
+      if (spec.authorization === undefined) installInlineLiteralReview(result.session, () => {
+        const preview = inlineLiteralPreview;
+        inlineLiteralPreview = undefined;
+        return preview;
+      });
       if (refresh) {
         let lastWarning: string | undefined;
         this.#refreshPinnedAtWorkStart.set(result.session, async () => {

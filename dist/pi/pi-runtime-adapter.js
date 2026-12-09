@@ -21,6 +21,7 @@ import { toolInputText } from "../ui/shared/activity.js";
 import { filterCompactionOutput } from "./compaction-privacy.js";
 import { boundToolResult, estimateTextTokens, withoutDuplicateToolPreview } from "./context-budget.js";
 import { installCurationRetryPause } from "./curation-retry-pause.js";
+import { installInlineLiteralReview } from "./inline-literal-review.js";
 import { ReadStall } from "./read-stall.js";
 const ACTIVE_REQUEST_BYTES = 1_200;
 const ACTIVE_REQUEST_TOKENS = 300;
@@ -823,9 +824,13 @@ export class PiRuntimeAdapter {
                 record.interruptedReviewCommand = command;
                 return true;
             };
+            let inlineLiteralPreview;
             const customTools = this.#createTools(spec.sessionId, this.#modelRuntime, currentUserInput, {
                 currentUserCommand, recordingSession, authorization: spec.authorization, workingMemory, evidence,
                 ...(canInspectInterrupted ? { inspectInterrupted } : {}),
+                ...(spec.authorization === undefined ? { offerInlineLiteralReview: (preview) => {
+                        inlineLiteralPreview = preview;
+                    } } : {}),
             }).map((tool) => ({
                 ...tool,
                 execute: async (...args) => {
@@ -850,6 +855,12 @@ export class PiRuntimeAdapter {
                 ...(enabledTools.length > 0 ? { tools: enabledTools } : { noTools: "all" }),
             });
             installCurationRetryPause(result.session, currentUserCommand);
+            if (spec.authorization === undefined)
+                installInlineLiteralReview(result.session, () => {
+                    const preview = inlineLiteralPreview;
+                    inlineLiteralPreview = undefined;
+                    return preview;
+                });
             if (refresh) {
                 let lastWarning;
                 this.#refreshPinnedAtWorkStart.set(result.session, async () => {
