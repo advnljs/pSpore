@@ -212,13 +212,20 @@ export class PolicyEngine {
           riskReasons: action === "list" ? [] : ["scheduled activity persists beyond the current session"],
         };
       }
-      case "agent_spawn":
+      case "agent_spawn": {
+        // A conversation the user is working in dispatches its own child tasks
+        // without a prompt: each child's protected tools are still approved one
+        // by one, and the root budget still bounds how many children start.
+        // Child tasks, scheduled jobs and runs keep asking.
+        const interactiveRoot = request.jobId === undefined && request.runId === undefined
+          && (request.agentPath?.length ?? 1) <= 1;
         return {
           capability: "agent.spawn",
           canonicalTarget: request.sessionId,
           summary: `spawn a child agent from ${request.sessionId}`,
-          riskReasons: ["creates an independent model/tool activity"],
+          riskReasons: interactiveRoot ? [] : ["creates an independent model/tool activity"],
         };
+      }
       case "agent_send":
       case "agent_join":
       case "agent_cancel":

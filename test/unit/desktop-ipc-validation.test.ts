@@ -91,6 +91,15 @@ test("desktop IPC decoder exposes only bounded allowlisted actions", () => {
     sessionId: "session-1",
   });
   assert.throws(() => decodeDesktopCommand({ action: "session.delete" }), /sessionId/);
+  assert.deepEqual(decodeDesktopCommand({ action: "session.context-window", sessionId: "session-1", tokens: 64_000 }), {
+    action: "session.context-window", sessionId: "session-1", tokens: 64_000,
+  });
+  assert.deepEqual(decodeDesktopCommand({ action: "session.context-window", sessionId: "session-1", tokens: null }), {
+    action: "session.context-window", sessionId: "session-1", tokens: null,
+  });
+  for (const tokens of [32_767, 10_000_001, 64_000.5, "64000", undefined]) {
+    assert.throws(() => decodeDesktopCommand({ action: "session.context-window", sessionId: "session-1", tokens }), /tokens|missing/);
+  }
   assert.deepEqual(decodeDesktopCommand({ action: "queue.send-now", sessionId: "session-1", index: 2 }), {
     action: "queue.send-now",
     sessionId: "session-1",

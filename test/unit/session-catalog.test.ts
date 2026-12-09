@@ -86,6 +86,25 @@ test("migrates only the most recent legacy JSONL as main and rejects paths outsi
   );
 });
 
+test("stores a session's context window cap, clears it, and rejects a cap outside its bounds", async () => {
+  const fixture = await catalogFixture();
+  const catalog = await SessionCatalog.open(fixture.options);
+  await catalog.add({ id: "main", sessionFile: join(fixture.workspaceSessions, "main.jsonl"), cwd: fixture.cwd });
+  assert.equal((await catalog.updateMetadata("main", { contextWindow: 64_000 }))?.contextWindow, 64_000);
+  assert.equal((await SessionCatalog.open(fixture.options)).get("main")?.contextWindow, 64_000);
+  for (const contextWindow of [32_767, 10_000_001, 64_000.5]) {
+    await assert.rejects(catalog.updateMetadata("main", { contextWindow }), /contextWindow must be an integer/);
+  }
+  assert.equal((await SessionCatalog.open(fixture.options)).get("main")?.contextWindow, 64_000);
+  const cleared = await catalog.updateMetadata("main", { contextWindow: null });
+  assert.equal(cleared?.contextWindow, undefined);
+  assert.ok(!("contextWindow" in ((await SessionCatalog.open(fixture.options)).get("main") ?? {})));
+  const file = JSON.parse(await readFile(fixture.options.path, "utf8")) as { sessions: Record<string, unknown>[] };
+  file.sessions[0]!["contextWindow"] = 1_024;
+  await writeFile(fixture.options.path, JSON.stringify(file), { mode: 0o600 });
+  await assert.rejects(SessionCatalog.open(fixture.options), /contextWindow must be an integer/);
+});
+
 test("fails closed on unknown catalog fields", async () => {
   const fixture = await catalogFixture();
   await writeFile(fixture.options.path, '{"version":1,"sessions":[],"extra":true}\n', { mode: 0o600 });

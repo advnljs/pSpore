@@ -129,7 +129,8 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
     snapshot: kernel, cursors: { fixture: 0 }, versions: { pspore: "fixture", pi: "fixture", electron: process.versions.electron },
   }));
   ipcMain.handle("fixture:selection", (_, id) => { reports.push(id); });
-  ipcMain.handle("fixture:dispatch", () => []);
+  const dispatched = [];
+  ipcMain.handle("fixture:dispatch", (_, command) => { dispatched.push(command); return []; });
   await win.loadFile(join(contents, "desktop/renderer/index.html"));
   win.focus();
   const evaluate = (js) => win.webContents.executeJavaScript(js);
@@ -426,11 +427,54 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
   assert.equal(await evaluate(`(() => {
     const actions = document.querySelector('${row("Alpha 长会话")}').closest('.session-row').querySelectorAll('.session-action .ui-icon');
     return actions.length;
-  })()`), 3, "rename, pin and delete are SVG marks");
+  })()`), 4, "new child agent, rename, pin and delete are SVG marks");
   assert.equal(await evaluate(`document.querySelector('#send-button kbd .ui-icon') !== null`), true);
   await waitFor(() => evaluate(`getComputedStyle(document.querySelector('${row("Alpha 长会话")}').closest('.session-row').querySelector('.session-rename')).opacity === "1"`), "row actions shown on hover");
   await shoot("06-emoji-and-icons");
-  process.stdout.write("Desktop child sessions passed at 1920×1080: switching paints each conversation; task records open read-only and running tasks; briefs lead back to the parent; a record after a running group keeps the reader's place; emoji and interface marks render.\n");
+
+  // A child agent is started from the session row it belongs to; there is no
+  // sidebar-wide button that guesses the parent.
+  assert.equal(await exists("#agent-compose-toggle"), false, "no global new child agent button");
+  const alphaRow = `.session-row:has(.session-name[title="Alpha 长会话"])`;
+  await click(`${alphaRow} .session-spawn`);
+  await waitFor(() => evaluate(`document.querySelector('#agent-compose-dialog').open`), "new child agent dialog");
+  assert.match(await text("#agent-compose-parent"), /Alpha 长会话/);
+  await evaluate(`(() => { const input = document.querySelector('#spawn-objective'); input.value = '核对 beta 模块的依赖许可证'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await shoot("07-row-new-child-agent");
+  await click("#agent-compose-submit");
+  await waitFor(() => dispatched.some((command) => command.action === "agent.spawn"), "child agent dispatched");
+  assert.deepEqual(dispatched.find((command) => command.action === "agent.spawn"),
+    { action: "agent.spawn", objective: "核对 beta 模块的依赖许可证", parentId });
+  await waitFor(() => evaluate(`!document.querySelector('#agent-compose-dialog').open`), "dialog closed after start");
+
+  // Each session can cap its context window below the model's.
+  kernel.sessions[parentId] = { ...kernel.sessions[parentId], context: { tokens: 46_000, window: 128_000, estimated: true, triggerTokens: 100_000 } };
+  publish("idle");
+  await click(row("Alpha 长会话"));
+  await waitFor(() => evaluate(`!document.querySelector('#context-window-button').hidden`), "context window chip");
+  assert.equal((await text("#context-window-button")).trim(), "窗口 128k");
+  await click("#context-window-button");
+  await waitFor(() => evaluate(`document.querySelector('#context-window-dialog').open`), "context window dialog");
+  assert.match(await text("#context-window-hint"), /128,000/);
+  await evaluate(`(() => { const input = document.querySelector('#context-window-input'); input.value = '200000'; })()`);
+  await click("#context-window-save");
+  await waitFor(async () => (await text("#context-window-error")).includes("128,000"), "a cap above the model window is refused");
+  assert.equal(dispatched.some((command) => command.action === "session.context-window"), false);
+  await evaluate(`(() => { const input = document.querySelector('#context-window-input'); input.value = '40000'; })()`);
+  await shoot("08-context-window-dialog");
+  await click("#context-window-save");
+  await waitFor(() => dispatched.some((command) => command.action === "session.context-window"), "cap dispatched");
+  assert.deepEqual(dispatched.find((command) => command.action === "session.context-window"),
+    { action: "session.context-window", sessionId: parentId, tokens: 40_000 });
+  const alphaSession = kernel.sessions[parentId];
+  kernel.sessions[parentId] = { ...alphaSession, rootSession: { ...alphaSession.rootSession, contextWindow: 40_000 },
+    context: { tokens: 46_000, window: 40_000, modelWindow: 128_000, estimated: true, triggerTokens: 23_616 } };
+  publish("idle");
+  await waitFor(async () => (await text("#context-window-button")).trim() === "窗口 40k", "capped chip");
+  assert.equal(await evaluate(`document.querySelector('#context-window-button').classList.contains('capped')`), true);
+  assert.match(await evaluate(`document.querySelector('#context-window-button').title`), /40,000.*128,000/);
+  await shoot("09-context-window-capped");
+  process.stdout.write("Desktop child sessions passed at 1920×1080: switching paints each conversation; task records open read-only and running tasks; briefs lead back to the parent; a record after a running group keeps the reader's place; emoji and interface marks render; child agents start from their session row; a session caps its context window.\n");
 }
 
 async function waitFor(check, label, within = 8_000) {

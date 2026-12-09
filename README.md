@@ -105,6 +105,7 @@ if the service restarts, and leaving it never stops a running task.
 | `/help` | List every command |
 | `/new [TITLE]` · `/select ID` · `/delete [ID]` | Create, switch to or delete a session |
 | `/rename TITLE` · `/pin [ID]` · `/unpin [ID]` | Rename the current session or pin and unpin a session |
+| `/window TOKENS\|model` | Cap the current session's context window, or follow the model again |
 | `/abort` · `/compact` | Stop the current run · compact the context now |
 | `/cancel-queued N [direct]` | Cancel pending message N; add `direct` for a message waiting to send now |
 | `/work [STEP_ID]` | Work history, or the redacted details of one step |
@@ -171,6 +172,9 @@ The desktop app uses the same service as the TUI. It also adds a few things of i
   inside folded tool steps.
 - **Rename and pin sessions** using the controls on each root session row. Pinned sessions appear
   first. Context compaction can update the session's automatic title and preserves names you set.
+  The same row has a **New child agent** button that starts a child task under that session.
+- **Cap a session's context window.** The **Window** chip next to the model name shows the session's
+  context window; select it to set a smaller cap for that session or follow the model again.
 
 ## Configure a model
 
@@ -215,6 +219,12 @@ p-spore config compact on 16384 20000 100000   # RESERVE  KEEP  TRIGGER  (tokens
 Compaction runs as soon as either `TRIGGER` or `RESERVE` is reached. The same settings are under
 **Settings** in the desktop app and `/config compact` in the TUI.
 
+Each session can also have its own **context window cap**, never larger than the model's window.
+The cap sets the window shown for context usage and moves the automatic compaction point down with
+it; child tasks follow the cap of the session they came from. Set it from the **Window** chip in the
+desktop, with `/window TOKENS|model` in the TUI, or `p-spore session window ID TOKENS|model`. The
+smallest cap is 32768 tokens.
+
 The desktop shows an animated progress card and elapsed time while summarizing, then the token count before and after compaction. Your full chat history stays available. The progress bar is indeterminate while the model works; it does not estimate a percentage.
 
 ## Approvals
@@ -251,6 +261,7 @@ p-spore session new "Research"     # create a session
 p-spore session rename ID "Notes"  # set a session name
 p-spore session pin ID             # move the session to the top
 p-spore session unpin ID           # restore normal ordering
+p-spore session window ID 64000    # cap the session's context window; "model" removes the cap
 p-spore prompt --session ID "..."  # send to a specific session
 p-spore session delete ID          # delete a session and its transcript
 p-spore service logs               # recent service log
@@ -296,8 +307,11 @@ knows the context; afterwards it works on its own as a separate session. That se
 brief its parent sent and shows only the child's own work, and it stays readable after the task ends.
 The parent shows one record for each task it dispatched; select it to open the child. When an agent
 delegated the task, only the final result returns to that agent; a task you start yourself reports to
-you in its own session. You can message a running task, wait for it, or cancel it along with any agents
-it started. In the desktop session list, open the **⋯** menu on a finished child task and choose **Delete child task**. Confirm to remove that task and its transcript. The parent keeps the result it received, and sibling tasks remain available.
+you in its own session. A conversation you are working in dispatches child tasks on its own, without
+asking first, whenever parts of the work can run in parallel; each child still asks before protected
+operations, and the budget still limits how many start. Child tasks and scheduled jobs ask before
+starting further agents. To start one yourself, use **New child agent** on the session's row. You can
+message a running task, wait for it, or cancel it along with any agents it started. In the desktop session list, open the **⋯** menu on a finished child task and choose **Delete child task**. Confirm to remove that task and its transcript. The parent keeps the result it received, and sibling tasks remain available.
 
 ```bash
 p-spore agent spawn "inspect the workspace API"

@@ -1,5 +1,6 @@
 /// <reference lib="DOM" />
 import { publishedTextTruncation } from "../../protocol/limits.js";
+import { MAX_SESSION_CONTEXT_WINDOW, MIN_SESSION_CONTEXT_WINDOW } from "../../settings/compaction-settings.js";
 import { defaultModelFor } from "../../settings/llm-settings.js";
 import { clockTime, conversationIntent, formatBytes, formatTokens, kernelMetrics, listTime, presentSessions, rootSessionName, selectedAgent as findSelectedAgent, shortId, terminalAgentStatus, } from "../../ui/shared/presentation.js";
 import { readFullMessage } from "../../ui/shared/full-message.js";
@@ -62,6 +63,9 @@ let indexingDirectories = [];
 /** Session whose delete control is armed, so a stray click cannot destroy history. */
 let armedSessionDeletion;
 let renamingSessionId;
+let composingParentId;
+/** Root session and model window the context window dialog is editing. */
+let contextWindowTarget;
 let deletingAgent;
 let armSessionDeletionTimer;
 let renderFrame;
@@ -164,9 +168,11 @@ const elements = {
     railMcp: byId("rail-mcp"),
     railResources: byId("rail-resources"),
     railApprovals: byId("rail-approvals"),
-    agentCompose: byId("agent-compose"),
-    agentComposeToggle: byId("agent-compose-toggle"),
-    agentComposeClose: byId("agent-compose-close"),
+    agentComposeDialog: byId("agent-compose-dialog"),
+    agentComposeParent: byId("agent-compose-parent"),
+    agentComposeError: byId("agent-compose-error"),
+    agentComposeCancel: byId("agent-compose-cancel"),
+    agentComposeSubmit: byId("agent-compose-submit"),
     spawnForm: byId("spawn-form"),
     spawnObjective: byId("spawn-objective"),
     childControls: byId("child-controls"),
@@ -200,6 +206,15 @@ const elements = {
     sessionSearchClose: byId("session-search-close"),
     sessionStatus: byId("session-status"),
     modelName: byId("model-name"),
+    contextWindowButton: byId("context-window-button"),
+    contextWindowDialog: byId("context-window-dialog"),
+    contextWindowForm: byId("context-window-form"),
+    contextWindowHint: byId("context-window-hint"),
+    contextWindowInput: byId("context-window-input"),
+    contextWindowError: byId("context-window-error"),
+    contextWindowReset: byId("context-window-reset"),
+    contextWindowCancel: byId("context-window-cancel"),
+    contextWindowSave: byId("context-window-save"),
     transcript: byId("transcript"),
     notice: byId("notice-line"),
     messageQueue: byId("message-queue"),
@@ -494,6 +509,18 @@ function playIntroOnce() {
     introChoreography(elements.topbar, [elements.navigationPanel, elements.conversationPanel, elements.inspectorPanel]);
 }
 function bindStaticActions() {
+    elements.contextWindowButton.addEventListener("click", openContextWindow);
+    elements.contextWindowForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const value = elements.contextWindowInput.value.trim();
+        void saveContextWindow(value === "" ? null : Number(value));
+    });
+    elements.contextWindowReset.addEventListener("click", () => void saveContextWindow(null));
+    elements.contextWindowCancel.addEventListener("click", () => elements.contextWindowDialog.close());
+    elements.contextWindowDialog.addEventListener("cancel", (event) => {
+        if (elements.contextWindowSave.disabled)
+            event.preventDefault();
+    });
     elements.sessionRenameForm.addEventListener("submit", (event) => {
         event.preventDefault();
         void saveSessionName();
@@ -566,8 +593,11 @@ function bindStaticActions() {
     for (const tab of elements.inspectorTabs) {
         tab.addEventListener("click", () => selectInspectorTab(tab.dataset["inspectorTab"]));
     }
-    elements.agentComposeToggle.addEventListener("click", () => setAgentCompose(elements.agentCompose.hidden));
-    elements.agentComposeClose.addEventListener("click", () => setAgentCompose(false));
+    elements.agentComposeCancel.addEventListener("click", () => elements.agentComposeDialog.close());
+    elements.agentComposeDialog.addEventListener("cancel", (event) => {
+        if (elements.agentComposeSubmit.disabled)
+            event.preventDefault();
+    });
     elements.resourceShortcut.addEventListener("click", () => {
         if (articles.isOpen())
             articles.close();
@@ -640,16 +670,7 @@ function bindStaticActions() {
     elements.transcript.addEventListener("scroll", handleTranscriptScroll, { passive: true });
     elements.spawnForm.addEventListener("submit", (event) => {
         event.preventDefault();
-        const objective = elements.spawnObjective.value.trim();
-        if (!objective)
-            return;
-        const snapshot = store.snapshot();
-        const parentId = selectedAgent(snapshot)?.rootId ?? snapshot.selectedSessionId;
-        void perform(t("启动子 Agent"), { action: "agent.spawn", objective, parentId }, () => {
-            elements.spawnObjective.value = "";
-            setAgentCompose(false);
-            return refreshSideData();
-        });
+        void submitAgentCompose();
     });
     elements.abort.addEventListener("click", () => {
         const snapshot = store.snapshot();
@@ -916,11 +937,130 @@ function selectInspectorTab(selected) {
             revealPanel(view);
     }
 }
-function setAgentCompose(open) {
-    elements.agentCompose.hidden = !open;
-    elements.agentComposeToggle.setAttribute("aria-expanded", String(open));
-    if (open)
-        requestAnimationFrame(() => elements.spawnObjective.focus());
+/** The conversation whose context window setting applies to the selected view. */
+function contextWindowOwner(snapshot) {
+    return selectedAgent(snapshot)?.rootId ?? snapshot.selectedSessionId;
+}
+function renderContextWindowChip(snapshot) {
+    const chip = elements.contextWindowButton;
+    const session = snapshot.kernel.sessions[snapshot.selectedSessionId];
+    const owner = snapshot.kernel.sessions[contextWindowOwner(snapshot)]?.rootSession;
+    const context = session?.context;
+    chip.hidden = !context || !owner;
+    if (!context || !owner)
+        return;
+    const capped = owner.contextWindow !== undefined;
+    const label = t("窗口 {tokens}", { tokens: formatTokens(context.window) });
+    if (chip.textContent !== label)
+        chip.textContent = label;
+    chip.classList.toggle("capped", capped);
+    chip.disabled = snapshot.stableConnection.phase !== "connected";
+    chip.title = capped
+        ? t("上下文窗口上限 {window} tokens（模型 {model}）；点击修改", {
+            window: context.window.toLocaleString(),
+            model: (context.modelWindow ?? context.window).toLocaleString(),
+        })
+        : t("上下文窗口跟随模型：{window} tokens；点击设置本会话上限", { window: context.window.toLocaleString() });
+    chip.setAttribute("aria-label", chip.title);
+}
+function openContextWindow() {
+    const snapshot = store.snapshot();
+    const ownerId = contextWindowOwner(snapshot);
+    const root = snapshot.kernel.sessions[ownerId]?.rootSession;
+    const context = snapshot.kernel.sessions[snapshot.selectedSessionId]?.context;
+    const dialog = elements.contextWindowDialog;
+    if (!root || dialog.open)
+        return;
+    const modelWindow = context ? context.modelWindow ?? (root.contextWindow === undefined ? context.window : undefined) : undefined;
+    contextWindowTarget = { sessionId: ownerId, modelWindow };
+    const name = rootSessionName(root) ?? shortId(ownerId);
+    const parts = [
+        modelWindow ? t("模型窗口 {tokens} tokens，上限不能超过它。", { tokens: modelWindow.toLocaleString() }) : "",
+        t("上限决定上下文用量显示和自动压缩时机；留空则跟随模型。"),
+        selectedAgent(snapshot) ? t("子任务沿用父会话「{name}」的设置。", { name }) : t("本会话的子任务也沿用此设置。"),
+    ];
+    elements.contextWindowHint.textContent = parts.filter(Boolean).join("");
+    elements.contextWindowInput.value = root.contextWindow === undefined ? "" : String(root.contextWindow);
+    elements.contextWindowInput.max = String(modelWindow ?? MAX_SESSION_CONTEXT_WINDOW);
+    elements.contextWindowReset.hidden = root.contextWindow === undefined;
+    elements.contextWindowError.hidden = true;
+    dialog.showModal();
+    elements.contextWindowInput.select();
+}
+async function saveContextWindow(tokens) {
+    const { contextWindowDialog: dialog, contextWindowSave: save, contextWindowCancel: cancel, contextWindowReset: reset, contextWindowError: error, contextWindowInput: input } = elements;
+    const target = contextWindowTarget;
+    if (!dialog.open || !target || save.disabled)
+        return;
+    const maximum = target.modelWindow ?? MAX_SESSION_CONTEXT_WINDOW;
+    if (tokens !== null && (!Number.isSafeInteger(tokens) || tokens < MIN_SESSION_CONTEXT_WINDOW || tokens > maximum)) {
+        error.textContent = t("输入 {min} 到 {max} 之间的整数，或留空跟随模型", {
+            min: MIN_SESSION_CONTEXT_WINDOW.toLocaleString(),
+            max: maximum.toLocaleString(),
+        });
+        error.hidden = false;
+        input.focus();
+        return;
+    }
+    error.hidden = true;
+    save.disabled = cancel.disabled = reset.disabled = input.readOnly = true;
+    try {
+        await dispatchAcrossReconnect({ action: "session.context-window", sessionId: target.sessionId, tokens });
+        dialog.close();
+    }
+    catch (failure) {
+        error.textContent = commandErrorMessage(failure);
+        error.hidden = false;
+        input.focus();
+    }
+    finally {
+        save.disabled = cancel.disabled = reset.disabled = input.readOnly = false;
+    }
+}
+/** Opens the new-child form for one conversation; the child is created under it. */
+function openAgentCompose(sessionId) {
+    const root = store.snapshot().kernel.sessions[sessionId]?.rootSession;
+    const dialog = elements.agentComposeDialog;
+    if (!root || dialog.open)
+        return;
+    composingParentId = sessionId;
+    const name = rootSessionName(root) ?? shortId(sessionId);
+    elements.agentComposeParent.textContent = t("父会话：{name}", { name });
+    elements.agentComposeParent.dataset["name"] = name;
+    elements.agentComposeError.hidden = true;
+    dialog.showModal();
+    elements.spawnObjective.focus();
+}
+async function submitAgentCompose() {
+    const { agentComposeDialog: dialog, agentComposeSubmit: submit, agentComposeCancel: cancel, agentComposeError: error, spawnObjective: input } = elements;
+    const parentId = composingParentId;
+    const objective = input.value.trim();
+    if (!dialog.open || !parentId || submit.disabled)
+        return;
+    if (!objective) {
+        error.textContent = t("输入任务目标");
+        error.hidden = false;
+        input.focus();
+        return;
+    }
+    error.hidden = true;
+    submit.disabled = cancel.disabled = input.readOnly = true;
+    try {
+        await dispatchAcrossReconnect({ action: "agent.spawn", objective, parentId });
+        input.value = "";
+        dialog.close();
+        store.setNotice(t("已在「{name}」下启动子 Agent", { name: elements.agentComposeParent.dataset["name"] ?? parentId }));
+        await refreshSideData();
+    }
+    catch (failure) {
+        error.textContent = commandErrorMessage(failure);
+        error.hidden = false;
+        input.focus();
+    }
+    finally {
+        submit.disabled = cancel.disabled = input.readOnly = false;
+        render();
+    }
 }
 async function openSettings() {
     if (!elements.approvalOverlay.hidden)
@@ -1694,8 +1834,8 @@ function updateSessionRow(row, session, connected, exists, canDeleteAgent) {
         row.actions = createSessionActions(session.sessionId);
         row.node.append(row.actions.node);
     }
-    const { rename, pin, remove } = row.actions;
-    rename.disabled = pin.disabled = !connected || armed;
+    const { spawn, rename, pin, remove } = row.actions;
+    spawn.disabled = rename.disabled = pin.disabled = !connected || armed;
     pin.title = session.pinned ? t("取消置顶") : t("置顶会话");
     pin.setAttribute("aria-label", t("置顶会话"));
     pin.setAttribute("aria-pressed", String(session.pinned === true));
@@ -1790,12 +1930,17 @@ async function confirmAgentDeletion() {
 }
 function createSessionActions(sessionId) {
     const node = element("div", "session-actions");
+    const spawn = element("button", "session-action session-spawn");
     const rename = element("button", "session-action session-rename");
     const pin = element("button", "session-action session-pin");
     const remove = element("button", "session-action session-delete");
+    spawn.append(uiIcon("spawn"));
     rename.append(uiIcon("pencil"));
     pin.append(uiIcon("pin"));
-    rename.type = pin.type = remove.type = "button";
+    spawn.type = rename.type = pin.type = remove.type = "button";
+    spawn.title = t("在此会话下新建子 Agent");
+    spawn.setAttribute("aria-label", spawn.title);
+    spawn.addEventListener("click", () => openAgentCompose(sessionId));
     rename.title = t("重命名会话");
     rename.setAttribute("aria-label", rename.title);
     rename.addEventListener("click", () => openSessionRename(sessionId));
@@ -1812,8 +1957,8 @@ function createSessionActions(sessionId) {
         const root = store.snapshot().kernel.sessions[sessionId]?.rootSession;
         void perform(t("删除会话 {label}", { label: rootSessionName(root) ?? shortId(sessionId) }), { action: "session.delete", sessionId });
     });
-    node.append(rename, pin, remove);
-    return { node, rename, pin, remove };
+    node.append(spawn, rename, pin, remove);
+    return { node, spawn, rename, pin, remove };
 }
 function openSessionRename(sessionId) {
     const root = store.snapshot().kernel.sessions[sessionId]?.rootSession;
@@ -1912,6 +2057,7 @@ function renderConversation(snapshot) {
     const canSend = canSendDraft(snapshot);
     elements.modelName.textContent = session?.model
         ? `${session.model.provider}/${session.model.model}` : canSend ? t("未配置模型") : "";
+    renderContextWindowChip(snapshot);
     elements.composerInput.placeholder = canSend
         ? t("向 {value} 发送消息…", { value: child?.id ?? name })
         : t("可以先写草稿，连接后即可发送…");

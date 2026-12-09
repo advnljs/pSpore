@@ -101,6 +101,14 @@ export class AgentManager {
         // never deliver a deleted conversation's pending results to its successor.
         this.#mailboxes.delete(id);
     }
+    /** The root a child task's session belongs to, or undefined for any other session. */
+    rootIdForSession(sessionId) {
+        for (const agent of this.#agents.values()) {
+            if (agent.sessionId === sessionId)
+                return agent.rootId;
+        }
+        return undefined;
+    }
     parentIdForSession(sessionId) {
         return [...this.#agents.values()].find((agent) => agent.sessionId === sessionId)?.id ?? sessionId;
     }

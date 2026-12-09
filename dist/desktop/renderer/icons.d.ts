@@ -7,6 +7,7 @@ declare const PATHS: {
     readonly pencil: readonly ["M4 20h4L19 9l-4-4L4 16Z", "M13.5 6.5l4 4"];
     readonly close: readonly ["M6 6l12 12", "M18 6 6 18"];
     readonly child: readonly ["M6 4v7a3 3 0 0 0 3 3h10", "M15 10l4 4-4 4"];
+    readonly spawn: readonly ["M5 4v6a3 3 0 0 0 3 3h5", "M17 10v6", "M14 13h6"];
     readonly back: readonly ["M19 12H5", "M11 6l-6 6 6 6"];
     readonly check: readonly ["M5 12.5l4.5 4.5L19 7.5"];
     readonly enter: readonly ["M19 5v6a3 3 0 0 1-3 3H6", "M10 10l-4 4 4 4"];

@@ -59,6 +59,13 @@ export function createAgentTools(sessionId: string, manager: () => AgentManager)
       + "the conversation so far, so the objective can be a short directive: what to do, its scope, and what to report. "
       + "It works in the background within the explicit budget and workspace mode; only its final result comes back to "
       + "you as a message, never its tool output.",
+    promptSnippet: "Dispatch an independent part of the task to a child agent that works in parallel",
+    promptGuidelines: [
+      "When a task has parts that can proceed independently, such as checking several modules, directories or sources, "
+        + "dispatch each one with agent_spawn instead of doing them one after another, and keep working on what remains.",
+      "Keep small, sequential or tightly coupled work in this conversation. Give each child a self-contained objective "
+        + "and the result you need back; its result arrives later as a message, so do not wait idly for it.",
+    ],
     parameters: spawnParameters,
     executionMode: "sequential",
     execute: async (_toolCallId, params, signal) => {

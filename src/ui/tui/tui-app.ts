@@ -286,6 +286,15 @@ export class PsporeTuiApp {
         this.#store.setNotice("Session renamed");
         return;
       }
+      const windowCommand = /^\/window(?:\s+(\S+))?$/.exec(input);
+      if (windowCommand) {
+        const value = windowCommand[1];
+        if (!value) throw new Error("Usage: /window TOKENS|model");
+        const tokens = value === "model" ? null : Number(value);
+        await this.#command("session.context-window", { tokens }, this.#store.snapshot().selectedSessionId);
+        this.#store.setNotice(tokens === null ? "Context window follows the model" : `Context window capped at ${tokens} tokens`);
+        return;
+      }
       const pinCommand = /^\/(pin|unpin)(?:\s+(\S+))?$/.exec(input);
       if (pinCommand) {
         const pinned = pinCommand[1] === "pin";

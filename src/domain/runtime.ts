@@ -119,6 +119,8 @@ export interface RootSessionMetadata {
   title: string;
   titleSource?: RootSessionTitleSource;
   pinned?: boolean;
+  /** Context window cap in tokens; unset follows the model's own window. */
+  contextWindow?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -138,7 +140,11 @@ export interface SessionMetadata {
   model?: ModelRef;
   thinking: ThinkingLevel;
   /** Active model context, distinct from cumulative billing/usage totals. */
-  context?: { tokens: number; window: number; estimated: boolean; triggerTokens?: number };
+  /**
+   * `window` is the effective window. `modelWindow` is present only when a
+   * session cap makes it smaller than the model's own window.
+   */
+  context?: { tokens: number; window: number; estimated: boolean; triggerTokens?: number; modelWindow?: number };
   /** Total transcript messages the daemon holds, independent of what is sent. */
   messageCount: number;
   /** Opening message preview, available without fetching the transcript. */

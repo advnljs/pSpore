@@ -95,3 +95,22 @@ test("asks to run a Windows script with the exact invocation, its directory and 
   const linux = await PolicyEngine.create({ workspaceRoot: root, cwd: root, platform: "linux", mode: "ask_risky", rules: [] });
   assert.equal((await linux.evaluate({ sessionId: "s", toolCallId: "script", toolName: "shell", input: { command: "true", script: "C:\\a.ps1", cwd: root } })).command, "true");
 });
+
+test("lets the conversation the user is in dispatch child tasks without a prompt, and nothing else", async (context) => {
+  const root = await workspace(context);
+  const spawn = (extra: Record<string, unknown> = {}) => ({
+    sessionId: "s", toolCallId: "spawn", toolName: "agent_spawn", input: { objective: "check beta" }, ...extra,
+  });
+  const decide = async (mode: PermissionMode, request: ReturnType<typeof spawn>, rules: PermissionRule[] = []) =>
+    (await (await PolicyEngine.create({ workspaceRoot: root, cwd: root, platform: "linux", mode, rules })).evaluate(request)).decision;
+  assert.equal(await decide("ask_risky", spawn()), "allow");
+  assert.equal(await decide("ask_risky", spawn({ agentPath: ["s"] })), "allow");
+  // A child task, a scheduled job or a run still asks before starting another agent.
+  assert.equal(await decide("ask_risky", spawn({ agentPath: ["s", "child"] })), "ask");
+  assert.equal(await decide("ask_risky", spawn({ jobId: "job-1" })), "ask");
+  assert.equal(await decide("ask_risky", spawn({ runId: "run-1" })), "ask");
+  // Asking about every change, an explicit rule and deny mode still win.
+  assert.equal(await decide("ask_all", spawn()), "ask");
+  assert.equal(await decide("ask_risky", spawn(), [{ capability: "agent.spawn", effect: "ask" }]), "ask");
+  assert.equal(await decide("deny", spawn()), "deny");
+});

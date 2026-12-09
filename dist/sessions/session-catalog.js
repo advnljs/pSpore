@@ -1,5 +1,6 @@
 import { readFile, readdir, realpath, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { MAX_SESSION_CONTEXT_WINDOW, MIN_SESSION_CONTEXT_WINDOW } from "../settings/compaction-settings.js";
 import { atomicWriteJson } from "../storage/atomic.js";
 import { resolveSessionFile } from "./session-file.js";
 export class SessionCatalog {
@@ -130,6 +131,16 @@ export class SessionCatalog {
                     return false;
                 updated = { ...current, title, titleSource: change.source, updatedAt: this.#clock().toISOString() };
             }
+            else if ("contextWindow" in change) {
+                const tokens = change.contextWindow === null ? undefined : contextWindow(change.contextWindow, "contextWindow");
+                if (tokens === current.contextWindow)
+                    return false;
+                updated = { ...current, updatedAt: this.#clock().toISOString() };
+                if (tokens === undefined)
+                    delete updated.contextWindow;
+                else
+                    updated.contextWindow = tokens;
+            }
             else {
                 if (change.pinned === (current.pinned ?? false))
                     return false;
@@ -238,7 +249,7 @@ function parseCatalog(value) {
 }
 function parseRecord(value, path) {
     const record = object(value, path);
-    exactKeys(record, ["id", "sessionFile", "cwd", "title", "titleSource", "createdAt", "updatedAt"], path, ["pinned"]);
+    exactKeys(record, ["id", "sessionFile", "cwd", "title", "titleSource", "createdAt", "updatedAt"], path, ["pinned", "contextWindow"]);
     const titleSource = record["titleSource"];
     if (titleSource !== "default" && titleSource !== "user" && titleSource !== "prompt" && titleSource !== "compaction") {
         throw new Error(`${path}.titleSource is invalid`);
@@ -253,6 +264,7 @@ function parseRecord(value, path) {
         title: boundedTitle(boundedString(record["title"], `${path}.title`, 120)),
         titleSource,
         ...(pinned ? { pinned } : {}),
+        ...(record["contextWindow"] === undefined ? {} : { contextWindow: contextWindow(record["contextWindow"], `${path}.contextWindow`) }),
         createdAt: timestamp(record["createdAt"], `${path}.createdAt`),
         updatedAt: timestamp(record["updatedAt"], `${path}.updatedAt`),
     };
@@ -271,6 +283,12 @@ function exactKeys(value, expectedKeys, path, optionalKeys = []) {
         throw new Error(`${path} contains unknown fields: ${unknown.join(", ")}`);
     if (missing.length > 0)
         throw new Error(`${path} is missing fields: ${missing.join(", ")}`);
+}
+function contextWindow(value, path) {
+    if (!Number.isSafeInteger(value) || value < MIN_SESSION_CONTEXT_WINDOW || value > MAX_SESSION_CONTEXT_WINDOW) {
+        throw new Error(`${path} must be an integer from ${MIN_SESSION_CONTEXT_WINDOW} to ${MAX_SESSION_CONTEXT_WINDOW}`);
+    }
+    return value;
 }
 function sessionId(value, path) {
     const id = boundedString(value, path, 128);

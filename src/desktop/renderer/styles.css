@@ -498,7 +498,7 @@ kbd .ui-icon { width: 12px; height: 12px; vertical-align: -2px; }
 .session-row.arming .session-action:not(.session-delete) { display: none; }
 .session-pin-mark { display: inline-flex; flex: none; color: var(--accent); }
 .session-row:has(.session-delete:not(:disabled)):is(:hover, :focus-within, .arming) .session-status-mark { display: none; }
-.session-row:has(.session-delete:not(:disabled)):is(:hover, :focus-within, .arming) .session-item { padding-right: 90px; }
+.session-row:has(.session-delete:not(:disabled)):is(:hover, :focus-within, .arming) .session-item { padding-right: 118px; }
 .session-row:has(.agent-row-options) .session-item { padding-right: 38px; }
 .agent-row-options { position: absolute; top: 50%; right: 7px; transform: translateY(-50%); }
 .agent-options-trigger,
@@ -547,6 +547,16 @@ kbd .ui-icon { width: 12px; height: 12px; vertical-align: -2px; }
 .session-rename-dialog input { width: 100%; }
 .session-rename-dialog [role="alert"] { margin: 0; color: var(--rust); }
 .session-rename-footer { display: flex; justify-content: flex-end; gap: 8px; }
+.agent-compose-dialog { width: min(560px, calc(100vw - 48px)); }
+.context-window-chip { min-height: 26px; padding: 0 9px; font: 600 12px/1 var(--font-mono); font-variant-numeric: tabular-nums; }
+.context-window-chip.capped { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); color: var(--accent); }
+.context-window-hint { margin: -4px 0 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
+.context-window-field { display: flex; align-items: center; gap: 8px; }
+.context-window-field input { flex: 1 1 auto; width: auto; min-width: 0; font-variant-numeric: tabular-nums; }
+.context-window-field span { color: var(--muted); font-size: 13px; }
+.context-window-reset { margin-right: auto; }
+.agent-compose-dialog textarea { width: 100%; min-height: 120px; resize: vertical; }
+.agent-compose-parent { margin: -4px 0 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .session-item {
   --indent: calc(11px + var(--session-depth, 0) * 16px);
   position: relative;

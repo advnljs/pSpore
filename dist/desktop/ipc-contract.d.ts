@@ -152,6 +152,12 @@ export type DesktopCommand = {
     action: "session.pin";
     sessionId: string;
     pinned: boolean;
+}
+/** `tokens: null` clears the cap so the session follows the model again. */
+ | {
+    action: "session.context-window";
+    sessionId: string;
+    tokens: number | null;
 } | {
     action: "session.delete";
     sessionId: string;

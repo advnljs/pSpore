@@ -266,6 +266,8 @@ function validateSessionMetadata(value, path) {
         boundedString(root["updatedAt"], `${path}.rootSession.updatedAt`, 64);
         if (root["pinned"] !== undefined && typeof root["pinned"] !== "boolean")
             throw new Error(`${path}.rootSession.pinned must be boolean`);
+        if (root["contextWindow"] !== undefined)
+            nonNegativeInteger(root["contextWindow"], `${path}.rootSession.contextWindow`);
     }
     if (snapshot["context"] !== undefined) {
         const context = record(snapshot["context"], `${path}.context`);
@@ -275,6 +277,8 @@ function validateSessionMetadata(value, path) {
             throw new Error(`${path}.context.estimated is invalid`);
         if (context["triggerTokens"] !== undefined)
             nonNegativeInteger(context["triggerTokens"], `${path}.context.triggerTokens`);
+        if (context["modelWindow"] !== undefined)
+            nonNegativeInteger(context["modelWindow"], `${path}.context.modelWindow`);
     }
     optionalBoundedString(snapshot["firstUserText"], `${path}.firstUserText`, MAX_STRING_LENGTH);
     optionalBoundedString(snapshot["compactionSummary"], `${path}.compactionSummary`, 200);

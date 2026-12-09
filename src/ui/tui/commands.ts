@@ -4,6 +4,7 @@ export const TUI_HELP_LINES = [
   "  /new [TITLE] · /rename TITLE Create a session or rename the current one",
   "  /select ID                   Switch session and history",
   "  /pin [ID] · /unpin [ID] · /delete [ID]   Pin, unpin or delete a session (default: current)",
+  "  /window TOKENS|model         Cap the current session's context window, or follow the model",
   "  /send-now N                  Send queued message N now instead of waiting",
   "  /cancel-queued N [direct]    Cancel a pending message (default: follow-up)",
   "  /abort  /compact",

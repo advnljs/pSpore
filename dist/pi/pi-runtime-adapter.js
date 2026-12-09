@@ -36,6 +36,7 @@ export class PiRuntimeAdapter {
     #idFactory;
     #autoCompaction;
     #sessionNaming;
+    #sessionContextWindow;
     #articlePreviews = new ArticlePreviewBus((draft) => this.#publishArticleDraft(draft), () => this.#clock().getTime());
     #sessions = new Map();
     constructor(options, modelRuntime) {
@@ -54,6 +55,7 @@ export class PiRuntimeAdapter {
         this.#idFactory = options.idFactory ?? randomUUID;
         this.#autoCompaction = options.autoCompaction ? { ...options.autoCompaction } : undefined;
         this.#sessionNaming = options.sessionNaming;
+        this.#sessionContextWindow = options.sessionContextWindow;
     }
     static async create(options) {
         await mkdir(options.agentDir, { recursive: true, mode: 0o700 });
@@ -1135,8 +1137,15 @@ export class PiRuntimeAdapter {
         const settings = this.#autoCompaction;
         if (!settings)
             return Number.POSITIVE_INFINITY;
-        const limit = record.runtime.session.model?.contextWindow ?? Number.POSITIVE_INFINITY;
+        const limit = this.#contextWindow(record, record.runtime.session.model?.contextWindow) ?? Number.POSITIVE_INFINITY;
         return Math.max(1, Math.min(settings.triggerTokens, limit - settings.reserveTokens));
+    }
+    /** The smaller of the session's cap and the model's own window. */
+    #contextWindow(record, modelWindow) {
+        const cap = this.#sessionContextWindow?.(record.spec.sessionId);
+        if (cap === undefined)
+            return modelWindow;
+        return modelWindow === undefined || modelWindow <= 0 ? cap : Math.min(cap, modelWindow);
     }
     #publishQueue(record) {
         record.queueRevision += 1;
@@ -1281,9 +1290,12 @@ export class PiRuntimeAdapter {
                 tokens += estimateMessageTokens(message) - estimateTokens(message);
             }
         }
+        const modelWindow = usage?.contextWindow ?? session.model?.contextWindow;
+        const window = this.#contextWindow(record, modelWindow) ?? 0;
         return {
             tokens,
-            window: usage?.contextWindow ?? session.model?.contextWindow ?? 0,
+            window,
+            ...(modelWindow !== undefined && window < modelWindow ? { modelWindow } : {}),
             estimated: true,
             ...(this.#autoCompaction?.enabled ? { triggerTokens: this.#compactionThreshold(record) } : {}),
         };

@@ -110,13 +110,11 @@ test("agent_spawn forks the parent mid-turn and the child sees a placeholder for
       budget: { maxTurns: 4, maxToolCalls: 6, maxInputTokens: 10_000, maxOutputTokens: 2_000, maxChildren: 0 },
     }), true, "agent_spawn");
     finishTool(call);
-    await waitFor(() => Object.values(snapshot().approvals).some((approval) => approval.capability === "agent.spawn"), "spawn approval");
-    const approval = Object.values(snapshot().approvals).find((pending) => pending.capability === "agent.spawn");
-    assert.ok(approval);
-    await client.command("approval.resolve", { approvalId: approval.id, approved: true, scope: "once" });
 
+    // The conversation the user is in dispatches without an approval prompt.
     // The child's first request and the parent's continuation race; tell them apart by content.
     const pair = [await next(), await next()];
+    assert.ok(Object.values(snapshot().approvals).every((approval) => approval.capability !== "agent.spawn"));
     const forked = pair.find((exchange) => exchange.request.includes(FORK_DIRECTIVE));
     const parent = pair.find((exchange) => exchange !== forked);
     assert.ok(forked && parent);

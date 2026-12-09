@@ -306,6 +306,9 @@ export class PsporeDaemon {
           createSkillPaths: () => extensions?.skillPaths() ?? [],
           createSkills: () => extensions?.sessionSkills() ?? [],
           autoCompaction: config.context.autoCompaction,
+          // A child task follows the cap of the conversation it was started from.
+          sessionContextWindow: (sessionId) => sessionCatalog.get(sessionId)?.contextWindow
+            ?? sessionCatalog.get(agents?.rootIdForSession(sessionId) ?? "")?.contextWindow,
           sessionNaming: {
             fields: (sessionId) => {
               const record = sessionCatalog.get(sessionId);

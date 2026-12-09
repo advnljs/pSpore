@@ -47,6 +47,8 @@ export declare class SessionCatalog {
         source: "user" | "compaction";
     } | {
         pinned: boolean;
+    } | {
+        contextWindow: number | null;
     }): Promise<RootSessionRecord | undefined>;
     resolveTranscript(path: string): Promise<string>;
 }

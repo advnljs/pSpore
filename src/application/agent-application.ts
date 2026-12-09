@@ -32,6 +32,7 @@ import { CommandError } from "../protocol/errors.js";
 import { MAX_PUBLISHED_STRING_CHARS } from "../protocol/limits.js";
 import type { CommandEnvelope } from "../protocol/schema.js";
 import type { RootSessionRecord, SessionCatalog } from "../sessions/session-catalog.js";
+import { MAX_SESSION_CONTEXT_WINDOW, MIN_SESSION_CONTEXT_WINDOW } from "../settings/compaction-settings.js";
 
 /** What a client is told about one fixed tool. */
 export interface BuiltinToolSummary {
@@ -263,6 +264,21 @@ export class AgentApplication implements AgentSessionHost {
         const record = await this.#sessionCatalog.updateMetadata(sessionId, change);
         if (!record) throw new CommandError("session_not_found", `Session is not in the persistent catalog: ${sessionId}`);
         if (this.#sessions.has(sessionId)) await this.#publishSnapshot(this.#view(sessionId));
+        return rootMetadata(record);
+      }
+      case "session.context-window": {
+        const sessionId = requiredSessionId(command);
+        this.#assertRootSession(sessionId);
+        if (this.#deletingSessions.has(sessionId)) throw new CommandError("session_busy", `Session is being deleted: ${sessionId}`);
+        const raw = exactPayload(command.payload, ["tokens"], command.type)["tokens"];
+        const tokens = raw === null ? null : contextWindowValue(raw, "payload.tokens");
+        const record = await this.#sessionCatalog.updateMetadata(sessionId, { contextWindow: tokens });
+        if (!record) throw new CommandError("session_not_found", `Session is not in the persistent catalog: ${sessionId}`);
+        // Child tasks under this conversation follow its cap, so refresh them too.
+        const children = (this.#agents?.list() ?? []).filter((agent) => agent.rootId === sessionId).map((agent) => agent.sessionId);
+        for (const id of [sessionId, ...children]) {
+          if (this.#sessions.has(id)) await this.#publishSnapshot(this.#view(id));
+        }
         return rootMetadata(record);
       }
       case "session.delete": {
@@ -1169,6 +1185,7 @@ function rootMetadata(record: RootSessionRecord): RootSessionMetadata {
     title: record.title,
     titleSource: record.titleSource,
     ...(record.pinned ? { pinned: true } : {}),
+    ...(record.contextWindow === undefined ? {} : { contextWindow: record.contextWindow }),
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
@@ -1236,6 +1253,16 @@ function stringArray(value: unknown, path: string, maximum: number): string[] {
     throw new CommandError("invalid_command", `${path} must contain between 1 and ${maximum} strings`);
   }
   return value.map((item, index) => nonEmptyString(item, `${path}[${index}]`));
+}
+
+function contextWindowValue(value: unknown, path: string): number {
+  if (!Number.isSafeInteger(value) || Number(value) < MIN_SESSION_CONTEXT_WINDOW || Number(value) > MAX_SESSION_CONTEXT_WINDOW) {
+    throw new CommandError(
+      "invalid_command",
+      `${path} must be null or an integer between ${MIN_SESSION_CONTEXT_WINDOW} and ${MAX_SESSION_CONTEXT_WINDOW}`,
+    );
+  }
+  return Number(value);
 }
 
 function positiveIntegerValue(value: unknown, path: string, maximum: number): number {

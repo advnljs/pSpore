@@ -90,6 +90,8 @@ export interface PiRuntimeAdapterOptions {
   clock?: Clock;
   idFactory?: IdFactory;
   autoCompaction?: AutoCompactionConfig;
+  /** A session's context window cap in tokens; undefined follows the model. */
+  sessionContextWindow?: (sessionId: SessionId) => number | undefined;
   sessionNaming?: {
     fields(sessionId: SessionId): "summary" | "title-and-summary" | undefined;
     saveFromSummary(sessionId: SessionId, summary: string): Promise<void>;
@@ -171,6 +173,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   readonly #idFactory: IdFactory;
   readonly #autoCompaction: AutoCompactionConfig | undefined;
   readonly #sessionNaming: PiRuntimeAdapterOptions["sessionNaming"];
+  readonly #sessionContextWindow: PiRuntimeAdapterOptions["sessionContextWindow"];
   readonly #articlePreviews = new ArticlePreviewBus((draft) => this.#publishArticleDraft(draft), () => this.#clock().getTime());
   readonly #sessions = new Map<SessionId, SessionRecord>();
 
@@ -190,6 +193,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     this.#idFactory = options.idFactory ?? randomUUID;
     this.#autoCompaction = options.autoCompaction ? { ...options.autoCompaction } : undefined;
     this.#sessionNaming = options.sessionNaming;
+    this.#sessionContextWindow = options.sessionContextWindow;
   }
 
   static async create(options: PiRuntimeAdapterOptions): Promise<PiRuntimeAdapter> {
@@ -1302,8 +1306,15 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   #compactionThreshold(record: SessionRecord): number {
     const settings = this.#autoCompaction;
     if (!settings) return Number.POSITIVE_INFINITY;
-    const limit = record.runtime.session.model?.contextWindow ?? Number.POSITIVE_INFINITY;
+    const limit = this.#contextWindow(record, record.runtime.session.model?.contextWindow) ?? Number.POSITIVE_INFINITY;
     return Math.max(1, Math.min(settings.triggerTokens, limit - settings.reserveTokens));
+  }
+
+  /** The smaller of the session's cap and the model's own window. */
+  #contextWindow(record: SessionRecord, modelWindow: number | undefined): number | undefined {
+    const cap = this.#sessionContextWindow?.(record.spec.sessionId);
+    if (cap === undefined) return modelWindow;
+    return modelWindow === undefined || modelWindow <= 0 ? cap : Math.min(cap, modelWindow);
   }
 
   #publishQueue(record: SessionRecord): void {
@@ -1451,9 +1462,12 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         tokens += estimateMessageTokens(message) - estimateTokens(message);
       }
     }
+    const modelWindow = usage?.contextWindow ?? session.model?.contextWindow;
+    const window = this.#contextWindow(record, modelWindow) ?? 0;
     return {
       tokens,
-      window: usage?.contextWindow ?? session.model?.contextWindow ?? 0,
+      window,
+      ...(modelWindow !== undefined && window < modelWindow ? { modelWindow } : {}),
       estimated: true,
       ...(this.#autoCompaction?.enabled ? { triggerTokens: this.#compactionThreshold(record) } : {}),
     };

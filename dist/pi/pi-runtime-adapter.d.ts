@@ -27,6 +27,8 @@ export interface PiRuntimeAdapterOptions {
     clock?: Clock;
     idFactory?: IdFactory;
     autoCompaction?: AutoCompactionConfig;
+    /** A session's context window cap in tokens; undefined follows the model. */
+    sessionContextWindow?: (sessionId: SessionId) => number | undefined;
     sessionNaming?: {
         fields(sessionId: SessionId): "summary" | "title-and-summary" | undefined;
         saveFromSummary(sessionId: SessionId, summary: string): Promise<void>;

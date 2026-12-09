@@ -50,6 +50,8 @@ export declare class AgentManager {
         agentPath?: readonly string[];
     }): void;
     unregisterRoot(id: string): void;
+    /** The root a child task's session belongs to, or undefined for any other session. */
+    rootIdForSession(sessionId: string): string | undefined;
     parentIdForSession(sessionId: string): string;
     spawn(input: AgentSpawnRequest): Promise<AgentRecord>;
     send(input: {

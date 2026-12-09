@@ -13,6 +13,7 @@ import {
   type ModelApi,
   type ThinkingLevel,
 } from "../settings/llm-settings.js";
+import { MAX_SESSION_CONTEXT_WINDOW, MIN_SESSION_CONTEXT_WINDOW } from "../settings/compaction-settings.js";
 import type { DesktopLocale } from "./i18n.js";
 
 export const DESKTOP_BOOTSTRAP_CHANNEL = "pspore:desktop:bootstrap";
@@ -151,6 +152,8 @@ export type DesktopCommand =
   | { action: "session.create"; title?: string }
   | { action: "session.rename"; sessionId: string; title: string }
   | { action: "session.pin"; sessionId: string; pinned: boolean }
+  /** `tokens: null` clears the cap so the session follows the model again. */
+  | { action: "session.context-window"; sessionId: string; tokens: number | null }
   | { action: "session.delete"; sessionId: string }
   | { action: "session.transcript"; sessionId: string; from?: number; limit?: number }
   | { action: "session.message"; sessionId: string; id?: string; index?: number; offset?: number; limit?: number }
@@ -289,6 +292,15 @@ export function decodeDesktopCommand(value: unknown): DesktopCommand {
       exactKeys(input, ["action", "sessionId", "pinned"], action);
       if (typeof input["pinned"] !== "boolean") throw new Error("session.pin.pinned must be boolean");
       return { action, sessionId: identifier(input["sessionId"], "session.pin.sessionId"), pinned: input["pinned"] };
+    case "session.context-window": {
+      exactKeys(input, ["action", "sessionId", "tokens"], action);
+      const tokens = input["tokens"];
+      if (tokens !== null && (!Number.isSafeInteger(tokens) || Number(tokens) < MIN_SESSION_CONTEXT_WINDOW
+        || Number(tokens) > MAX_SESSION_CONTEXT_WINDOW)) {
+        throw new Error(`session.context-window.tokens must be null or an integer from ${MIN_SESSION_CONTEXT_WINDOW} to ${MAX_SESSION_CONTEXT_WINDOW}`);
+      }
+      return { action, sessionId: identifier(input["sessionId"], "session.context-window.sessionId"), tokens: tokens as number | null };
+    }
     case "session.transcript": {
       exactKeys(input, ["action", "sessionId", "from", "limit"], action, ["from", "limit"]);
       const from = input["from"];
@@ -462,6 +474,8 @@ export function toProtocolInvocation(
       return { type: command.action, payload: { title: command.title }, sessionId: command.sessionId };
     case "session.pin":
       return { type: command.action, payload: { pinned: command.pinned }, sessionId: command.sessionId };
+    case "session.context-window":
+      return { type: command.action, payload: { tokens: command.tokens }, sessionId: command.sessionId };
     case "session.delete":
       return { type: "session.delete", payload: {}, sessionId: command.sessionId };
     case "session.transcript":
