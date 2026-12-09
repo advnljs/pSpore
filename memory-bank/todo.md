@@ -1,6 +1,9 @@
 # Todo
 
-- P1 / npm 补发 0.1.76 并发布 0.1.77：需要用户在终端按回车，在浏览器完成 npm 网页登录和发布确认。发布后核对 `latest`、`shasum`/`integrity`，从 registry 全新安装，并在 Linux 复验。
+- P1 / npm 补发 0.1.76 并发布 0.1.77：需要用户在终端按回车，在浏览器完成 npm 网页登录和发布确认（12-09 已三次超时）。
+  - 候选包：`p-spore-0.1.76.tgz`，SHA-256 `5db5f34d…aa806`；`p-spore-0.1.77.tgz`，SHA-256 `a040332b…49bb7`。两者都由 Git 跟踪文件生成，并在 Linux 验证通过。
+  - 发布后核对 `latest`=0.1.77、`shasum`/`integrity`，从 registry 全新安装。
+  - 在 `claude/npm-verify-076`、`claude/npm-verify-077` 分支分别加入 `.github/npm-verify-07x-registry.sha256` 并推送，复验公开包。
 - 0.1.76 待用户实机确认：在 Kylin 2K 机器（GPU 进程失败、软件渲染）上安装 0.1.76 overlay，复测切换会话是否立即可见、emoji 是否正常。目前修复只通过慢帧模拟和 CI 验证。
 - 0.1.76 / Windows 脚本回退：WPS 往返端到端（打开、另存、核对产物）还没有在实体 Win10 上运行。
 - 内置 Twemoji 只覆盖 Emoji 15.0，更新的 emoji 仍依赖系统字体。

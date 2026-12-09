@@ -1,5 +1,12 @@
 # Overall Progress
 
+## 2026-12-09 13:22 CST — 0.1.77 GitHub Release 公开
+
+- `main` 快进至 `07b65a4`；正式标签 `v0.1.77` 指向该提交。主分支 CI（检查和自动打标签）以及 Linux ARM64、Windows x64 打包均通过。 [CI](https://github.com/advnljs/pSpore/actions/runs/48233467305)
+- GitHub Release 于 05:20:52 UTC 公开，共 16 个资产；8 个包的 GitHub 摘要与各自 `.sha256` 文件一致。 [Release 运行](https://github.com/advnljs/pSpore/actions/runs/48234324545)
+- npm 候选 `p-spore-0.1.77.tgz` 有 722 个条目，SHA-256 `a040332b375d4c0e3872e17b37406d0b1d361f125f70dedad7917e4df8949bb7`，与 Linux CI 从 Git 重新打包的结果逐字节一致。Linux 已验证：0.1.77 回归测试、全新 prefix 下的两个 CLI 和隔离 Daemon、CLI `session window` 的边界检查与帮助文本。 [候选验证](https://github.com/advnljs/pSpore/actions/runs/48233208555)
+- npm：13:21 在终端 c1 发起网页登录（之后依次发布 0.1.76 和 0.1.77），约 5 分钟内未在浏览器完成授权，npm 报 `Exit handler never called!` 退出，**两个版本都未发布到 npm**。已用飞书提醒用户，等待用户在场时重新发起。
+
 ## 2026-12-09 CST — 0.1.77 源码：根会话免审批派发、会话行新建子 Agent、会话级上下文窗口
 
 - 阶段目标：用户要求主会话可自动派发子 Agent、新建子 Agent 按钮移到每个会话、每个会话可自定义上下文窗口（选项确认见 `specs.md`）。
