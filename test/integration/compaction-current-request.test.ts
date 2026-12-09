@@ -9,21 +9,38 @@ import { Type } from "typebox";
 
 import { MemoryService } from "../../src/memory/memory-service.js";
 import { createMemoryTools } from "../../src/memory/memory-tools.js";
+import { createSessionCheckpointTool } from "../../src/memory/session-checkpoint-tool.js";
 import { PiRuntimeAdapter } from "../../src/pi/pi-runtime-adapter.js";
+import { SessionWorkingMemory } from "../../src/sessions/working-memory.js";
 import { createPsporeModelRuntime } from "../../src/settings/managed-model-credentials.js";
 import { articleApi, finishCompletion, textChunk } from "../fixtures/article-api.js";
 
-for (const writeBeforeCompaction of [false, true]) {
-  await test(writeBeforeCompaction
-    ? "keeps memory saved during the active request after that request when resuming"
-    : "places previously saved facts before the retained request when resuming", { timeout: 15_000 }, async () => {
+const scenarios = [
+  ["historical", "places previously saved facts before the retained request when resuming"],
+  ["same-turn", "keeps memory saved during the active request after that request when resuming"],
+  ["capacity", "keeps historical facts before the retained request after a bounded projection rebuild"],
+] as const;
+for (const [scenario, name] of scenarios) {
+  await test(name, { timeout: 15_000 }, async () => {
     const api = await articleApi();
     const home = await mkdtemp(join(tmpdir(), "pspore-compaction-order-"));
     let runtime: PiRuntimeAdapter | undefined;
     const sessionId = "stencil-review";
     let created = false;
+    let receiptCalls = 0;
     try {
       const paths = await api.configure(home);
+      if (scenario === "capacity") {
+        // Two substantive milestones exceed the projection's 5% token budget.
+        const modelsFile = join(paths.agentDir, "models.json");
+        const models = JSON.parse(await readFile(modelsFile, "utf8")) as {
+          providers: Record<string, { models: { contextWindow?: number }[] }>;
+        };
+        const definition = models.providers["custom-openai"]?.models[0];
+        assert.ok(definition);
+        definition.contextWindow = 16_000;
+        await writeFile(modelsFile, JSON.stringify(models));
+      }
       const workspaceMemory = new MemoryService({ workspaceRoot: paths.workspace });
       const receipt = "The repair count was saved by the receipt tool.";
       const receiptFile = join(paths.workspace, "receipt.txt");
@@ -37,10 +54,12 @@ for (const writeBeforeCompaction of [false, true]) {
         autoCompaction: { enabled: true, triggerTokens: 4_000, reserveTokens: 1_024, keepRecentTokens: 420 },
         createTools: (id, _models, _user, context) => [
           ...createMemoryTools(id, workspaceMemory, context.recordingSession, context.workingMemory),
+          ...(scenario === "capacity" ? [createSessionCheckpointTool(context.workingMemory, context.evidence)] : []),
           {
             name: "save_receipt", label: "Receipt", description: "Save the test fixture receipt.",
             parameters: Type.Object({}),
             execute: async () => {
+              receiptCalls++;
               assert.equal(context.currentUserCommand(), "current");
               await writeFile(receiptFile, receipt, { flag: "wx" });
               return { content: [{ type: "text", text: receipt }], details: undefined };
@@ -48,7 +67,7 @@ for (const writeBeforeCompaction of [false, true]) {
           },
         ],
       });
-      await runtime.create({ sessionId, workspaceId: "fixture", cwd: paths.workspace,
+      const { sessionFile } = await runtime.create({ sessionId, workspaceId: "fixture", cwd: paths.workspace,
         model: { provider: "custom-openai", model: "article-fixture" }, thinking: "off" });
       created = true;
       const finish = (response: ServerResponse, message: string) => {
@@ -81,7 +100,7 @@ for (const writeBeforeCompaction of [false, true]) {
       await runtime.waitForIdle(sessionId);
       await runtime.prompt(sessionId, task, "current", "user");
       let ready = await api.next();
-      if (writeBeforeCompaction) {
+      if (scenario === "same-turn") {
         sendTool(ready, "preparatory-fact", "memory_remember", { sessionFact: preparatoryFact }, 15);
         ready = await api.next();
       }
@@ -98,7 +117,7 @@ for (const writeBeforeCompaction of [false, true]) {
       const current = resumed.findIndex((message) => text(message) === task);
       const saved = resumed.findIndex((message) => text(message).includes(priorFact));
       assert.ok(current >= 0 && saved >= 0);
-      if (writeBeforeCompaction) {
+      if (scenario === "same-turn") {
         assert.ok(saved > current);
         assert.ok(resumed.findIndex((message) => text(message).includes(preparatoryFact)) > current);
         assert.ok(resumed.findIndex((message) => message.tool_call_id === "preparatory-fact") > current);
@@ -108,12 +127,56 @@ for (const writeBeforeCompaction of [false, true]) {
       assert.ok(toolResult > current);
       assert.equal(resumed[toolResult - 1]?.tool_calls?.[0]?.id, "receipt");
       assert.equal(await readFile(receiptFile, "utf8"), receipt);
-      sendTool(continued, "current-fact", "memory_remember", { sessionFact: newFact }, 15);
-      const response = await api.next();
-      assert.deepEqual(messages().slice(0, resumed.length), resumed);
-      assert.ok(messages().findIndex((message) => text(message).includes(newFact)) > current);
-      finish(response, "Handoff ready.");
+      if (scenario === "capacity") {
+        assert.ok(sessionFile);
+        const memory = await SessionWorkingMemory.forTranscript(sessionFile, paths.sessions);
+        const stage = (label: string) => label + "\n" + "標本保存状態を確認した。".repeat(36);
+        const firstStage = stage("First inspection");
+        const latestStage = stage("Second inspection");
+        const save = async (response: ServerResponse, call: string, milestone: string) => {
+          const { revision } = await memory.readProgress();
+          sendTool(response, call, "session_checkpoint", { action: "replace", revision, text: milestone }, 15);
+          return api.next();
+        };
+        const wirePosition = (value: string) => messages().findIndex((message) => message.role === "user" && text(message).includes(value));
+        const first = await save(continued, "first-stage", firstStage);
+        assert.deepEqual(messages().slice(0, resumed.length), resumed);
+        assert.ok(wirePosition(firstStage) > wirePosition(task));
+        continued = await save(first, "latest-stage", latestStage);
+        // The earlier progress projection was removed by the capacity rebuild.
+        assert.equal(wirePosition(firstStage), -1);
+        const active = wirePosition(task);
+        const historical = wirePosition(priorFact);
+        assert.ok(historical >= 0 && historical < active);
+        assert.ok(wirePosition(latestStage) > active);
+        const latestResult = messages().findIndex((message) => message.tool_call_id === "latest-stage");
+        assert.ok(latestResult > active);
+        assert.equal(messages()[latestResult - 1]?.tool_calls?.[0]?.id, "latest-stage");
+        const retainedReceipt = messages().findIndex((message) => message.tool_call_id === "receipt" && text(message) === receipt);
+        assert.ok(active < retainedReceipt && retainedReceipt < latestResult);
+        assert.equal(messages()[retainedReceipt - 1]?.tool_calls?.[0]?.id, "receipt");
+
+        const file = join(memory.directory, "progress.md");
+        const original = await readFile(file, "utf8");
+        assert.ok(original.includes(priorFact));
+        const correction = "The rehearsal inventory concerns the replacement cabinets.";
+        await writeFile(file, original.replace(priorFact, correction));
+        sendTool(continued, "review-edited-stage", "session_checkpoint", { action: "read" }, 15);
+        continued = await api.next();
+        const afterEdit = wirePosition(task);
+        assert.ok(afterEdit >= 0);
+        assert.ok(messages().every((message) => !text(message).includes(priorFact)));
+        assert.ok(wirePosition(correction) > afterEdit);
+        assert.ok(wirePosition(latestStage) > afterEdit);
+      } else {
+        sendTool(continued, "current-fact", "memory_remember", { sessionFact: newFact }, 15);
+        continued = await api.next();
+        assert.deepEqual(messages().slice(0, resumed.length), resumed);
+        assert.ok(messages().findIndex((message) => text(message).includes(newFact)) > current);
+      }
+      finish(continued, "Handoff ready.");
       await runtime.waitForIdle(sessionId);
+      assert.equal(receiptCalls, 1);
       assert.deepEqual(api.errors, []);
     } finally {
       await api.close();

@@ -195,6 +195,7 @@ type TurnMemoryMessage = {
   message: Extract<ContextMessage, { role: "custom" }> & { content: string };
   evidence?: Omit<PromptEvidence, "text">;
   factsThrough?: number;
+  historical?: { milestone?: string };
   bytes: number;
   tokens: number;
 };
@@ -1288,14 +1289,35 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
               const appended = turnMemoryMessages(anchor, before, newEvidence,
                 sessionFactsContext(newFacts, factsMalformed), facts.length,
                 projectedProgress === revision ? "" : sessionProgressContext(snapshot, firstProgress, reuseMilestone));
+              if (retainedStart) {
+                for (const item of appended) {
+                  if (item.factsThrough !== undefined) item.historical = {};
+                  else if (item.message.customType === SESSION_PROGRESS_MESSAGE && snapshot.progress?.text) {
+                    item.historical = { milestone: snapshot.progress.text };
+                  }
+                }
+              }
               const retained = [...projectedMemory, ...appended];
               const windowBudget = window && window > 0 ? Math.floor(window / TURN_MEMORY_WINDOW_DIVISOR) : Number.POSITIVE_INFINITY;
-              projectedMemory = retained.length > TURN_MEMORY_MAX_MESSAGES
-                || retained.reduce((total, item) => total + item.bytes, 0) > TURN_MEMORY_MAX_BYTES
-                || turnMemoryTokens(retained) > windowBudget
-                ? turnMemoryMessages(anchor, before, selectEvidence?.([]),
-                    sessionFactsContext(facts, factsMalformed), facts.length, sessionProgressContext(snapshot, guidanceInProgress))
-                : retained;
+              projectedMemory = retained;
+              if (!fitsTurnProjection(retained, windowBudget)) {
+                const excerpts = selectEvidence?.([]);
+                const historical = continuing && !factsMalformed ? retained.filter((item) => {
+                  if (!item.historical) return false;
+                  if (item.factsThrough === undefined) return item.historical.milestone === snapshot.progress?.text;
+                  const through = item.factsThrough;
+                  return (through === facts.length || facts[through] === "\n")
+                    && sessionFactsContext(facts.slice(0, through), false) === item.message.content;
+                }) : [];
+                const historicalFacts = historical.find((item) => item.factsThrough !== undefined)?.factsThrough;
+                const historicalProgress = historical.some((item) => item.historical?.milestone !== undefined);
+                const split = [...historical, ...turnMemoryMessages(anchor, before, excerpts,
+                  sessionFactsContext(historicalFacts === undefined ? facts : facts.slice(historicalFacts + 1), factsMalformed), facts.length,
+                  sessionProgressContext(snapshot, guidanceInProgress && !historicalProgress, historicalProgress))];
+                projectedMemory = fitsTurnProjection(split, windowBudget) ? split
+                  : turnMemoryMessages(anchor, before, excerpts, sessionFactsContext(facts, factsMalformed), facts.length,
+                    sessionProgressContext(snapshot, guidanceInProgress));
+              }
               projectedProgress = revision;
               projectedMilestone = snapshot.progress?.text;
               projectedFacts = facts;
@@ -2256,6 +2278,12 @@ function turnMemoryMessages(anchor: ContextAnchor, before: boolean, excerpts: Pr
 
 function turnMemoryTokens(projection: readonly TurnMemoryMessage[]): number {
   return projection.reduce((total, item) => total + item.tokens, 0);
+}
+
+function fitsTurnProjection(projection: readonly TurnMemoryMessage[], windowBudget: number): boolean {
+  return projection.length <= TURN_MEMORY_MAX_MESSAGES
+    && projection.reduce((total, item) => total + item.bytes, 0) <= TURN_MEMORY_MAX_BYTES
+    && turnMemoryTokens(projection) <= windowBudget;
 }
 
 function sessionUserNotes({ notes, notesUpdatedAt }: WorkingMemorySnapshot, includeGuidance: boolean) {
