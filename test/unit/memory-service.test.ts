@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
@@ -110,6 +110,62 @@ describe("memory service", () => {
     assert.equal(corrected.replaced, 1);
     assert.match(await readFile(path, "utf8"), /Use gray headings/);
     assert.doesNotMatch(await readFile(path, "utf8"), /Do not save this separate sentence|Use amber headings/);
+  });
+
+  test("creates absent global memory only when explicitly saving a standalone fact", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    const old = "# Memory\n\n- Use the retired archive.\n";
+    await writeFile(path, old);
+    await rm(path);
+    const loader = new PinnedContextLoader({ workspaceRoot: root, pinnedFiles: ["MEMORY.md"], maxPinnedTokens: 500 });
+    const memory = new MemoryService({ workspaceRoot: root, pinnedContext: loader });
+    assert.equal((await loader.load()).diagnostics[0]?.status, "missing");
+    await assert.rejects(readFile(path), { code: "ENOENT" });
+    const fact = "Use the current archive for approved reports.";
+    const saved = await memory.rememberFact(fact, "fixture");
+    assert.deepEqual([saved.added, saved.previousSha256], [1, digest("")]);
+    const current = await readFile(path);
+    assert.equal(saved.sha256, digest(current));
+    assert.equal((await stat(path)).nlink, 1);
+    assert.deepEqual(await readdir(root), ["MEMORY.md"]);
+    assert.equal((await loader.load()).files[0]?.content, `## Entries\n\n- ${fact}\n`);
+    await rm(path);
+    for (const revision of [saved.sha256, digest("")]) {
+      await assert.rejects(memory.curate(revision, [{ fact, sources: ["session:fixture"] }]), /Memory conflict.*missing/);
+    }
+    await assert.rejects(readFile(path), { code: "ENOENT" });
+  });
+
+  test("continues after an interrupted save leaves its empty file reservation", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    await writeFile(path, "", { flag: "wx", mode: 0o600 });
+    const memory = new MemoryService({ workspaceRoot: root });
+    const fact = "Use the current archive after restarting.";
+    const result = await memory.rememberFact(fact, "fixture");
+    assert.equal(result.added, 1);
+    assert.ok((await readFile(path, "utf8")).includes(fact));
+    assert.deepEqual(await readdir(root), ["MEMORY.md"]);
+  });
+
+  test("preserves a manually created memory file that wins the race", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    const handwritten = "# Memory\n\n- Use the handwritten archive.\n";
+    class CreatingLoader extends PinnedContextLoader {
+      override async validateMemoryUpdate(current: Buffer, proposed: Buffer): Promise<void> {
+        await super.validateMemoryUpdate(current, proposed);
+        await writeFile(path, handwritten, { flag: "wx" });
+      }
+    }
+    const memory = new MemoryService({
+      workspaceRoot: root,
+      pinnedContext: new CreatingLoader({ workspaceRoot: root, pinnedFiles: ["MEMORY.md"], maxPinnedTokens: 500 }),
+    });
+    await assert.rejects(memory.rememberFact("Use a different archive.", "fixture"), /Memory conflict.*created/);
+    assert.deepEqual(await readdir(root), ["MEMORY.md"]);
+    assert.equal(await readFile(path, "utf8"), handwritten);
   });
 
   test("preserves literal text and reports different wording as a conflict", async () => {
@@ -359,6 +415,7 @@ describe("memory service", () => {
     await assert.rejects(memory.curate(digest("Original bytes.\n"), [
       { fact: "Keep a new fact.", sources: ["session:here"] },
     ]), /unlinked file/);
+    await assert.rejects(memory.rememberFact("Keep a new fact.", "here"), /unlinked file/);
     const directory = join(root, "memory", "2026", "08");
     await mkdir(directory, { recursive: true });
     await link(original, join(directory, "09.md"));

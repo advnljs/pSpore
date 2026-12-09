@@ -45,10 +45,7 @@ export class MemoryService {
             const id = this.#idFactory();
             const sourceText = `session:${source.sessionId}${source.runId ? ` run:${source.runId}` : ""}`;
             const line = `- ${now.toISOString()} [${sourceText}] ${normalized} <!-- pSpore-memory:${id} -->\n`;
-            await assertUnlinkedRegularFile(path).catch((error) => {
-                if (!isMissing(error))
-                    throw error;
-            });
+            await unlinkedRegularFileExists(path);
             const flags = constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY |
                 (process.platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK);
             const file = await open(path, flags, 0o600);
@@ -82,7 +79,10 @@ export class MemoryService {
             if (entries.length === 0 || entries.length > 50)
                 throw new Error("memory_curate requires 1 to 50 entries");
             const path = join(this.#workspaceRoot, GLOBAL_MEMORY_FILE);
-            const current = await readMemoryFile(path);
+            const existing = await readMemoryFile(path);
+            if (existing === undefined && expectedSha256 !== undefined)
+                throw missingMemoryConflict();
+            const current = existing ?? Buffer.alloc(0);
             const previousSha256 = sha256(current);
             if (expectedSha256 !== undefined)
                 checkExpectedHash(expectedSha256, previousSha256);
@@ -93,9 +93,18 @@ export class MemoryService {
             const content = encodeUnicodeText(update.content, decoded);
             if (!content.equals(current)) {
                 await this.#pinnedContext.validateMemoryUpdate(current, content);
-                // Recheck after the temporary file is synced in case an editor saved while validating the proposal.
                 await atomicWriteFile(path, content, 0o600, async () => {
-                    checkExpectedHash(previousSha256, sha256(await readMemoryFile(path)));
+                    if (existing === undefined) {
+                        signal?.throwIfAborted();
+                        await reserveMemoryFile(path);
+                    }
+                    else {
+                        // Recheck after syncing the temporary file in case an editor saved during validation.
+                        const latest = await readMemoryFile(path);
+                        if (latest === undefined)
+                            throw missingMemoryConflict();
+                        checkExpectedHash(previousSha256, sha256(latest));
+                    }
                     signal?.throwIfAborted();
                 });
             }
@@ -248,8 +257,34 @@ function checkExpectedHash(expectedSha256, currentSha256) {
 function sha256(value) {
     return createHash("sha256").update(value).digest("hex");
 }
+function missingMemoryConflict() {
+    return new Error("Memory conflict: MEMORY.md is missing. To save a new fact, call memory_curate with only fact.");
+}
+async function reserveMemoryFile(path) {
+    const file = await open(path, "wx", 0o600).catch((error) => {
+        if (error instanceof Error && "code" in error && error.code === "EEXIST") {
+            throw new Error("Memory conflict: MEMORY.md was created while saving. Read MEMORY.md again.");
+        }
+        throw error;
+    });
+    // An interrupted commit can leave an ordinary empty file that the next save can use.
+    // Close the handle before checking the destination so Windows can replace it.
+    const reserved = await file.stat({ bigint: true }).finally(() => file.close());
+    const latest = await lstat(path, { bigint: true }).catch((error) => {
+        if (isMissing(error))
+            return undefined;
+        throw error;
+    });
+    if (!reserved.isFile() || reserved.size !== 0n || reserved.nlink !== 1n ||
+        !latest?.isFile() || latest.size !== 0n || latest.nlink !== 1n ||
+        latest.dev !== reserved.dev || latest.ino !== reserved.ino || latest.birthtimeNs !== reserved.birthtimeNs ||
+        latest.mtimeNs !== reserved.mtimeNs || latest.ctimeNs !== reserved.ctimeNs) {
+        throw new Error("Memory conflict: the reserved MEMORY.md changed while saving. Read MEMORY.md again.");
+    }
+}
 async function readMemoryFile(path) {
-    await assertUnlinkedRegularFile(path);
+    if (!await unlinkedRegularFileExists(path))
+        return undefined;
     const flags = constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const file = await open(path, flags);
     try {
@@ -262,10 +297,17 @@ async function readMemoryFile(path) {
         await file.close();
     }
 }
-async function assertUnlinkedRegularFile(path) {
-    const metadata = await lstat(path);
+async function unlinkedRegularFileExists(path) {
+    const metadata = await lstat(path).catch((error) => {
+        if (isMissing(error))
+            return undefined;
+        throw error;
+    });
+    if (metadata === undefined)
+        return false;
     if (!metadata.isFile() || metadata.nlink > 1)
         throw new Error("Memory must use a regular, unlinked file");
+    return true;
 }
 async function ensureDailyDirectory(workspace, parts) {
     let path = workspace;

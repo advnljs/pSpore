@@ -35,9 +35,11 @@ test("Pi curates operation-specific entries from model arguments and new session
         return state?.status === "idle" && state.messages.at(-1)?.text === text;
       }, text);
     };
-    const submit = async (id: string, input: Record<string, unknown>, expectedError?: RegExp, sessionId = "main") => {
+    const submit = async (
+      id: string, input: Record<string, unknown>, expectedError?: RegExp, sessionId = "main", tool = "memory_curate",
+    ) => {
       await protocol.command("session.prompt", { text: `Maintain the fixture's durable memory (${id}).` }, { sessionId });
-      callCurate(await api.next(), id, input);
+      callTool(await api.next(), id, tool, input);
       const response = await api.next();
       await finish(response, `Curation request ${id} completed.`, sessionId);
       const session = await protocol.command<SessionView>("session.snapshot", {}, { sessionId });
@@ -154,6 +156,27 @@ test("Pi curates operation-specific entries from model arguments and new session
     assert.ok(request.includes(supplemental) && request.includes(oneFact));
     assert.ok(!request.includes(original) && !request.includes(corrected));
     await finish(finalInheritance, "Inherited the remaining archive path.", third.sessionId);
+
+    await rm(memoryPath);
+    const afterDeletion = await protocol.command<SessionView>("session.create", { title: "Open memory after deletion" });
+    await assert.rejects(rawMemory(), { code: "ENOENT" });
+    await submit("read-deleted", { path: "MEMORY.md" }, /ENOENT|no such file/i, afterDeletion.sessionId, "read");
+    const missingRequest = JSON.stringify(api.requests.at(-1));
+    assert.ok(!missingRequest.includes(supplemental) && !missingRequest.includes(oneFact));
+    await assert.rejects(rawMemory(), { code: "ENOENT" });
+
+    const newFact = "Trust the new review desk for publication decisions.";
+    const recreated = await submit("save-after-deletion", { fact: newFact }, undefined, afterDeletion.sessionId);
+    assert.equal(recreated?.added, 1);
+    await checkSource(recreated?.recordedIn, afterDeletion.sessionId, "save-after-deletion");
+    const newMemory = await rawMemory();
+    assert.ok(newMemory.includes(newFact) && !newMemory.includes(supplemental) && !newMemory.includes(oneFact));
+    const afterSave = await protocol.command<SessionView>("session.create", { title: "Read new memory" });
+    await protocol.command("session.prompt", { text: "Read the current publication preference." }, { sessionId: afterSave.sessionId });
+    const recreatedInheritance = await api.next();
+    const recreatedRequest = JSON.stringify(api.requests.at(-1));
+    assert.ok(recreatedRequest.includes(newFact) && !recreatedRequest.includes(supplemental) && !recreatedRequest.includes(oneFact));
+    await finish(recreatedInheritance, "Inherited the new publication preference.", afterSave.sessionId);
     await protocol.close();
     client = undefined;
     await currentDaemon.stop();
@@ -170,9 +193,9 @@ test("Pi curates operation-specific entries from model arguments and new session
   }
 });
 
-function callCurate(response: ServerResponse, id: string, input: Record<string, unknown>): void {
+function callTool(response: ServerResponse, id: string, name: string, input: Record<string, unknown>): void {
   response.write(`data: ${JSON.stringify({ id: "curation-fixture", object: "chat.completion.chunk", created: 0, model: "article-fixture",
     choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id, type: "function",
-      function: { name: "memory_curate", arguments: JSON.stringify(input) } }] }, finish_reason: null }] })}\n\n`);
+      function: { name, arguments: JSON.stringify(input) } }] }, finish_reason: null }] })}\n\n`);
   finishTool(response);
 }
