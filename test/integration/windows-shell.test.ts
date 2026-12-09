@@ -196,7 +196,9 @@ describe("native Windows shell", { skip: process.platform !== "win32" }, () => {
     assert.match(packed.stderr, /脚本 警告/);
 
     const batch = join(jobs, "merge parts.bat");
-    await writeFile(batch, "@echo off\r\necho first=%~1\r\necho second=%~2\r\necho count=%3\r\nexit /b 5\r\n", "utf8");
+    // Delayed expansion prints & and | literally; %~2 inside echo would run them.
+    await writeFile(batch, "@echo off\r\nsetlocal EnableDelayedExpansion\r\nset \"first=%~1\"\r\nset \"second=%~2\"\r\n"
+      + "echo first=!first!\r\necho second=!second!\r\necho count=%3\r\nexit /b 5\r\n", "utf8");
     const merged = await call({ interpreter: "host-shell", fallbackReason: reason, script: batch, args: [job, "a&b|c", ""] });
     assert.match(merged.shell, /cmd\.exe$/i);
     assert.equal(merged.exitCode, 5, merged.stderr);
