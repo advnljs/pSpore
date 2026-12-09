@@ -153,7 +153,7 @@ function curationResult(result, recordedIn) {
 function parseCurateEntries(entries, recordedIn) {
     return entries.map((entry, index) => {
         const { operation = "add", entryId, fact, sources: supplied, replaceSources, wholeEntryInstruction, edits, supplement } = entry;
-        const invalid = (message) => new Error(`memory_curate entries[${index}]: ${message}`);
+        const invalid = (message) => new Error(`Nothing was saved for this batch. memory_curate entries[${index}]. ${message}`);
         if (operation === "patch") {
             if (entryId === undefined || (!edits?.length && !supplement))
                 throw invalid("patch requires entryId and edits or supplement");

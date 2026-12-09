@@ -14,6 +14,48 @@ const roots: string[] = [];
 afterEach(async () => Promise.all(roots.splice(0).map(async (root) => rm(root, { recursive: true, force: true }))));
 
 describe("memory service", () => {
+  test("locates independent patch-source failures and keeps the authorized batch atomic", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    const header = "# Handwritten checklist\n";
+    const old = ["Use linen tabs for inspection.", "Label cartons in gray and choose short cords."];
+    const current = ["Use cotton tabs for inspection.", "Label cartons in black and choose long cords."];
+    const supplement = "For wide crates use a separate crossbar.";
+    await writeFile(path, header);
+    const memory = new MemoryService({ workspaceRoot: root });
+    await memory.curate(digest(header), old.map((fact) => ({ fact, sources: ["session:old"] })));
+    const initial = await readFile(path, "utf8");
+    const [firstId, secondId] = [...initial.matchAll(/pSpore-memory-entry:([a-f0-9]{64})/g)].map((match) => match[1]);
+    const tool = createMemoryTools("main", memory, () => ({ recording: "main@repair", text: `${current.join(" ")} ${supplement}` }))
+      .find(({ name }) => name === "memory_curate");
+    assert.ok(firstId && secondId && tool);
+    const send = (after: string, extra: string, sha = digest(initial)) => tool.execute("batch-repair", {
+      expectedSha256: sha,
+      entries: [
+        { operation: "patch", entryId: firstId, edits: [{ before: "linen", after: "cotton" }] },
+        { operation: "patch", entryId: secondId, edits: [{ before: "gray", after }, { before: "short", after: "long" }], supplement: extra },
+      ],
+    }, undefined, undefined, {} as never);
+
+    await assert.rejects(send("yellow", "a separate crossbar"), (error: Error) => {
+      assert.match(error.message, /Nothing was saved for this batch/);
+      assert.match(error.message, /entries\[1\]\.edits\[0\]\.after Copy each changed value/);
+      assert.match(error.message, /entries\[1\]\.supplement A supplement must be a complete statement/);
+      assert.doesNotMatch(error.message, /entries\[0\]|edits\[1\]|yellow|crossbar/);
+      return true;
+    });
+    await assert.rejects(send("yellow", "a separate crossbar", "0".repeat(64)), (error: Error) => {
+      assert.match(error.message, /Memory conflict/);
+      assert.doesNotMatch(error.message, /entries\[|Nothing was saved/);
+      return true;
+    });
+    assert.equal(await readFile(path, "utf8"), initial);
+    const saved = await send("black", supplement);
+    assert.equal((saved.details as { replaced: number }).replaced, 2);
+    const updated = await readFile(path, "utf8");
+    assert.ok(current.every((fact) => updated.includes(fact)) && updated.includes(supplement));
+  });
+
   test("narrows whole-entry patches for short facts with a verified, intact frame in one atomic batch", async () => {
     const root = await workspace();
     const path = join(root, "MEMORY.md");

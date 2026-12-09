@@ -8,6 +8,17 @@ export interface MemoryPatchEdit {
   after: string;
 }
 
+export class MemoryPatchEditError extends Error {
+  constructor(message: string, readonly editIndex?: number) { super(message); }
+}
+
+export class MemoryPatchSourceError extends Error {
+  constructor(readonly invalid: boolean, readonly fragments: readonly number[], readonly supplements: readonly number[]) {
+    super(invalid ? "Supply concise, single-line patch text copied from the current user, without credentials."
+      : "Copy each changed value from the current user's own words. A supplement must be a complete statement with its scope. Keep directions to the assistant out of the fact.");
+  }
+}
+
 export const MAX_MEMORY_PATCH_PARTS = 50;
 export const MAX_MEMORY_PATCH_TEXT = 2_000;
 const WORDS = new Intl.Segmenter(undefined, { granularity: "word" });
@@ -102,21 +113,21 @@ function factParts(text: string): string[] {
 
 export function applyMemoryPatch(fact: string, edits: readonly MemoryPatchEdit[], supplement: string | undefined): string {
   const boundaries = wordBoundaries(fact);
-  const ranges = edits.map(({ before, after }) => {
-    if (completeClauses(before).length > 1) throw new Error("Use separate exact fragments to edit different parts of an entry.");
+  const ranges = edits.map(({ before, after }, index) => {
+    if (completeClauses(before).length > 1) throw new MemoryPatchEditError("Use separate exact fragments to edit different parts of an entry.", index);
     const start = fact.indexOf(before);
     const end = start + before.length;
     if (!before || before.length > MAX_MEMORY_PATCH_TEXT || !boundaries.has(start) || !boundaries.has(end)
       || fact.indexOf(before, start + 1) >= 0) {
-      throw new Error("Each patch must identify one exact old fragment. Read MEMORY.md again and include more context if it repeats.");
+      throw new MemoryPatchEditError("Each patch must identify one exact old fragment. Read MEMORY.md again and include more context if it repeats.", index);
     }
-    return { start, end, after };
+    return { start, end, after, index };
   }).sort((a, b) => a.start - b.start);
   let previousEnd = 0;
   let remaining = "";
   let updated = "";
-  for (const { start, end, after } of ranges) {
-    if (start < previousEnd) throw new Error("Old fragments in one patch must not overlap.");
+  for (const { start, end, after, index } of ranges) {
+    if (start < previousEnd) throw new MemoryPatchEditError("Old fragments in one patch must not overlap.", index);
     const unchanged = fact.slice(previousEnd, start);
     remaining += unchanged;
     updated += unchanged + after;
@@ -124,7 +135,8 @@ export function applyMemoryPatch(fact: string, edits: readonly MemoryPatchEdit[]
   }
   const tail = fact.slice(previousEnd);
   if (ranges.length && !/[\p{L}\p{N}]/u.test(remaining + tail)) {
-    throw new Error("A patch must preserve part of the existing fact. Put only the exact old value from MEMORY.md in edits.before and the user's new value in edits.after. Use replace only for an explicit whole-entry replacement.");
+    throw new MemoryPatchEditError("A patch must preserve part of the existing fact. Put only the exact old value from MEMORY.md in edits.before and the user's new value in edits.after. Use replace only for an explicit whole-entry replacement.",
+      edits.length === 1 ? 0 : undefined);
   }
   updated += tail;
   if (supplement && !updated.endsWith(` ${supplement}`) && !completeClauses(updated).includes(supplement)) {
@@ -138,12 +150,14 @@ export async function verifyMemoryPatchSource(input: string, fragments: readonly
   signal?.throwIfAborted();
   const values = new Set(fragments);
   const clauses = new Set(supplements);
+  const invalid = new Set<string>();
   for (const proposed of [...values, ...clauses]) {
     if (!proposed.trim() || proposed.length > MAX_MEMORY_PATCH_TEXT || proposed !== proposed.trim() || /[\r\n\u0085\u2028\u2029]/u.test(proposed)
       || filterMemoryText(proposed) !== proposed) {
-      throw new Error("Supply concise, single-line patch text copied from the current user, without credentials.");
+      invalid.add(proposed);
     }
   }
+  if (invalid.size) throw new MemoryPatchSourceError(true, indexesOf(fragments, invalid), indexesOf(supplements, invalid));
   let examined = 0;
   for (const paragraph of userProse(input)) {
     for (const clause of completeClauses(paragraph)) {
@@ -155,8 +169,12 @@ export async function verifyMemoryPatchSource(input: string, fragments: readonly
   }
   signal?.throwIfAborted();
   if (values.size || clauses.size) {
-    throw new Error("Copy each changed value from the current user's own words. A supplement must be a complete statement with its scope. Keep directions to the assistant out of the fact.");
+    throw new MemoryPatchSourceError(false, indexesOf(fragments, values), indexesOf(supplements, clauses));
   }
+}
+
+function indexesOf(parts: readonly string[], missing: ReadonlySet<string>): number[] {
+  return parts.flatMap((part, index) => missing.has(part) ? [index] : []);
 }
 
 function completeClauses(text: string): string[] {

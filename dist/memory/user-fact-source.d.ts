@@ -3,6 +3,8 @@ export interface UserFactSource {
     readonly recording: string;
     readonly text: string;
 }
+export declare class UserFactSourceError extends Error {
+}
 export declare const QUOTED_SPAN: RegExp;
 /** Compare complete prose units and write the matching user wording, preserving its scope and language. */
 export declare function verifyUserFact(source: UserFactSource, fact: string): string;

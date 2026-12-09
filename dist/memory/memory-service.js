@@ -7,15 +7,17 @@ import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js
 import { atomicWriteFile } from "../storage/atomic.js";
 import { PinnedContextLoader } from "./context-loader.js";
 import { inspectMemory, normalizeFactForDedup } from "./curated-memory.js";
-import { applyMemoryPatch, MAX_MEMORY_PATCH_PARTS, mayContainMultipleFacts, narrowWholeEntryEdit, preservesFactStructure } from "./curated-memory-patch.js";
+import { applyMemoryPatch, MAX_MEMORY_PATCH_PARTS, mayContainMultipleFacts, MemoryPatchEditError, MemoryPatchSourceError, narrowWholeEntryEdit, preservesFactStructure } from "./curated-memory-patch.js";
 import { GLOBAL_MEMORY_FILE } from "./memory-paths.js";
 import { filterMemoryText, splitMemoryLines } from "./memory-privacy.js";
+import { UserFactSourceError } from "./user-fact-source.js";
 export const ENTRY_ID_PATTERN = "^[a-f0-9]{64}$";
 export const SOURCE_REFERENCE_PATTERN = "^(?:session|run|file):[A-Za-z0-9._/:@-]{1,240}$";
 const ENTRY_ID = new RegExp(ENTRY_ID_PATTERN);
 const SOURCE_REFERENCE = new RegExp(SOURCE_REFERENCE_PATTERN);
 const SENSITIVE_SOURCE_PATH = /(?:^|[/:])(?:\.env(?:\.[^/]*)?|credentials?|secrets?|\.ssh|\.gnupg)(?:\/|$)|\.(?:pem|key|p12|pfx)$/i;
 const MANAGED_MARKER = /pSpore-memory-entry:([a-f0-9]{64})/g;
+const MAX_CURATION_ISSUES = 6;
 export class MemoryService {
     #workspaceRoot;
     #pinnedContext;
@@ -171,10 +173,32 @@ async function curateEntries(current, entries, singleAddition, recordedIn, verif
         }
         if (!recordedIn || !verifyFact?.verifyPatch)
             throw new Error("A memory patch needs the current user's direct request.");
-        await verifyFact.verifyPatch(fragments, supplements);
+        try {
+            await verifyFact.verifyPatch(fragments, supplements);
+        }
+        catch (error) {
+            if (!(error instanceof MemoryPatchSourceError))
+                throw error;
+            const fragmentFields = [];
+            const supplementFields = [];
+            for (const [index, entry] of entries.entries()) {
+                if (entry.operation !== "patch")
+                    continue;
+                for (const [edit] of entry.edits.entries())
+                    fragmentFields.push(`entries[${index}].edits[${edit}].after`);
+                if (entry.supplement !== undefined)
+                    supplementFields.push(`entries[${index}].supplement`);
+            }
+            const changedValue = error.invalid ? error.message : "Copy each changed value from the current user's own words.";
+            const supplement = error.invalid ? error.message : "A supplement must be a complete statement with its scope.";
+            throw curationRejected([
+                ...error.fragments.map((index) => `${fragmentFields[index]} ${changedValue}`),
+                ...error.supplements.map((index) => `${supplementFields[index]} ${supplement}`),
+            ]);
+        }
     }
     let candidates;
-    const verify = verifyFact && ((fact) => {
+    const verify = verifyFact && (async (fact, field) => {
         candidates ??= entries.flatMap((entry) => {
             if (entry.operation === "remove")
                 return [];
@@ -190,7 +214,14 @@ async function curateEntries(current, entries, singleAddition, recordedIn, verif
                 ? [text, ...(entry.wholeEntryInstruction === undefined ? [] : [entry.wholeEntryInstruction])]
                 : [];
         });
-        return verifyFact(fact, candidates.length > 1 ? candidates : undefined);
+        try {
+            return await verifyFact(fact, candidates.length > 1 ? candidates : undefined);
+        }
+        catch (error) {
+            if (!(error instanceof UserFactSourceError))
+                throw error;
+            throw curationRejected([`${field} ${error.message}`]);
+        }
     });
     const edits = new Map();
     const additions = [];
@@ -198,10 +229,11 @@ async function curateEntries(current, entries, singleAddition, recordedIn, verif
     let replaced = 0;
     let removed = 0;
     let replacedFact = false;
-    for (const entry of entries) {
+    for (const [index, entry] of entries.entries()) {
+        const field = `entries[${index}]`;
         if (entry.operation === undefined || entry.operation === "add") {
             const proposed = validateCuratedFact(entry.fact, singleAddition);
-            const fact = verify ? validateCuratedFact(await verify(proposed)) : proposed;
+            const fact = verify ? validateCuratedFact(await verify(proposed, `${field}.fact`)) : proposed;
             additions.push({ fact, sources: validateMemorySources(entry.sources) });
             continue;
         }
@@ -223,8 +255,18 @@ async function curateEntries(current, entries, singleAddition, recordedIn, verif
             if (entry.operation === "patch") {
                 const normalized = normalizedPatches.get(entry);
                 if (normalized && verify)
-                    await verify(normalized.fullStatement);
-                fact = validateCuratedFact(applyMemoryPatch(target.fact, normalized ? [normalized.edit] : entry.edits, entry.supplement));
+                    await verify(normalized.fullStatement, `${field}.edits[0].after`);
+                let patched;
+                try {
+                    patched = applyMemoryPatch(target.fact, normalized ? [normalized.edit] : entry.edits, entry.supplement);
+                }
+                catch (error) {
+                    if (!(error instanceof MemoryPatchEditError))
+                        throw error;
+                    const fragment = error.editIndex === undefined ? ".edits" : `.edits[${error.editIndex}].before`;
+                    throw curationRejected([`${field}${fragment} ${error.message}`]);
+                }
+                fact = validateCuratedFact(patched);
                 supplied = validateMemorySources(recordedIn ? [recordedIn] : []);
             }
             else {
@@ -235,9 +277,9 @@ async function curateEntries(current, entries, singleAddition, recordedIn, verif
                     if (!instruction || proposed.includes(instruction) || instruction.includes(proposed)) {
                         throw new Error("A whole replacement could discard other saved facts. Use patch for local changes. If the user expressly replaces the whole entry, copy that separate request in wholeEntryInstruction.");
                     }
-                    await verify(instruction);
+                    await verify(instruction, `${field}.wholeEntryInstruction`);
                 }
-                fact = verify && proposed !== target.fact ? validateCuratedFact(await verify(proposed)) : proposed;
+                fact = verify && proposed !== target.fact ? validateCuratedFact(await verify(proposed, `${field}.fact`)) : proposed;
                 supplied = validateMemorySources(entry.sources);
                 replaceSources = entry.replaceSources ?? false;
             }
@@ -302,6 +344,12 @@ async function curateEntries(current, entries, singleAddition, recordedIn, verif
         content = prefix + spacing + heading + additionsText.join(eol) + eol + (suffix ? eol + suffix : "");
     }
     return { content, added: additionsText.length, replaced, removed, replacedFact };
+}
+function curationRejected(issues) {
+    const visible = issues.slice(0, MAX_CURATION_ISSUES);
+    const remaining = issues.length - visible.length;
+    return new Error(["Nothing was saved for this batch. Correct the listed fields and retry the same batch.",
+        ...visible, ...(remaining ? [`${remaining} more fields failed this validation.`] : [])].join("\n"));
 }
 function formatEntry(fact, sources, id, eol) {
     return `- ${fact} _(sources: ${sources.map((source) => `\`${source}\``).join(", ")})_${eol}  <!-- pSpore-memory-entry:${id} -->`;

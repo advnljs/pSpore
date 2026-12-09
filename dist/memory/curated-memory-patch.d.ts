@@ -2,6 +2,16 @@ export interface MemoryPatchEdit {
     before: string;
     after: string;
 }
+export declare class MemoryPatchEditError extends Error {
+    readonly editIndex?: number | undefined;
+    constructor(message: string, editIndex?: number | undefined);
+}
+export declare class MemoryPatchSourceError extends Error {
+    readonly invalid: boolean;
+    readonly fragments: readonly number[];
+    readonly supplements: readonly number[];
+    constructor(invalid: boolean, fragments: readonly number[], supplements: readonly number[]);
+}
 export declare const MAX_MEMORY_PATCH_PARTS = 50;
 export declare const MAX_MEMORY_PATCH_TEXT = 2000;
 export declare function mayContainMultipleFacts(fact: string): boolean;

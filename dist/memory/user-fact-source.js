@@ -1,6 +1,8 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { filterMemoryText, MEMORY_REDACTION, splitMemoryLines } from "./memory-privacy.js";
 import { REMEMBER_FACT_MAX_LENGTH } from "./remember-intent.js";
+export class UserFactSourceError extends Error {
+}
 const COPY_SOURCE = "Copy a complete fact in the current user's own words and original language, with its stated scope.";
 const SOURCE_REQUIRED = `${COPY_SOURCE} For a reference or proposal, ask the user to state the exact fact and future-session use, or keep it in this session.`;
 const BOUNDARIES_REQUIRED = "To select original text by start and end, use exact opening and closing words of the whole current user statement, including its scope and final punctuation. This option accepts one standalone, unquoted sentence. Otherwise copy a complete standalone fact or ask the user for one.";
@@ -52,7 +54,7 @@ export function selectUserFact(source, selection) {
 }
 function completeFactError(input, wanted) {
     const hint = userFactCompletionHint(input, wanted);
-    return new Error(hint ? `${COPY_SOURCE} ${hint}` : SOURCE_REQUIRED);
+    return new UserFactSourceError(hint ? `${COPY_SOURCE} ${hint}` : SOURCE_REQUIRED);
 }
 /** Give a location only. The omitted words may qualify or negate the submitted words. */
 function userFactCompletionHint(input, wanted) {
