@@ -1,5 +1,11 @@
 # Module: Electron Desktop
 
+## 会话行「新建子 Agent」与上下文窗口标签（0.1.77）
+
+- 侧栏底部的 `#agent-compose-toggle` 与内嵌表单已删除。`createSessionActions` 在重命名前加 `.session-spawn`（`uiIcon("spawn")`），点击 `openAgentCompose(sessionId)` 打开 `#agent-compose-dialog`（显示「父会话：名称」，表单仍为 `#spawn-form`/`#spawn-objective`），`submitAgentCompose` 发送 `{ action: "agent.spawn", objective, parentId: 该行会话 }`。行内有四个按钮，悬停时 `.session-item` 右侧留 118px。
+- `#context-window-button`（会话标题区，模型名之后）显示「窗口 {formatTokens(context.window)}」，有上限时加 `.capped`；点击打开 `#context-window-dialog`，目标是所选会话的根（子任务视图编辑其根会话）。保存时前端先按 32768 至模型窗口校验，再发 `session.context-window`；「跟随模型」发 `tokens: null`。IPC 解码见 `src/desktop/ipc-contract.ts`，快照校验允许 `rootSession.contextWindow` 和 `context.modelWindow`。
+- 回归：`test/desktop/child-sessions.mjs` 断言无全局按钮、行操作 4 个 SVG、行内新建对话框派发的父 id、上下文窗口超出模型窗口时报错、保存后标签显示上限；截图 07–09。
+
 ## emoji 字体与界面 SVG 标记（0.1.76）
 
 - `src/desktop/assets/fonts/twemoji.woff2`：`twemoji-colr-font` 15.0.3（Mozilla twemoji-colr 构建的 COLR/CPAL Twemoji，Emoji 15.0），许可证与署名在同目录 `TWEMOJI-LICENSE.md`（字体 OFL-1.1，图形 CC-BY 4.0）。`scripts/copy-desktop-assets.mjs` 复制到 `dist/desktop/assets/fonts/`，随 `dist/**/*` 进 app.asar，因此 overlay 也携带。

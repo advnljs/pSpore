@@ -1,5 +1,11 @@
 # Module: Automation and Agents
 
+## 根会话免审批派发与会话级上下文窗口（0.1.77）
+
+- `PolicyEngine.#classify` 的 `agent_spawn`：请求没有 `jobId`/`runId` 且 `agentPath` 长度 ≤ 1（用户正在使用的根会话）时 `riskReasons` 为空，`ask_risky` 下直接允许；子任务（`agentPath` 含父级）、定时任务和运行仍带风险原因而请求审批。`agent.spawn` 仍属于 `MUTATING_CAPABILITIES`，所以 `ask_all` 仍询问，显式规则与 `deny` 优先。测试：`test/unit/host-policy-interfaces.test.ts`、`test/integration/agent-fork.test.ts`（不再出现 spawn 审批）。
+- `agent_spawn` 工具加 `promptSnippet` 和两条 `promptGuidelines`：可独立并行的部分逐个派出并继续手头工作；小的、顺序的或紧耦合的工作留在本会话，结果稍后以消息到达，不空等。
+- `AgentManager.rootIdForSession(sessionId)`：子任务会话所属的根 id，其他会话返回 undefined；Daemon 用它让子任务沿用根会话的上下文窗口上限。
+
 ## 2026-12-08 子任务独立会话与结果回送（0.1.76）
 
 - `AgentRecord.origin`：`agent.spawn` 命令写 `user`，`agent_spawn` 工具写 `agent`，旧记录缺省按 `agent`。`#finish` 只在 `origin !== "user"` 时把结果发回父会话。

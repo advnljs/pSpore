@@ -1,5 +1,26 @@
 # Overall Progress
 
+## 2026-12-09 CST — 0.1.77 源码：根会话免审批派发、会话行新建子 Agent、会话级上下文窗口
+
+- 阶段目标：用户要求主会话可自动派发子 Agent、新建子 Agent 按钮移到每个会话、每个会话可自定义上下文窗口（选项确认见 `specs.md`）。
+- 完成内容：
+  - 策略：用户正在使用的根会话调用 `agent_spawn` 不再审批，子任务、定时任务和运行仍审批；`agent_spawn` 增加主动并行派发的模型指引。
+  - 桌面：删除侧栏全局按钮；每个根会话行增加「新建子 Agent」，打开写明父会话的对话框。
+  - 上下文窗口：根会话目录保存可选上限（32768–10000000），命令 `session.context-window`；有效窗口取上限与模型窗口的较小值，同时用于上下文显示和自动压缩阈值；子任务沿用根会话上限。入口有桌面「窗口」标签、TUI `/window`、CLI `session window`。
+  - 文档：README 中英文。版本升为 0.1.77，重新生成 `dist/`。
+- 修改文件：`src/policy/policy.ts`、`src/agents/agent-tools.ts`、`src/agents/agent-manager.ts`、`src/application/agent-application.ts`、`src/daemon/daemon.ts`、`src/pi/pi-runtime-adapter.ts`、`src/sessions/session-catalog.ts`、`src/settings/compaction-settings.ts`、`src/domain/runtime.ts`、`src/desktop/{ipc-contract,validation}.ts`、`src/desktop/renderer/{index.html,renderer.ts,icons.ts,styles.css,messages-en.ts}`、`src/cli/main.ts`、`src/ui/tui/{commands,tui-app}.ts`。测试：`test/unit/{host-policy-interfaces,session-catalog,desktop-ipc-validation}.test.ts`、`test/integration/{agent-fork,session-context-window}.test.ts`、`test/desktop/child-sessions.mjs`。
+- 验证（macOS 本地）：类型检查和构建通过；i18n、策略、目录、IPC 解码的定向单元测试通过。单元测试全量 344 项中 8 项失败，全部是既有的 macOS 平台差异（`/private/var` 路径、`/proc`），与本次改动无关。真实 Daemon 集成测试需要 Linux，交给验证分支 `claude/desktop-verify-077` 的 CI。
+- 当前状态：功能提交 `9d79bb5`（`claude/fork-subagents`），Linux 验证运行中。
+
+## 2026-12-09 CST — 0.1.76 GitHub Release 公开；npm 待补发
+
+- 正式标签 `v0.1.76` 指向 `3499c57`。主分支 CI 通过：[运行 48216611434](https://github.com/advnljs/pSpore/actions/runs/48216611434)。验证分支 `7271c39` 上，Linux 桌面三次重复全部通过（含完整 Electron 冒烟），Windows 脚本集成测试 0 跳过。
+- GitHub Release 于 2026-12-09 03:08:44 UTC 公开，共 16 个资产，各包摘要与 `.sha256` 一致，overlay 内含 `twemoji.woff2`。 [Release 运行](https://github.com/advnljs/pSpore/actions/runs/48217570042)
+- npm 候选 `p-spore-0.1.76.tgz`（SHA-256 `5db5f34d583fd05b874f7495786b1d767dc85e9a359803cc6c3fdbb2516aa806`）已通过 Linux 全新 prefix 双 CLI 与隔离 Daemon 验证。 [候选验证](https://github.com/advnljs/pSpore/actions/runs/48216674972)
+- npm 网页登录两次超时（未在浏览器完成授权），**0.1.76 尚未发布到 npm**。计划在 0.1.77 构建验证后一次授权，依次发布 0.1.76 和 0.1.77。
+- 用户 Linux 机器的诊断报告：机器仍运行 0.1.73，GPU 进程失败，界面靠软件渲染，桌面为 2K。这与 0.1.76 修复的慢帧透明问题一致。emoji 缺失的原因是系统没有彩色 emoji 字体，0.1.76 已内置字体。384 行 daemon is not connected 来自断连期间的派发；切换会话本身不派发命令，所以不是空白的直接原因。
+
+
 ## 2026-12-08 10:00 CST — 0.1.75 公开发布并完成实装（含补发 npm 0.1.74）
 
 - 正式标签 `v0.1.75` 指向 `d3c6845`（PR advnljs/pSpore#3 随 `main` 快进合并）。PR 的 Linux CI：`npm run check` 496 项中 482 通过、0 失败、14 项按环境跳过，提交的 `dist/` 与构建一致。Release 首次运行时 ARM64 包的 Electron 冒烟在 `test/desktop/task-controls.mjs` 等待菜单焦点超时；该脚本使用渲染层假数据，不经过子任务 fork 逻辑，同一提交在 `main` 的 ARM64 打包成功，重跑失败作业后通过。GitHub Release 于 01:43 UTC 公开，16 个资产中 8 个包的 GitHub 摘要与各自 `.sha256` 一致。 [Release 运行](https://github.com/advnljs/pSpore/actions/runs/47962968399)

@@ -1,5 +1,10 @@
 # Architecture
 
+## 2026-12-09 会话级上下文窗口与根会话免审批派发（0.1.77）
+
+- 根会话目录记录新增可选 `contextWindow`（`session-catalog.json`，旧文件无此字段照常读取；越界值拒绝加载）。命令 `session.context-window`（payload `{ tokens: number | null }`）写入并刷新该根会话及其子任务的快照。Pi 适配器通过 `sessionContextWindow(sessionId)` 回调取上限，有效窗口 = min(上限, 模型窗口)，同时用于 `context.window` 和自动压缩阈值 `min(trigger, window − reserve)`；上限小于模型窗口时快照附带 `context.modelWindow`。客户端：桌面「窗口」标签、TUI `/window`、CLI `session window`。
+- 策略层把「用户正在使用的根会话派发子任务」视为无风险能力调用，其余派发路径不变。
+
 ## 2026-12-09 Windows 脚本回退与桌面自带 emoji 字体（0.1.76）
 
 - Windows 模型 shell 仍默认 Node；`host-shell` 增加「本机已有脚本 + 独立参数」入口，审批显示调用、执行走带拒绝报告的启动器，执行策略由 Windows 决定。能力标记 `windows.script-fallback.v1` 让旧 Agent 提示升级。
