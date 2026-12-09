@@ -73,7 +73,7 @@ export class SessionWorkingMemory {
             readIssues.push(NOTES);
         if (progress.status === "rejected" || (progressFile && !progressFile.decoded))
             readIssues.push(PROGRESS);
-        const current = progressFile?.decoded ? viewProgress(progressFile, true) : undefined;
+        const current = progressFile?.decoded ? viewProgress(progressFile) : undefined;
         // Read the marker after progress. A tool replacing an empty progress file
         // saves the marker before making the replacement visible.
         let progressClearRevision;
@@ -338,7 +338,7 @@ export function boundCheckpointContext(checkpoint, label, reserveEvidence) {
 export function boundEvidenceContext(excerpts) {
     return boundMemory(excerpts, EVIDENCE_BUDGET);
 }
-function viewProgress(file, combined = false) {
+function viewProgress(file) {
     if (!file)
         return { revision: "new", text: "" };
     const decoded = file.decoded;
@@ -367,9 +367,7 @@ function viewProgress(file, combined = false) {
     const tail = facts ? label + facts : "";
     const milestones = visible([...sanitized.slice(0, begin), ...sanitized.slice(end + 1)]);
     const text = boundMemory(milestones, remainingBudget(PROGRESS_BUDGET, tail));
-    return combined
-        ? { ...metadata, text: (text + tail).trim() }
-        : { ...metadata, text, ...(facts ? { facts } : {}) };
+    return { ...metadata, text, ...(facts ? { facts } : {}) };
 }
 function writableFactSection(original) {
     const section = inspectProgressSections(original);

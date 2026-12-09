@@ -41,6 +41,8 @@ test("progress updates extend complete model requests with bounded, revocable st
       }, answer);
     };
     const progress = (messages: WireMessage[]) => messages.map(wireText).filter((text) => /Working checkpoint \(revision .*\) · progress\.md/.test(text));
+    const references = (messages: WireMessage[]) => messages.map(wireText)
+      .filter((text) => text.startsWith("Saved session references · progress.md"));
     const tool = async (response: ServerResponse, id: string, input: Record<string, unknown>) => {
       response.write(`data: ${JSON.stringify({ id: "progress-prefix-fixture", object: "chat.completion.chunk", created: 0, model: "article-fixture",
         choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id, type: "function",
@@ -61,6 +63,15 @@ test("progress updates extend complete model requests with bounded, revocable st
       await prompt(`${chapter}. ${"Retain the observed test readings. ".repeat(130)}`);
       await finish(await api.next(), `${chapter} complete.`);
     }
+    const sessionFile = daemon!.kernel.snapshot().sessions["main"]?.sessionFile;
+    assert.ok(sessionFile);
+    const memory = await SessionWorkingMemory.forTranscript(sessionFile, paths.sessions);
+    const stableRole = "Engineering owns the pressure review for the silver housing.";
+    const otherRole = "Facilities schedules the inspection for the brass casing.";
+    const historicalStatus = "Rail calibration and pressure test are pending.";
+    let expectedCurrent = "Rail calibration is complete. Only the pressure test is pending.";
+    const initial = await memory.replaceProgress("new", expectedCurrent);
+    const stored = await memory.replaceProgressFacts(initial.revision, `- ${historicalStatus}\n- ${stableRole}\n- ${otherRole}`);
     let compacted = false;
     let seen = api.requests.length;
     const compact = client!.command("session.compact", {}, { sessionId: "main" });
@@ -69,15 +80,15 @@ test("progress updates extend complete model requests with bounded, revocable st
       await waitFor(() => compacted || api.requests.length > seen, "compaction");
       if (!compacted) {
         const summary = await api.next();
+        const input = request().map(wireText).join("\n");
+        assert.ok(!input.includes(historicalStatus), "native compaction does not copy the facts projection");
+        assert.match(input, /Use the latest evidenced stage for current progress/);
         textChunk(summary, "The retained summary records a completed mechanical survey.");
         finishCompletion(summary);
         seen += 1;
       }
     }
     await compact;
-    const sessionFile = daemon!.kernel.snapshot().sessions["main"]?.sessionFile;
-    assert.ok(sessionFile);
-    const memory = await SessionWorkingMemory.forTranscript(sessionFile, paths.sessions);
     const notes = "Correction: use panel C for the layout.";
     await writeFile(join(memory.directory, "notes.md"), notes);
 
@@ -85,9 +96,8 @@ test("progress updates extend complete model requests with bounded, revocable st
     let previousFirst: WireMessage[] | undefined;
     let previousStableHistory: WireMessage[] | undefined;
     let previousToolIds: ReadonlySet<string> = new Set();
-    let previousRevision = "new";
-    let expectedCurrent = "";
-    let expectedFacts: string | undefined;
+    let previousRevision = stored.revision;
+    let expectedFacts = stored.facts;
     for (const round of [1, 2, 3, 4]) {
       if (round === 4) {
         await client!.close();
@@ -100,17 +110,21 @@ test("progress updates extend complete model requests with bounded, revocable st
       const first = await api.next();
       const firstRequest = request();
       const snapshots = progress(firstRequest);
+      const firstReferences = references(firstRequest);
       assert.equal(wireText(firstRequest.at(-1)!), user);
       assert.ok(firstRequest.some((message) => wireText(message).includes("retained summary records")));
       assert.ok(firstRequest.some((message) => wireText(message).startsWith("User-maintained notes") && wireText(message).includes(notes)));
-      if (previousRevision === "new") assert.deepEqual(snapshots, []);
-      else {
-        if (round === 4) assert.equal(snapshots.length, 1, "restart loads current progress without restoring the old projections");
-        const latest = snapshots.at(-1)!;
-        assert.ok(latest.includes(expectedCurrent));
-        assert.ok(latest.includes(previousRevision));
-        assert.match(latest, /direct corrections and user-maintained notes priority/);
-      }
+      if (round === 4) assert.equal(snapshots.length, 1, "restart loads current progress without restoring the old projections");
+      const latestAtStart = snapshots.at(-1)!;
+      assert.ok(latestAtStart.includes(expectedCurrent));
+      assert.ok(latestAtStart.includes(previousRevision));
+      assert.ok(!latestAtStart.includes(historicalStatus));
+      assert.match(latestAtStart, /current milestones and newer verified evidence over older statuses in saved references/);
+      assert.match(latestAtStart, /direct corrections and user-maintained notes priority/);
+      assert.equal(firstReferences.filter((text) => text.includes(stableRole) && text.includes(otherRole)).length, 1);
+      assert.equal(firstReferences.filter((text) => text.includes(historicalStatus)).length, 1);
+      assert.match(firstReferences[0]!, /Stored in this session's progress\.md\. This file does not store the original author or date per entry/);
+      assert.match(firstReferences[0]!, /Keep each entity paired with its stated role/);
       if (previousFirst && round !== 4) {
         const prefix = commonPrefix(previousFirst, firstRequest);
         assert.equal(prefix, previousFirst.length);
@@ -122,13 +136,15 @@ test("progress updates extend complete model requests with bounded, revocable st
       }
       previousFirst = firstRequest;
 
-      const before = await tool(first, `read-${round}`, { action: "read" });
-      assert.equal(before.result.revision, previousRevision);
-      assert.equal(before.result.text, expectedCurrent);
-      assert.equal(before.result.facts, expectedFacts);
-      assert.equal(commonPrefix(firstRequest, before.messages), firstRequest.length);
+      const before = round === 2 ? undefined : await tool(first, `read-${round}`, { action: "read" });
+      if (before) {
+        assert.equal(before.result.revision, previousRevision);
+        assert.equal(before.result.text, expectedCurrent);
+        assert.equal(before.result.facts, expectedFacts);
+        assert.equal(commonPrefix(firstRequest, before.messages), firstRequest.length);
+      }
       const replacement = `Stage ${round} now awaits alignment.`;
-      const changed = await tool(before.next, `replace-${round}`, { action: "replace", revision: previousRevision, text: replacement });
+      const changed = await tool(before?.next ?? first, `replace-${round}`, { action: "replace", revision: previousRevision, text: replacement });
       const nextRevision = changed.result.revision;
       assert.notEqual(nextRevision, previousRevision);
       const latest = progress(changed.messages).at(-1)!;
@@ -138,19 +154,23 @@ test("progress updates extend complete model requests with bounded, revocable st
       assert.ok(changed.result.updatedAt && latest.includes(changed.result.updatedAt));
       assert.match(latest, /The newest progress revision in message order supersedes earlier snapshots/);
       if (expectedCurrent) assert.ok(!latest.includes(expectedCurrent));
-      if (expectedFacts) assert.ok(latest.includes(expectedFacts));
-      const firstChanged = commonPrefix(before.messages, changed.messages);
-      assert.equal(firstChanged, before.messages.length);
-      prefixes.push(`round ${round} changed write: ${firstChanged}/${before.messages.length} messages, ${prefixBytes(before.messages, firstChanged)} bytes`);
-      assert.deepEqual(changed.messages.find((message) => message.tool_call_id === `read-${round}`), before.output);
-      const fact = `The drop gauge for stage ${round} was verified.`;
+      assert.deepEqual(references(changed.messages), firstReferences);
+      const priorRequest = before?.messages ?? firstRequest;
+      const firstChanged = commonPrefix(priorRequest, changed.messages);
+      assert.equal(firstChanged, priorRequest.length);
+      prefixes.push(`round ${round} changed write: ${firstChanged}/${priorRequest.length} messages, ${prefixBytes(priorRequest, firstChanged)} bytes`);
+      if (before) assert.deepEqual(changed.messages.find((message) => message.tool_call_id === `read-${round}`), before.output);
+      const fact = `The gauge at station ${round} has a 25 mm travel limit.`;
       const appended = await tool(changed.next, `append-${round}`, { action: "append", text: fact });
       assert.equal(appended.result.added, true);
       assert.equal(commonPrefix(changed.messages, appended.messages), changed.messages.length);
       const appendedProgress = progress(appended.messages).at(-1)!;
       assert.equal(progress(appended.messages).length, snapshots.length + 2);
-      assert.ok(appendedProgress.includes(fact));
-      assert.match(appendedProgress, /## Confirmed session facts/);
+      assert.ok(!appendedProgress.includes(fact));
+      const appendedReferences = references(appended.messages);
+      assert.deepEqual(appendedReferences.slice(0, -1), firstReferences);
+      assert.ok(appendedReferences.at(-1)?.includes(fact));
+      assert.ok(!appendedReferences.at(-1)?.includes(stableRole));
       assert.ok(appendedProgress.includes(replacement));
       assert.ok(appendedProgress.includes(appended.result.revision));
       assert.ok(!appendedProgress.includes(nextRevision));
@@ -158,28 +178,46 @@ test("progress updates extend complete model requests with bounded, revocable st
       const after = await tool(appended.next, `verify-${round}`, { action: "read" });
       assert.equal(commonPrefix(appended.messages, after.messages), appended.messages.length);
       assert.equal(after.result.text, replacement);
-      assert.match(after.result.facts ?? "", new RegExp(`drop gauge for stage ${round}`));
+      assert.ok(after.result.facts?.includes(fact));
+      assert.deepEqual(references(after.messages), appendedReferences);
       assert.equal(after.result.revision, appended.result.revision);
       previousRevision = after.result.revision;
       expectedCurrent = after.result.text ?? "";
       expectedFacts = after.result.facts;
-      const toolIds = new Set([`read-${round}`, `replace-${round}`, `append-${round}`, `verify-${round}`]);
+      const toolIds = new Set([`replace-${round}`, `append-${round}`, `verify-${round}`]);
+      if (before) toolIds.add(`read-${round}`);
       assert.equal(after.messages.filter((message) => isRoundToolMessage(message, toolIds)).length, toolIds.size * 2);
       previousToolIds = toolIds;
       previousStableHistory = after.messages.filter((message) => !isRoundToolMessage(message, toolIds));
       prefixes.push(`round ${round} unchanged read: ${appended.messages.length}/${appended.messages.length} messages, ${prefixBytes(appended.messages, appended.messages.length)} bytes`);
       await finish(after.next, `Workshop update ${round} finished.`);
     }
-    assert.ok((await readFile(join(memory.directory, "progress.md"), "utf8")).includes("verified."));
+    const progressPath = join(memory.directory, "progress.md");
+    const priorFile = await readFile(progressPath, "utf8");
+    assert.match(priorFile, /## Confirmed session facts/);
+    const priorMilestone = expectedCurrent;
+    expectedCurrent = "Manual update: alignment is complete and the final measurements are ready.";
+    await writeFile(progressPath, priorFile.replace(priorMilestone, expectedCurrent));
+    await prompt("Continue from the editor's latest progress.");
+    const manuallyUpdated = await api.next();
+    const manualProgress = progress(request());
+    assert.equal(manualProgress.length, 1);
+    assert.ok(manualProgress[0]!.includes(expectedCurrent));
+    assert.ok(!manualProgress[0]!.includes(priorMilestone));
+    assert.equal(references(request()).filter((text) => text.includes(stableRole)).length, 1);
+    previousRevision = (await memory.readProgress()).revision;
+    await finish(manuallyUpdated, "Used the current measurements.");
 
     await prompt("Correct the inspection fact in the working checkpoint.");
-    const correctedFact = "Only the mounting clamp is verified.";
+    const correctedFact = "The mounting clamp uses a coarse thread.";
     const corrected = await tool(await api.next(), "correct-facts", {
-      action: "replace_facts", revision: previousRevision, text: `- ${correctedFact}`,
+      action: "replace_facts", revision: previousRevision, text: `- ${stableRole}\n- ${otherRole}\n- ${correctedFact}`,
     });
     assert.equal(progress(corrected.messages).length, 1);
-    assert.ok(progress(corrected.messages)[0]!.includes(correctedFact));
-    assert.ok(expectedFacts && !corrected.messages.some((message) => wireText(message).includes(expectedFacts!)));
+    assert.equal(references(corrected.messages).length, 1);
+    assert.ok(references(corrected.messages)[0]!.includes(correctedFact));
+    assert.ok(references(corrected.messages)[0]!.includes(stableRole));
+    assert.ok(!corrected.messages.some((message) => wireText(message).includes(historicalStatus)));
     previousRevision = corrected.result.revision;
     expectedFacts = correctedFact;
     await finish(corrected.next, "The inspection fact is corrected.");
@@ -188,6 +226,7 @@ test("progress updates extend complete model requests with bounded, revocable st
     const beforeClear = await tool(await api.next(), "read-before-clear", { action: "read" });
     const cleared = await tool(beforeClear.next, "clear-progress", { action: "clear", revision: previousRevision });
     assert.equal(progress(cleared.messages).length, 1);
+    assert.deepEqual(references(cleared.messages), []);
     assert.match(progress(cleared.messages)[0]!, /Cleared\. Save new progress/);
     assert.ok(!progress(cleared.messages)[0]!.includes(expectedCurrent));
     assert.ok(expectedFacts && !progress(cleared.messages)[0]!.includes(expectedFacts));
@@ -220,7 +259,7 @@ test("progress updates extend complete model requests with bounded, revocable st
     assert.ok(progress(request())[0]!.includes(manual));
     assert.ok(!request().some((message) => wireText(message).includes("Mechanical bench readings were saved.")));
     await finish(manualRequest, "The brass fixture is current.");
-    assert.doesNotMatch(await readFile(sessionFile, "utf8"), /pspore-session-progress|Working checkpoint \(revision/);
+    assert.doesNotMatch(await readFile(sessionFile, "utf8"), /pspore-session-progress|Working checkpoint \(revision|Saved session references/);
     assert.deepEqual(api.errors, []);
     for (const prefix of prefixes) t.diagnostic(prefix);
   } finally {

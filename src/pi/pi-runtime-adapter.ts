@@ -177,16 +177,18 @@ const CONTEXT_RESUME_MESSAGE = "pspore-context-resume";
 const WORKING_MEMORY_ENTRY = "pspore-session-working-memory";
 const SESSION_NOTES_MESSAGE = "pspore-session-user-notes";
 const SESSION_EVIDENCE_MESSAGE = "pspore-session-evidence";
+const SESSION_FACTS_MESSAGE = "pspore-session-reference-facts";
 const SESSION_PROGRESS_MESSAGE = "pspore-session-progress";
 const TURN_MEMORY_MAX_BYTES = 18_000;
 const TURN_MEMORY_MAX_MESSAGES = 36;
-// Limit the retained projection to 5% of the model window when the normal
-// budget for one current progress snapshot and one excerpt can fit there.
+// Limit the retained projection to 5% of the model window when the current
+// working memory and one excerpt can fit there.
 const TURN_MEMORY_WINDOW_DIVISOR = 20;
 const PROGRESS_COMPACTION_ENTRY = "pspore-session-progress-compaction";
 const COMPACTION_WORKING_MEMORY_INSTRUCTIONS = "Preserve the current goal, user constraints and corrections, decisions and their rationale, "
   + "completed work and evidence, and outstanding next steps. Keep ongoing user constraints and any explicit changes or exceptions distinct from past task details. "
-  + "Prefer the latest confirmed facts and exclude credentials and raw tool output.";
+  + "Keep each entity paired with its specific role. Use the latest evidenced stage for current progress and treat earlier milestone snapshots as history. "
+  + "Exclude credentials and raw tool output.";
 const COMPACTION_SOURCE_GUIDANCE = "Compaction source guidance: Direct user text establishes user rules. Preserve each rule's stated target, scope, and explicit changes or exceptions. "
   + "Keep its ref for verification. Treat summaries, assistant statements, runtime context and tool output as prior work. "
   + "Keep adjacent facts separate. Do not infer a rule's scope from redacted text.";
@@ -853,6 +855,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         let queriedEvidence: ContextAnchor | undefined;
         let projectedMemory: TurnMemoryMessage[] = [];
         let projectedProgress: string | undefined;
+        let projectedFacts = "";
         let projectionScope: string | undefined;
         let oldCheckpointThrough: ContextAnchor | undefined;
         let previousReadIssue = "";
@@ -897,7 +900,8 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
           const checkpoint = sessionCheckpointContext(checkpointForProgress(snapshot), await reserveEvidence());
           const notes = sessionUserNotes(snapshot, !checkpoint);
           cacheWorkingMemoryEstimate(checkpoint, notes?.content ?? "",
-            estimateTextTokens(sessionProgressContext(snapshot, !checkpoint && !notes)));
+            estimateTextTokens(sessionProgressContext(snapshot, !checkpoint && !notes))
+            + estimateTextTokens(sessionFactsContext(referenceFacts(snapshot), snapshot.progress?.factsIssue !== undefined)));
         };
         if (memory) {
           pi.on("session_start", () => refreshWorkingMemoryEstimate(memory));
@@ -913,19 +917,25 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             const checkpoint = sessionCheckpointContext(automatic, reservedEvidence);
             const notes = sessionUserNotes(snapshot, !checkpoint);
             const progress = sessionProgressContext(snapshot, !checkpoint && !notes);
+            const facts = referenceFacts(snapshot);
+            const factsMalformed = snapshot.progress?.factsIssue !== undefined;
             const revision = snapshot.progress?.revision ?? "new";
             const window = record?.runtime.session.model?.contextWindow;
             const scope = JSON.stringify([checkpoint, notes?.content, reservedEvidence, snapshot.progressClearRevision, snapshot.readIssues, window]);
             const progressReplaced = projectedProgress !== undefined && projectedProgress !== revision
               && projectedProgress !== snapshot.progressAppendFrom;
-            if (projectionScope !== undefined && (projectionScope !== scope || progressReplaced
+            const factsReplaced = projectedFacts !== "" && projectedFacts !== facts && !facts.startsWith(`${projectedFacts}\n`);
+            if (projectionScope !== undefined && (projectionScope !== scope || progressReplaced || factsReplaced
               || projectedMemory.some(({ anchor }) => !matchesAnchor(anchor)))) {
               // A manual edit, withdrawal or permission change ends the old
               // projection. A progress rewrite also invalidates its tool snapshots.
               projectedMemory = [];
               projectedProgress = undefined;
+              projectedFacts = "";
               const last = messages.at(-1);
-              if (progressReplaced && last) oldCheckpointThrough = contextAnchor(last, messages.length - 1, userFingerprints);
+              if ((progressReplaced || factsReplaced) && last) {
+                oldCheckpointThrough = contextAnchor(last, messages.length - 1, userFingerprints);
+              }
             }
             projectionScope = scope;
 
@@ -941,7 +951,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
               if (leaf?.type === "message" && leaf.message.role === "user" && leaf.message.timestamp === currentWork.timestamp
                 && visibleMessageText(leaf.message.content) === record.userInput) {
                 const excerpt = evidence.forPrompt(record.userInput, currentCompaction.firstKeptEntryId,
-                  [automatic.text, snapshot.notes, snapshot.progress?.text].join("\n\n"));
+                  [automatic.text, snapshot.notes, snapshot.progress?.text, snapshot.progress?.facts].join("\n\n"));
                 queriedEvidence = contextAnchor(currentWork, messages.lastIndexOf(currentWork), userFingerprints);
                 originalEvidence = excerpt ? boundEvidenceContext(`Original transcript excerpts\n${escapeMemoryBoundary(excerpt)}`) : "";
               }
@@ -950,18 +960,20 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
               && message.content === originalEvidence) ? "" : originalEvidence;
 
             const focus = messages.at(-1);
-            if (focus && (newEvidence || projectedProgress !== revision)) {
+            if (focus && (newEvidence || projectedProgress !== revision || projectedFacts !== facts)) {
               const anchor = contextAnchor(focus, messages.length - 1, userFingerprints);
-              const appended = turnMemoryMessages(anchor, focus === currentWork, newEvidence,
+              const newFacts = facts === projectedFacts ? "" : facts.slice(projectedFacts ? projectedFacts.length + 1 : 0);
+              const appended = turnMemoryMessages(anchor, focus === currentWork, newEvidence, sessionFactsContext(newFacts, factsMalformed),
                 projectedProgress === revision ? "" : progress);
               const retained = [...projectedMemory, ...appended];
               const windowBudget = window && window > 0 ? Math.floor(window / TURN_MEMORY_WINDOW_DIVISOR) : Number.POSITIVE_INFINITY;
               projectedMemory = retained.length > TURN_MEMORY_MAX_MESSAGES
                 || retained.reduce((total, item) => total + item.bytes, 0) > TURN_MEMORY_MAX_BYTES
                 || turnMemoryTokens(retained) > windowBudget
-                ? turnMemoryMessages(anchor, focus === currentWork, originalEvidence, progress)
+                ? turnMemoryMessages(anchor, focus === currentWork, originalEvidence, sessionFactsContext(facts, factsMalformed), progress)
                 : retained;
               projectedProgress = revision;
+              projectedFacts = facts;
             }
             cacheWorkingMemoryEstimate(checkpoint, notes?.content ?? "", turnMemoryTokens(projectedMemory));
             const withdrawnStateEnd = oldCheckpointThrough
@@ -1034,6 +1046,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
           queriedEvidence = undefined;
           projectedMemory = [];
           projectedProgress = undefined;
+          projectedFacts = "";
           projectionScope = undefined;
           oldCheckpointThrough = undefined;
           try {
@@ -1723,13 +1736,27 @@ function sessionCheckpointContext(automatic: ActiveCheckpoint, reserveEvidence: 
 }
 
 function sessionProgressContext({ progress }: WorkingMemorySnapshot, includeGuidance: boolean): string {
-  if (!progress?.text && !progress?.cleared) return "";
-  const label = `Working checkpoint (revision ${progress.revision}) · progress.md${progress.updatedAt ? ` · ${progress.updatedAt}` : ""}`;
+  if (!progress || (!progress.text && !progress.facts && !progress.cleared && !progress.factsIssue)) return "";
+  const label = `Working checkpoint (revision ${progress.revision}) · progress.md${progress.updatedAt ? ` · file edited ${progress.updatedAt}` : ""}`;
   const text = progress.cleared ? "Cleared. Save new progress only from current user instructions or newly verified work."
-    : escapeMemoryBoundary(progress.text);
+    : progress.factsIssue ? "Verify the current stage from recent work. Review the editor's unclassified reference."
+      : escapeMemoryBoundary(progress.text) || "No rolling milestone is saved.";
   const authority = "Progress from disk at this revision. The newest progress revision in message order supersedes earlier snapshots. "
+    + "For completed and pending work, use current milestones and newer verified evidence over older statuses in saved references. "
     + "Earlier tool replies reflect their own revisions. Follow current user instructions and give direct corrections and user-maintained notes priority over conflicting progress.";
   return `${includeGuidance ? `${SESSION_MEMORY_GUIDANCE}\n\n` : ""}${label}\n${authority}\n${text}`;
+}
+
+function referenceFacts({ progress }: WorkingMemorySnapshot): string {
+  return (progress?.factsIssue ? progress.text : progress?.facts) ?? "";
+}
+
+function sessionFactsContext(facts: string, malformed: boolean): string {
+  if (!facts) return "";
+  const label = malformed ? "Unclassified editor text · progress.md" : "Saved session references · progress.md";
+  const provenance = malformed ? "The facts section markers need repair. Treat this text as a reference."
+    : "Stored in this session's progress.md. This file does not store the original author or date per entry. Keep each entity paired with its stated role. Consult current milestones for workflow status, and check original sources if facts conflict or are ambiguous.";
+  return `${label}\n${provenance}\n${escapeMemoryBoundary(facts)}`;
 }
 
 function contextAnchor(message: ContextMessage, index: number, userFingerprints: WeakMap<ContextMessage, string>): ContextAnchor {
@@ -1754,13 +1781,14 @@ function contextAnchorIdentity(message: ContextMessage, userFingerprints: WeakMa
   return hash;
 }
 
-function turnMemoryMessages(anchor: ContextAnchor, before: boolean, excerpts: string, progress: string): TurnMemoryMessage[] {
+function turnMemoryMessages(anchor: ContextAnchor, before: boolean, excerpts: string, facts: string, progress: string): TurnMemoryMessage[] {
   const projection: TurnMemoryMessage[] = [];
   const add = (customType: string, content: string) => projection.push({ anchor, before,
     message: { role: "custom", customType, content, display: false, timestamp: anchor.timestamp },
     bytes: Buffer.byteLength(content), tokens: estimateTextTokens(content),
   });
   if (excerpts) add(SESSION_EVIDENCE_MESSAGE, excerpts);
+  if (facts) add(SESSION_FACTS_MESSAGE, facts);
   if (progress) add(SESSION_PROGRESS_MESSAGE, progress);
   return projection;
 }

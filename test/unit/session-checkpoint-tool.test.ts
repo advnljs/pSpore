@@ -168,7 +168,9 @@ test("milestones and facts have separate edits under one revision and budget", a
   assert.deepEqual(original.subarray(0, unmarked.length), unmarked);
   assert.equal(appended.text, legacy.text);
   assert.equal(appended.facts, "- Keep sample label PORT-Q17.");
-  assert.match((await memory.load()).progress?.text ?? "", /Legacy unmarked paragraph.*Confirmed session facts.*PORT-Q17/s);
+  const snapshot = (await memory.load()).progress;
+  assert.equal(snapshot?.text, "Legacy unmarked paragraph.");
+  assert.equal(snapshot?.facts, "- Keep sample label PORT-Q17.");
   const settled = await memory.replaceProgress(appended.revision, "Stage two is verified.");
   assert.equal(settled.facts, appended.facts);
   assert.equal(settled.text, "Stage two is verified.");

@@ -22,8 +22,8 @@ export function createSessionCheckpointTool(memory, evidence) {
         label: "Session Checkpoint",
         description: [
             "Save milestones and corrections during multi-stage work. Skip routine checkpoints and omit credentials.",
-            "Use append with text to save one confirmed fact for this session.",
-            "Read returns milestone text, separate facts and one revision (new if absent). Replace updates milestones. Use replace_facts for facts. Both take the current revision and text. Empty text clears that part. Use clear and the saved revision to clear both.",
+            "Append one evidenced fact that will stay true as work advances. Keep current stages and completed, pending or waiting work in the rolling milestone with replace.",
+            "Use the current revision from the working checkpoint or latest write result, or new for the first write. Read if the revision is unavailable or a write conflicts. Read returns milestones and facts separately. Replace updates milestones. Replace_facts corrects facts. Empty text clears that part. Clear uses the saved revision to clear both.",
             "Recall verifies original history. Search with a query string, open a ref string or omit both to browse. Page with an integer offset. Report missing evidence.",
         ].join(" "),
         parameters,

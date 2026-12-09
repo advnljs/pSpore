@@ -958,13 +958,18 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     const memory = await SessionWorkingMemory.forTranscript(sessionFile, join(root, "sessions"));
     const progress = (round: number) => `Survey status ${round}. ` + "The bench sheet has the reference output. ".repeat(18).trimEnd();
     let previous = await memory.replaceProgress("new", progress(0));
+    const stableRole = "The service inspector signs the safety sheet for the cylinder.";
+    previous = await memory.replaceProgressFacts(previous.revision, `- ${stableRole}`);
     for (let round = 1; round <= 3; round += 1) {
       let supplied: string[] = [];
+      let referenceCount = 0;
       faux.setResponses([
         fauxAssistantMessage(fauxToolCall("session_checkpoint", {
           action: "replace", revision: previous.revision, text: progress(round),
         }), { stopReason: "toolUse" }),
         (context) => {
+          referenceCount = context.messages.filter((message) => Array.isArray(message.content)
+            && message.content.some((part) => part.type === "text" && part.text.includes(stableRole))).length;
           supplied = context.messages.flatMap((message) => Array.isArray(message.content)
             ? message.content.flatMap((part) => part.type === "text" && part.text.includes("Working checkpoint (revision ") ? [part.text] : [])
             : []);
@@ -974,6 +979,7 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
       await adapter.prompt("main", `Continue survey round ${round}.`);
       await adapter.waitForIdle("main");
       assert.equal(supplied.length, 1);
+      assert.equal(referenceCount, 1);
       assert.ok(supplied[0]!.includes(progress(round)));
       assert.ok(!supplied[0]!.includes(progress(round - 1)));
       previous = await memory.readProgress();
@@ -1528,7 +1534,7 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     await adapter.waitForIdle("main");
 
     assert.match(systemPrompt, /Use memory_remember with fact in this turn for an explicit cross-session request or confirmed durable value beyond the task\. For corrections, read MEMORY\.md and use memory_curate/);
-    assert.match(systemPrompt, /For a task fact to remember later without a stated scope, use session_checkpoint append/);
+    assert.match(systemPrompt, /session_checkpoint append for evidenced facts that remain true as work advances, and replace for rolling progress/);
     assert.match(systemPrompt, /Direct requests to edit USER\.md follow its file approval/);
     assert.match(systemPrompt, /verified newer MEMORY\.md corrections over older USER\.md facts and name both sources/);
     assert.match(systemPrompt, /past tasks as history unless current evidence applies/);
@@ -1538,6 +1544,8 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     const checkpoint = tools.get("session_checkpoint") ?? "";
     assert.match(checkpoint, /milestones and corrections during multi-stage work/);
     assert.match(checkpoint, /Skip routine checkpoints/);
+    assert.match(checkpoint, /current revision from the working checkpoint or latest write result/);
+    assert.match(checkpoint, /Read if the revision is unavailable or a write conflicts/);
     assert.match(checkpoint, /Read.*Replace.*Recall.*query.*ref.*offset.*Report missing evidence/);
     assert.match(systemPrompt, /USER\.md">\n# Background\n\nThe original profile was Cedar/);
     assert.match(systemPrompt, /MEMORY\.md">\n# Curated Memory/);

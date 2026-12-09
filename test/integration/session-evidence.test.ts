@@ -73,6 +73,9 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
     assert.ok(isRecord(nativeUser));
     assert.deepEqual(Object.entries(nativeUser).filter(([key]) => key.startsWith("pspore")), [["psporeUserSource", true]]);
 
+    const serial = "Torsion alignment uses the mandrel stamped JX-502.";
+    await prompt(serial);
+    await replyTo(await api.next(), "Equipment number recorded.");
     await prompt("The rutilant rotor needs a felt shim.\n\n" + "Observation pending review. ".repeat(130));
     await replyTo(await api.next(), "Second milestone done.");
     await compact();
@@ -88,6 +91,16 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
     await writeFile(join(memory.directory, "notes.md"), correction);
     const currentProgress = "The operator approved a fresh instrument reading.";
     await writeFile(join(memory.directory, "progress.md"), currentProgress);
+    const firstQuestion = "Why did we choose that guide for the heliotrope chamber?";
+    const storedSerial = await memory.appendProgress(serial);
+    await prompt("Which mandrel does torsion alignment use?");
+    const alreadySaved = await api.next();
+    assert.ok(requestMessages(api.requests.at(-1)).map(wireText)
+      .some((text) => text.startsWith("Saved session references · progress.md") && text.includes(serial)));
+    assert.ok(!requestEvidence(api.requests.at(-1)).includes(serial), "automatic evidence skips text in the fact section");
+    await replyTo(alreadySaved, "The equipment number is in the saved references.");
+    await memory.replaceProgressFacts(storedSerial.revision, "");
+
     const beforeUnrelated = api.requests.length;
     await prompt("Quasar pigment zephyr?");
     const unrelated = await api.next();
@@ -95,7 +108,6 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
     assert.doesNotMatch(requestText(), /Original transcript excerpts/);
     await replyTo(unrelated, "No related evidence was supplied.");
     assert.equal(api.requests.length, beforeUnrelated + 1);
-    const firstQuestion = "Why did we choose that guide for the heliotrope chamber?";
     await prompt(firstQuestion);
     const recovered = await api.next();
     const recoveredMessages = requestMessages(api.requests.at(-1));

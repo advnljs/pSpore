@@ -102,7 +102,7 @@ export class SessionWorkingMemory {
     if (checkpoint.status === "rejected" || (checkpointFile && !checkpointFile.decoded)) readIssues.push(CHECKPOINT);
     if (notes.status === "rejected" || (notesFile && !notesFile.decoded)) readIssues.push(NOTES);
     if (progress.status === "rejected" || (progressFile && !progressFile.decoded)) readIssues.push(PROGRESS);
-    const current = progressFile?.decoded ? viewProgress(progressFile, true) : undefined;
+    const current = progressFile?.decoded ? viewProgress(progressFile) : undefined;
     // Read the marker after progress. A tool replacing an empty progress file
     // saves the marker before making the replacement visible.
     let progressClearRevision: string | undefined;
@@ -357,7 +357,7 @@ export function boundEvidenceContext(excerpts: string): string {
   return boundMemory(excerpts, EVIDENCE_BUDGET);
 }
 
-function viewProgress(file: MemoryFile | undefined, combined = false): SessionProgress {
+function viewProgress(file: MemoryFile | undefined): SessionProgress {
   if (!file) return { revision: "new", text: "" };
   const decoded = file.decoded;
   if (!decoded) throw new Error("Session progress is not valid Unicode text");
@@ -385,9 +385,7 @@ function viewProgress(file: MemoryFile | undefined, combined = false): SessionPr
   const tail = facts ? label + facts : "";
   const milestones = visible([...sanitized.slice(0, begin), ...sanitized.slice(end + 1)]);
   const text = boundMemory(milestones, remainingBudget(PROGRESS_BUDGET, tail));
-  return combined
-    ? { ...metadata, text: (text + tail).trim() }
-    : { ...metadata, text, ...(facts ? { facts } : {}) };
+  return { ...metadata, text, ...(facts ? { facts } : {}) };
 }
 
 function writableFactSection(original: string): FactSection | undefined {
