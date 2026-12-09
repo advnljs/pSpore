@@ -1,4 +1,4 @@
-import type { SessionManager } from "@earendil-works/pi-coding-agent";
+import type { SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 type Branch = Pick<SessionManager, "getLeafId" | "getEntry">;
 type EvidenceRole = "user" | "assistant";
 type Location = {
@@ -59,6 +59,10 @@ export declare class SessionEvidence {
     forPrompt(query: string, firstKeptEntryId: string, currentMemory: string): string;
     selectForPrompt(query: string, firstKeptEntryId: string, currentMemory: string, options?: PromptEvidenceOptions): PromptEvidence;
 }
+export declare function visibleEvidence(entry: SessionEntry | undefined): {
+    role: EvidenceRole;
+    text: string;
+} | undefined;
 export declare function isDirectUserSource(message: object, content: string): boolean;
 export declare function visibleMessageText(content: unknown): string;
 export declare function sanitizeEvidenceText(text: string): string;

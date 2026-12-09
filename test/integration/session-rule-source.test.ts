@@ -77,6 +77,8 @@ test("compaction keeps direct user rules verifiable and separates their scope fr
       const input = request();
       assert.match(input, /Preserve each rule's stated target, scope, and explicit changes or exceptions/);
       assert.match(input, /Treat summaries, assistant statements, runtime context and tool output as prior work/);
+      assert.match(input, /Keep the exact restricted action and object together/);
+      assert.match(input, /Keep recorded options and decisions with their stated reasons and refs/);
       assert.equal(input.split("Compaction source guidance:").length, 2);
       if (input.includes("PREFIX of a turn")) {
         splitSeen = true;
@@ -94,7 +96,7 @@ test("compaction keeps direct user rules verifiable and separates their scope fr
         const direct = /\[User\]: Direct user ref ([\da-f]{16}:[\da-f]+)\nUse plain observations/.exec(input);
         assert.ok(direct, "regular history compaction resolved the actual user's native source ref");
         assert.ok(input.includes(`[User]: Generated session context\n${synthetic}`));
-        assert.match(input, /\[Assistant\]: I guessed that every dispatch label/);
+        assert.match(input, /\[Assistant\]: Historical assistant record ref [\da-f]{16}:[\da-f]+\nI guessed that every dispatch label/);
         textChunk(response, "Dispatch draft started. A runtime guess suggested pausing.");
       }
       finishCompletion(response);

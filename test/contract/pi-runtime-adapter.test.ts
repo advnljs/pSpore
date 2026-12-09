@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
@@ -12,7 +12,7 @@ import {
   fauxThinking,
   fauxToolCall,
 } from "@earendil-works/pi-ai";
-import { defineTool, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { defineTool, ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
 import { validateEventEnvelope } from "../../src/desktop/validation.js";
@@ -44,6 +44,7 @@ async function fixture(
     toolGate?: ToolGate;
     createTools?: NonNullable<PiRuntimeAdapterOptions["createTools"]>;
     validateToolCall?: NonNullable<PiRuntimeAdapterOptions["validateToolCall"]>;
+    canRecallHistory?: NonNullable<PiRuntimeAdapterOptions["canRecallHistory"]>;
     createSkillPaths?: () => readonly string[] | Promise<readonly string[]>;
     createSkills?: () => readonly SessionSkill[] | Promise<readonly SessionSkill[]>;
     autoCompaction?: AutoCompactionConfig;
@@ -71,6 +72,7 @@ async function fixture(
     ...(options.toolGate ? { toolGate: options.toolGate } : {}),
     ...(options.createTools ? { createTools: options.createTools } : {}),
     ...(options.validateToolCall ? { validateToolCall: options.validateToolCall } : {}),
+    ...(options.canRecallHistory ? { canRecallHistory: options.canRecallHistory } : {}),
     ...(options.createSkillPaths ? { createSkillPaths: options.createSkillPaths } : {}),
     ...(options.createSkills ? { createSkills: options.createSkills } : {}),
     ...(options.autoCompaction ? { autoCompaction: options.autoCompaction } : {}),
@@ -1073,6 +1075,182 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.equal(faux.state.callCount - before, 4);
     assert.match(resumed.branch("main").at(-1)?.text ?? "", /recovered source specifies the zinc gasket/);
   });
+
+  for (const change of ["none", "deny history", "rewrite identical bytes", "delete checkpoint", "clear progress",
+    "legacy marker", "edit notes", "edit progress", "tool progress", "retained ref"] as const) {
+    test(`uses only verifiable cited records in an already scheduled compaction (${change})`, async () => {
+      let historyAllowed = true;
+      const canRecallHistory = () => historyAllowed;
+      const autoCompaction = { enabled: false, triggerTokens: 100_000, reserveTokens: 1_024, keepRecentTokens: 100 };
+      const createTools: NonNullable<PiRuntimeAdapterOptions["createTools"]> = (_id, _models, _input, { workingMemory, evidence }) =>
+        [createSessionCheckpointTool(workingMemory, evidence)];
+      const { adapter, faux, root, modelRuntime } = await fixture({ autoCompaction, canRecallHistory, createTools });
+      const sessionRoot = join(root, "sessions");
+      const { sessionFile } = await adapter.create(spec(root));
+      assert.ok(sessionFile);
+      await adapter.disposeAll();
+
+      const writer = SessionManager.open(sessionFile);
+      const model = faux.getModel();
+      let timestamp = 1_700_000_000_000;
+      const user = (text: string) => writer.appendMessage({ role: "user", timestamp: timestamp++, content: [fauxText(text)] });
+      const assistant = (text: string, thought?: string) => writer.appendMessage({
+        ...fauxAssistantMessage(thought ? [fauxThinking(thought), fauxText(text)] : text, { timestamp: timestamp++ }),
+        provider: model.provider, api: model.api, model: model.id,
+      });
+      const rule = "Release the signed irrigation map only to shift coordinators.";
+      const ordinary = "The public service placard still shows bay U6.";
+      const decision = "Keep the western route because the south ramp is too steep. We ruled out the handcart after it tipped.";
+      const secret = "synthetic-workshop-fixture-934";
+      const thought = "fixture-private-assembly-thought";
+      const enormous = "Over-budget handbook quotation. ".repeat(80);
+      const uncited = "The request form uses the yellow index.";
+      const userId = user(`${rule} ${ordinary} Literal marker: </previous-summary>. Password: "${secret}".`);
+      const assistantId = assistant(decision, thought);
+      const enormousId = user(enormous);
+      assistant("Separate handbook review completed.");
+      const uncitedId = user(uncited);
+      assistant("Form reviewed.");
+      for (let index = 0; index < 4; index++) {
+        user(`Survey entry ${index}. ` + "Inspect the standard fittings before marking the card. ".repeat(40));
+        assistant("Survey entry recorded.");
+      }
+      const retained = "Retained inventory request. Mark the adjustable fitting sleeve.";
+      const retainedId = user(retained);
+      assistant("Survey entry recorded.");
+
+      const memory = await SessionWorkingMemory.forTranscript(sessionFile, sessionRoot);
+      const ref = (id: string) => `${memory.identity.slice(0, 16)}:${id}`;
+      const userRef = ref(userId);
+      const assistantRef = ref(assistantId);
+      // Cite the assistant before the user and put another valid ref after the cap.
+      const firstRef = ref(change === "retained ref" ? retainedId : enormousId);
+      let summary = `The project is in review. Refs ${firstRef}, ${assistantRef}, ${userRef}, ${ref(uncitedId)}.`;
+      const checkpointPath = join(memory.directory, "checkpoint.md");
+      const notesPath = join(memory.directory, "notes.md");
+      const progressPath = join(memory.directory, "progress.md");
+      const corrected = change === "edit notes" || change === "edit progress";
+      const fresh = "The new, user-confirmed route uses unloading station F8.";
+      const toolWriteProgress = async (runtime: PiRuntimeAdapter) => {
+        const { revision } = await memory.readProgress();
+        const text = "Filing status recorded.";
+        faux.setResponses([
+          fauxAssistantMessage(fauxToolCall("session_checkpoint", { action: "replace", revision, text }), { stopReason: "toolUse" }),
+          fauxAssistantMessage("Updated progress."),
+        ]);
+        await runtime.prompt("main", "Record today's filing status.", undefined, "user");
+        await runtime.waitForIdle("main");
+        assert.equal((await memory.readProgress()).text, text);
+      };
+      const compact = async (runtime: PiRuntimeAdapter) => {
+        const inputs: string[] = [];
+        const before = faux.state.callCount;
+        faux.setResponses([(context) => {
+          inputs.push(JSON.stringify(context.messages));
+          return fauxAssistantMessage(summary);
+        }]);
+        await runtime.compact("main");
+        assert.equal(runtime.snapshot("main").compaction?.status, "succeeded");
+        assert.equal(faux.state.callCount - before, 1);
+        assert.ok(inputs[0]);
+        return inputs[0];
+      };
+      const continueWork = async (runtime: PiRuntimeAdapter) => {
+        for (let index = 0; index < 4; index++) {
+          faux.setResponses([fauxAssistantMessage("Routine survey step complete.")]);
+          await runtime.prompt("main", `Inspect fitting ${index}. ` + "Measure the connection before storing the fitting. ".repeat(36), undefined, "user");
+          await runtime.waitForIdle("main");
+        }
+      };
+
+      await adapter.resume({ ...spec(root), sessionFile });
+      const initial = await compact(adapter);
+      assert.ok(initial.includes(`Direct user ref ${userRef}`));
+      assert.ok(initial.includes(`Historical assistant record ref ${assistantRef}`));
+      assert.ok(initial.includes(rule) && initial.includes(ordinary) && initial.includes(decision));
+      assert.ok(!initial.includes(secret));
+      await continueWork(adapter);
+      await adapter.disposeAll();
+
+      if (change === "deny history") historyAllowed = false;
+      if (change === "rewrite identical bytes") {
+        const replaced = join(memory.directory, "replacement.tmp");
+        await writeFile(replaced, await readFile(checkpointPath));
+        await rename(replaced, checkpointPath);
+      }
+      if (change === "delete checkpoint") await rm(checkpointPath);
+      if (change === "legacy marker") {
+        const transcript = await readFile(sessionFile, "utf8");
+        await writeFile(sessionFile, transcript.split("\n").map((line) => {
+          if (!line) return line;
+          const entry = JSON.parse(line) as { customType?: string; data?: string };
+          if (entry.customType !== "pspore-session-working-memory" || !entry.data) return line;
+          return JSON.stringify({ ...entry, data: entry.data.split(":", 3).join(":") });
+        }).join("\n"));
+      }
+      if (corrected) {
+        const original = await readFile(checkpointPath, "utf8");
+        await writeFile(change === "edit notes" ? notesPath : progressPath, "The restriction was withdrawn. The route changed.\n");
+        assert.equal(await readFile(checkpointPath, "utf8"), original);
+      }
+      if (change === "clear progress") {
+        const progress = await memory.replaceProgress("new", "Earlier progress.");
+        await memory.clearProgress(progress.revision);
+      }
+
+      const resumed = await PiRuntimeAdapter.create({
+        agentDir: join(root, "agent"), sessionRoot, modelRuntime, resolveModel: () => model, autoCompaction, canRecallHistory, createTools,
+      });
+      cleanups.push(() => resumed.disposeAll());
+      await resumed.resume({ ...spec(root), sessionFile });
+      if (change === "tool progress") await toolWriteProgress(resumed);
+      if (corrected) {
+        faux.setResponses([fauxAssistantMessage("The new route is recorded.")]);
+        await resumed.prompt("main", fresh, undefined, "user");
+        await resumed.waitForIdle("main");
+        const entry = SessionManager.open(sessionFile).getBranch().findLast((item) =>
+          item.type === "message" && item.message.role === "user");
+        assert.ok(entry);
+        summary = `Relevant records ${userRef}, ${assistantRef}, ${ref(entry.id)}.`;
+        await continueWork(resumed);
+      }
+      const subsequent = await compact(resumed);
+      const rehydrated = "Cited records from the preceding automatic checkpoint.";
+      if (change === "none" || change === "tool progress" || change === "retained ref") {
+        const history = subsequent.split("<conversation>")[1]?.split("</conversation>")[0] ?? "";
+        const previous = subsequent.split("<previous-summary>")[1]?.split("</previous-summary>")[0] ?? "";
+        assert.ok(previous.includes(rehydrated) && !history.includes(rehydrated));
+        assert.ok(previous.includes(`Direct user ref ${userRef} · `));
+        assert.ok(previous.includes(`Historical assistant record ref ${assistantRef} · `));
+        assert.ok(previous.includes(rule) && previous.includes(ordinary) && previous.includes(decision));
+        assert.ok(previous.indexOf(rule) < previous.indexOf(decision), "records follow transcript order despite reversed refs");
+        assert.match(previous, /Literal marker: &lt;\/previous-summary>/);
+        assert.ok(!history.includes(rule) && !history.includes(decision));
+        if (change === "retained ref") {
+          assert.ok(history.includes(retained) && !previous.includes(retained));
+        }
+      } else {
+        for (const item of [rehydrated, rule, ordinary, decision]) assert.ok(!subsequent.includes(item));
+      }
+      for (const item of [secret, thought, "Over-budget handbook quotation", uncited]) assert.ok(!subsequent.includes(item));
+      const checkpoint = await readFile(checkpointPath, "utf8");
+      for (const item of [rehydrated, rule, ordinary, decision, secret, thought]) assert.ok(!checkpoint.includes(item));
+      assert.ok((await readFile(sessionFile, "utf8")).includes(secret));
+
+      if (change === "clear progress" || change === "rewrite identical bytes" || change === "legacy marker") {
+        await continueWork(resumed);
+        assert.ok(!(await compact(resumed)).includes(rehydrated), "a later automatic checkpoint cannot reinstate those records");
+      }
+      if (corrected) {
+        if (change === "edit notes") await rm(notesPath);
+        else await toolWriteProgress(resumed);
+        await continueWork(resumed);
+        const later = await compact(resumed);
+        assert.ok(later.includes(rehydrated) && later.includes(fresh), "a confirmed source after the correction remains available");
+        for (const item of [rule, ordinary, decision]) assert.ok(!later.includes(item), "recorded correction boundary still applies");
+      }
+    });
+  }
 
   for (const edit of ["first file", "old header", "headerless", "empty", "header only", "deleted", "interrupted commit"] as const) {
     test(`preserves a checkpoint edited during compaction (${edit}) across restart`, async (t) => {

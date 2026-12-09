@@ -1,5 +1,9 @@
 export declare const SESSION_PROGRESS_MAX_CHARS = 3000;
 declare const PROGRESS_CLEAR = ".progress-clear";
+type SavedCheckpoint = {
+    digest: string;
+    revisionHash?: string;
+};
 export interface SessionProgress {
     revision: string;
     text: string;
@@ -37,10 +41,11 @@ export declare class SessionWorkingMemory {
     appendProgress(text: string, signal?: AbortSignal): Promise<SessionProgress & {
         added: boolean;
     }>;
-    /** Returns the saved digest, or undefined when newer edits keep control of the file. */
-    saveCheckpoint(compactionId: string, summary: string, previous: string, expectedRevision: string | null): Promise<string | undefined>;
+    /** Returns the saved digest and confirmed revision, if still readable after the write. */
+    saveCheckpoint(compactionId: string, summary: string, previous: string, expectedRevision: string | null): Promise<SavedCheckpoint | undefined>;
     remove(): Promise<void>;
 }
+export declare function checkpointRevisionHash(revision: string): string;
 export declare function boundCheckpoint(text: string): string;
 export declare function boundCheckpointContext(checkpoint: string, label: string, reserveEvidence: boolean): string;
 export declare function boundEvidenceContext(excerpts: string): string;

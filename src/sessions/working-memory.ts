@@ -28,6 +28,7 @@ type Budget = typeof CHECKPOINT_BUDGET;
 const CHECKPOINT_HEADER = /^<!-- pSpore checkpoint: ([a-zA-Z0-9_.%-]+) -->(?:\n|$)/;
 const PROGRESS_CLEAR = ".progress-clear";
 type MemoryFile = { decoded: ReturnType<typeof decodeUnicodeText>; updatedAt: string; generation: string; digest: string };
+type SavedCheckpoint = { digest: string; revisionHash?: string };
 const progressWrites = new Map<string, Promise<void>>();
 
 export interface SessionProgress {
@@ -253,8 +254,8 @@ export class SessionWorkingMemory {
     if (await this.#readProgressClear() !== revision) await atomicWriteFile(join(this.directory, PROGRESS_CLEAR), revision, 0o600);
   }
 
-  /** Returns the saved digest, or undefined when newer edits keep control of the file. */
-  async saveCheckpoint(compactionId: string, summary: string, previous: string, expectedRevision: string | null): Promise<string | undefined> {
+  /** Returns the saved digest and confirmed revision, if still readable after the write. */
+  async saveCheckpoint(compactionId: string, summary: string, previous: string, expectedRevision: string | null): Promise<SavedCheckpoint | undefined> {
     if (!await this.#directoryReady(true)) throw new Error("Session working memory directory is unavailable");
     const path = join(this.directory, CHECKPOINT);
     const existing = await this.#read(CHECKPOINT);
@@ -266,7 +267,10 @@ export class SessionWorkingMemory {
       await atomicWriteFile(path, bytes, 0o600, async () => {
         if (checkpointRevision(await this.#read(CHECKPOINT)) !== expectedRevision) throw new CheckpointChanged();
       });
-      return createHash("sha256").update(bytes).digest("hex");
+      const digest = createHash("sha256").update(bytes).digest("hex");
+      const saved = await this.#read(CHECKPOINT).catch(() => undefined);
+      const revision = saved?.digest === digest ? checkpointRevision(saved) : null;
+      return revision ? { digest, revisionHash: checkpointRevisionHash(revision) } : { digest };
     } catch (error) {
       if (error instanceof CheckpointChanged) return undefined;
       throw error;
@@ -329,6 +333,10 @@ class CheckpointChanged extends Error {}
 
 function checkpointRevision(file: MemoryFile | undefined): string | null {
   return file ? `${file.generation}:${file.digest}` : null;
+}
+
+export function checkpointRevisionHash(revision: string): string {
+  return createHash("sha256").update(revision).digest("hex");
 }
 
 function withExistingNewlines(text: string, file: MemoryFile | undefined): string {

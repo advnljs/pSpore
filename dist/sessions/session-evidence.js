@@ -262,7 +262,7 @@ function automaticQuote(quote) {
     const partial = quote.partial ? ", partial unit" : "";
     return `[${quote.role} #${quote.position}${timestamp}, ref ${quote.ref}${start}${next}${partial}]\n${quote.text}`;
 }
-function visibleEvidence(entry) {
+export function visibleEvidence(entry) {
     if (entry?.type !== "message")
         return undefined;
     const { message } = entry;

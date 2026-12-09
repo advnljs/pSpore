@@ -60,10 +60,10 @@ import { authorizeEditPath } from "../platform/edit-path.js";
 import type { SessionSkill } from "../plugins/types.js";
 import { compactionMemoryText, mergeCompactionMemory } from "../sessions/compaction-memory.js";
 import { summaryFromCompaction } from "../sessions/compaction-metadata.js";
-import { isDirectUserSource, type PromptEvidence, sanitizeEvidenceText, SessionEvidence, visibleMessageText } from "../sessions/session-evidence.js";
+import { isDirectUserSource, type PromptEvidence, sanitizeEvidenceText, SessionEvidence, visibleEvidence, visibleMessageText } from "../sessions/session-evidence.js";
 import { recordingSessionId } from "../sessions/memory-source.js";
 import { ensureSessionAppendBoundary, resolveSessionFile } from "../sessions/session-file.js";
-import { boundCheckpoint, boundCheckpointContext, boundEvidenceContext, SessionWorkingMemory, type WorkingMemorySnapshot } from "../sessions/working-memory.js";
+import { boundCheckpoint, boundCheckpointContext, boundEvidenceContext, checkpointRevisionHash, SessionWorkingMemory, type WorkingMemorySnapshot } from "../sessions/working-memory.js";
 import { toolInputText } from "../ui/shared/activity.js";
 import { filterCompactionOutput } from "./compaction-privacy.js";
 import { boundToolResult, estimateTextTokens, withoutDuplicateToolPreview } from "./context-budget.js";
@@ -172,7 +172,7 @@ type TurnMemoryMessage = {
   bytes: number;
   tokens: number;
 };
-type WorkingMemoryMarker = { compactionId: string; digest?: string; preserved?: true };
+type WorkingMemoryMarker = { compactionId: string; digest?: string; revisionHash?: string; historyFloor?: string; preserved?: true };
 type ActiveCheckpoint = { text: string; updatedAt?: string; cleared?: true; fileSource?: true };
 const CONTEXT_RESUME_MESSAGE = "pspore-context-resume";
 const WORKING_MEMORY_ENTRY = "pspore-session-working-memory";
@@ -186,13 +186,19 @@ const TURN_MEMORY_MAX_MESSAGES = 36;
 // working memory and one excerpt can fit there.
 const TURN_MEMORY_WINDOW_DIVISOR = 20;
 const PROGRESS_COMPACTION_ENTRY = "pspore-session-progress-compaction";
+const COMPACTION_REFERENCE_LIMIT = 3;
+const COMPACTION_REFERENCE_BYTES = 1_200;
+const COMPACTION_REFERENCE_TOKENS = 320;
+const COMPACTION_REFERENCE_PATTERN = /(?<![A-Za-z0-9_-])[a-f0-9]{16}:[A-Za-z0-9_-]{1,80}(?![A-Za-z0-9_-])/gu;
 const COMPACTION_WORKING_MEMORY_INSTRUCTIONS = "Preserve the current goal, user constraints and corrections, decisions and their rationale, "
   + "completed work and evidence, and outstanding next steps. Keep ongoing user constraints and any explicit changes or exceptions distinct from past task details. "
   + "Keep each entity paired with its specific role. Use the latest evidenced stage for current progress and treat earlier milestone snapshots as history. "
   + "Exclude credentials and raw tool output.";
 const COMPACTION_SOURCE_GUIDANCE = "Compaction source guidance: Direct user text establishes user rules. Preserve each rule's stated target, scope, and explicit changes or exceptions. "
   + "Keep its ref for verification. Treat summaries, assistant statements, runtime context and tool output as prior work. "
-  + "Keep adjacent facts separate. Do not infer a rule's scope from redacted text.";
+  + "Keep the exact restricted action and object together. Leave adjacent ordinary facts separate and do not extend a rule from redacted text. "
+  + "Keep recorded options and decisions with their stated reasons and refs. Mark expressly rejected options. Omit unrecorded alternatives and private reasoning. "
+  + "Use the latest explicit correction for current state. Old plans describe prior work.";
 const SESSION_MEMORY_GUIDANCE = "Keep explicit ongoing user constraints within their stated scope. A conflicting request alone leaves the rule in force. "
   + "Apply explicit revisions, cancellations or one-time exceptions directly, including user confirmation after you flag a conflict. "
   + "For other material conflicts, name the rule and ask before acting. Continue compatible work. "
@@ -853,6 +859,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         let savedProgressCompaction = progressMarker?.type === "custom" && typeof progressMarker.data === "string" ? progressMarker.data : undefined;
         let compactingClearRevision: string | undefined;
         let compactingCheckpointRevision: string | null | undefined;
+        let compactingHistoryFloor: string | undefined;
         let carryCheckpoint = false;
         let latestDirectUser: { commandId: string | undefined; timestamp: number } | undefined;
         let queriedEvidence: ContextAnchor | undefined;
@@ -894,10 +901,24 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             estimateTextTokens(memoryMessage ? messageText(memoryMessage) : checkpoint)
             + estimateTextTokens(notes) + turnTokens);
         };
-        const reserveEvidence = async () => {
-          if (!currentCompaction || !canProjectHistory) return false;
+        const canRecallEvidence = async () => {
+          if (!canProjectHistory) return false;
           try { return await this.#canRecallHistory(sessionId); }
           catch { return false; }
+        };
+        const reserveEvidence = async () => Boolean(currentCompaction && await canRecallEvidence());
+        const lastManualMemoryEdit = (snapshot: WorkingMemorySnapshot, checkpoint: ActiveCheckpoint,
+          notesTime: number, getBranch: () => readonly SessionEntry[], minimum = 0): number => {
+          const checkpointTime = checkpoint.fileSource ? memoryTimestamp(checkpoint.updatedAt) : 0;
+          const manualMemoryTime = Math.max(notesTime, checkpointTime);
+          const progress = snapshot.progress;
+          const progressTime = memoryTimestamp(progress?.updatedAt);
+          if (!progress || progressTime < minimum || progressTime <= manualMemoryTime) return manualMemoryTime;
+          // A matching tool write receipt distinguishes ordinary persistence from a hand edit.
+          if (progressWrite?.revision !== progress.revision) {
+            progressWrite = { revision: progress.revision, verified: hasCheckpointWrite(getBranch(), progress.revision) };
+          }
+          return progressWrite.verified ? manualMemoryTime : progressTime;
         };
         const refreshWorkingMemoryEstimate = async (workingMemory: SessionWorkingMemory) => {
           const snapshot = await loadWorkingMemory(workingMemory);
@@ -953,19 +974,10 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
               && !snapshot.readIssues.includes("directory") && !snapshot.readIssues.includes("checkpoint.md")
               && !snapshot.readIssues.includes("notes.md") && !snapshot.readIssues.includes("progress.md")) {
               const cutoff = currentCompaction.firstKeptEntryId;
-              const manualMemoryUpdatedAt = Math.max(notes?.timestamp ?? 0,
-                automatic.fileSource && automatic.updatedAt ? Date.parse(automatic.updatedAt) : 0);
-              const progressUpdatedAt = Date.parse(snapshot.progress?.updatedAt ?? "");
               const canQuoteOpening = (timestamp: number) => {
                 const at = Number.isFinite(timestamp) ? timestamp : Number.NEGATIVE_INFINITY;
-                if (manualMemoryUpdatedAt > 0 && manualMemoryUpdatedAt >= at) return false;
-                if (!Number.isFinite(progressUpdatedAt) || progressUpdatedAt < at) return true;
-                // A later progress file can come from a manual edit or an ordinary
-                // tool update. Only the matching write receipt proves the latter.
-                if (progressWrite?.revision !== revision) {
-                  progressWrite = { revision, verified: hasCheckpointWrite(sessionManager.getBranch(), revision) };
-                }
-                return progressWrite.verified;
+                const editedAt = lastManualMemoryEdit(snapshot, automatic, notes?.timestamp ?? 0, () => sessionManager.getBranch(), at);
+                return editedAt === 0 || editedAt < at;
               };
               selectEvidence = (retained) => {
                 // Only entries after the first checkpoint acknowledging this clear
@@ -1038,18 +1050,35 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             return { messages: insertSessionNotes(projected, notes, notesStart) };
           });
           pi.on("session_before_compact", async ({ preparation, branchEntries }) => {
+            const canRecall = await canRecallEvidence();
             const snapshot = await loadWorkingMemory(memory);
             compactingClearRevision = snapshot.progressClearRevision;
             compactingCheckpointRevision = snapshot.checkpointRevision;
-            const previous = checkpointForProgress(snapshot).text;
+            const checkpoint = checkpointForProgress(snapshot);
+            const verified = currentCompaction && !snapshot.readIssues.length
+              && savedCheckpoint?.compactionId === currentCompaction.id
+              && snapshot.checkpointId === encodeURIComponent(currentCompaction.id)
+              && checkpointRevisionMatches(snapshot, savedCheckpoint) ? currentCompaction : undefined;
+            const manualEdit = lastManualMemoryEdit(snapshot, checkpoint, memoryTimestamp(snapshot.notesUpdatedAt), () => branchEntries);
+            // A later automatic write may repeat older refs. Keep any exclusion
+            // from a manual edit or unverified checkpoint across future summaries.
+            compactingHistoryFloor = compactionHistoryFloor(branchEntries, savedCheckpoint?.historyFloor, manualEdit,
+              Boolean(checkpoint.fileSource || (currentCompaction && !verified)));
+            const previous = checkpoint.text;
             if (previous) preparation.previousSummary = escapeMemoryBoundary(previous);
             else delete preparation.previousSummary;
-            preparation.messagesToSummarize = withoutCheckpointSnapshots(preparation.messagesToSummarize);
-            preparation.turnPrefixMessages = withoutCheckpointSnapshots(preparation.turnPrefixMessages);
             const refs = evidence ? compactionSourceRefs(branchEntries,
-              [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages], evidence) : new Map<ContextMessage, string>();
+              [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages], evidence, canRecall) : new Map<ContextMessage, string>();
             preparation.messagesToSummarize = attributeCompactionSources(preparation.messagesToSummarize, refs);
             preparation.turnPrefixMessages = attributeCompactionSources(preparation.turnPrefixMessages, refs);
+
+            if (preparation.messagesToSummarize.length && previous && evidence && verified
+              && !checkpoint.cleared && !checkpoint.fileSource && canRecall) {
+              const sources = compactionCheckpointReferences(snapshot.checkpoint, branchEntries, evidence, markerPrefix,
+                verified.firstKeptEntryId, compactingHistoryFloor, compactingClearRevision);
+              // Pi treats the conversation as new work and previousSummary as older material.
+              if (sources) preparation.previousSummary = `${escapeMemoryBoundary(previous)}\n\n${sources}`;
+            }
 
             // Pi skips the history summarizer for a split turn with no new prior turns.
             carryCheckpoint = preparation.isSplitTurn && preparation.turnPrefixMessages.length > 0
@@ -1099,18 +1128,22 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
               const snapshot = carryCheckpoint ? await loadWorkingMemory(memory) : undefined;
               const sameClear = snapshot?.progressClearRevision === compactingClearRevision;
               const previous = snapshot && sameClear ? checkpointForProgress(snapshot, previousCompaction).text : "";
-              const digest = await memory.saveCheckpoint(latest.id, compactionMemoryText(latest.summary, latest.details), previous,
+              const saved = await memory.saveCheckpoint(latest.id, compactionMemoryText(latest.summary, latest.details), previous,
                 compactingCheckpointRevision);
               // Record the completed checkpoint or the choice to keep the user's edited file.
               // The marker carries no working memory text.
               const progressCompaction = compactingClearRevision === undefined ? undefined
                 : `${markerPrefix}${latest.id}:${compactingClearRevision}`;
               if (progressCompaction) sessionManager.appendCustomEntry(PROGRESS_COMPACTION_ENTRY, progressCompaction);
-              sessionManager.appendCustomEntry(WORKING_MEMORY_ENTRY, `${markerPrefix}${latest.id}:${digest ?? "preserved"}`);
+              sessionManager.appendCustomEntry(WORKING_MEMORY_ENTRY,
+                `${markerPrefix}${latest.id}:${saved?.digest ?? "preserved"}:${saved?.revisionHash ?? ""}:${compactingHistoryFloor ?? ""}`);
               await this.#syncSession(record);
-              savedCheckpoint = digest ? { compactionId: latest.id, digest } : { compactionId: latest.id, preserved: true };
+              savedCheckpoint = {
+                compactionId: latest.id, ...(saved ?? { preserved: true }),
+                ...(compactingHistoryFloor ? { historyFloor: compactingHistoryFloor } : {}),
+              };
               savedProgressCompaction = progressCompaction;
-              if (!digest) {
+              if (!saved) {
                 const message = `Session ${JSON.stringify(sessionId)} kept checkpoint.md because it changed during compaction`;
                 try { this.#onWarning(message); } catch { process.emitWarning(message); }
               }
@@ -1869,23 +1902,21 @@ function insertSessionNotes(messages: ContextMessage[], notes: ReturnType<typeof
   return messages.toSpliced(index, 0, notes);
 }
 
-function withoutCheckpointSnapshots(messages: readonly ContextMessage[]): ContextMessage[] {
-  return messages.flatMap((message): ContextMessage[] => {
-    if (message.role === "toolResult") return message.toolName === SESSION_CHECKPOINT_TOOL_NAME ? [] : [filterCompactionOutput(message)];
-    if (message.role !== "assistant") return [message];
-    const content = message.content.filter((part) => part.type !== "toolCall" || part.name !== SESSION_CHECKPOINT_TOOL_NAME);
-    if (content.length === message.content.length) return [filterCompactionOutput(message)];
-    return content.length > 0 ? [filterCompactionOutput({ ...message, content })] : [];
-  });
+function filterCompactionMessage(message: ContextMessage): ContextMessage | undefined {
+  if (message.role === "toolResult") return message.toolName === SESSION_CHECKPOINT_TOOL_NAME ? undefined : filterCompactionOutput(message);
+  if (message.role !== "assistant") return message;
+  const content = message.content.filter((part) => part.type !== "toolCall" || part.name !== SESSION_CHECKPOINT_TOOL_NAME);
+  if (content.length === message.content.length) return filterCompactionOutput(message);
+  return content.length > 0 ? filterCompactionOutput({ ...message, content }) : undefined;
 }
 
 function compactionSourceRefs(branch: readonly SessionEntry[], messages: readonly ContextMessage[],
-  evidence: SessionEvidence): Map<ContextMessage, string> {
-  const pending = new Set<ContextMessage>(messages.filter((message) => message.role === "user"));
+  evidence: SessionEvidence, canRecall: boolean): Map<ContextMessage, string> {
+  const pending = new Set<ContextMessage>(messages.filter((message) => message.role === "user" || (canRecall && message.role === "assistant")));
   const refs = new Map<ContextMessage, string>();
   for (let index = branch.length - 1; index >= 0 && pending.size > 0; index -= 1) {
     const entry = branch[index];
-    if (entry?.type === "message" && pending.delete(entry.message)) {
+    if (entry?.type === "message" && pending.delete(entry.message) && (entry.message.role === "user" || visibleEvidence(entry))) {
       refs.set(entry.message, evidence.refForEntry(entry.id));
     }
   }
@@ -1893,29 +1924,108 @@ function compactionSourceRefs(branch: readonly SessionEntry[], messages: readonl
 }
 
 function attributeCompactionSources(messages: ContextMessage[], refs: ReadonlyMap<ContextMessage, string>): ContextMessage[] {
-  if (!messages.length) return messages;
-  // Pi renders several runtime-only message types as user-role text. Mark
-  // their origin explicitly in both native compaction input variants.
-  const guidance: ContextMessage = { role: "custom", customType: "pspore-compaction-source-guidance",
-    content: COMPACTION_SOURCE_GUIDANCE, display: false, timestamp: messages[0]!.timestamp };
-  return [guidance, ...messages.map((message): ContextMessage => {
+  const projectedMessages = messages.flatMap((original): ContextMessage[] => {
+    const message = filterCompactionMessage(original);
+    if (!message) return [];
+    const ref = refs.get(original);
     if (message.role === "user") {
       const raw = visibleMessageText(message.content);
       const safe = sanitizeEvidenceText(raw);
       const text = escapeMemoryBoundary(safe);
-      const ref = refs.get(message);
       const source = isDirectUserSource(message, raw) ? (ref && text ? `Direct user ref ${ref}` : "Direct user source")
         : "Generated session context";
-      const omitted = safe !== raw.replace(/\r\n?|[\u0085\u2028\u2029]/g, "\n").trim();
-      return { ...message, content: [{ type: "text", text: `${source}\n${text}${omitted ? "\n[Some source text was withheld.]" : ""}` }] };
+      return [{ ...message, content: [{ type: "text", text: `${source}\n${text}${sourceRedactionNotice(raw, safe)}` }] }];
+    }
+    if (message.role === "assistant" && ref) {
+      // The reference opens final visible text only. Do not attach it to
+      // thinking or to a tool invocation.
+      const index = message.content.findIndex((part) => part.type === "text" && part.text.trim());
+      const part = message.content[index];
+      if (part?.type === "text") return [{
+        ...message, content: message.content.with(index, { ...part, text: `Historical assistant record ref ${ref}\n${part.text}` }),
+      }];
     }
     if (message.role === "custom" || message.role === "bashExecution" || message.role === "branchSummary") {
       const projected = convertToLlm([message])[0];
-      if (projected?.role === "user") return { ...guidance, content: "Generated session context\n"
-        + escapeMemoryBoundary(sanitizeEvidenceText(visibleMessageText(projected.content))), timestamp: message.timestamp };
+      if (projected?.role === "user") return [{
+        role: "custom", customType: "pspore-compaction-generated-source", content: "Generated session context\n"
+          + escapeMemoryBoundary(sanitizeEvidenceText(visibleMessageText(projected.content))),
+        display: false, timestamp: message.timestamp,
+      }];
     }
-    return message;
-  })];
+    return [message];
+  });
+  const first = projectedMessages[0];
+  if (!first) return projectedMessages;
+  // Pi renders several runtime-only message types as user-role text. Mark
+  // their origin explicitly in both native compaction input variants.
+  return [{ role: "custom", customType: "pspore-compaction-source-guidance",
+    content: COMPACTION_SOURCE_GUIDANCE, display: false, timestamp: first.timestamp }, ...projectedMessages];
+}
+
+function memoryTimestamp(date: string | undefined): number {
+  const timestamp = Date.parse(date ?? "");
+  return Number.isFinite(timestamp) ? timestamp : 0;
+}
+
+function compactionHistoryFloor(branch: readonly SessionEntry[], previous: string | undefined, manualEdit: number,
+  unverifiedCheckpoint: boolean): string | undefined {
+  if (unverifiedCheckpoint) return branch.at(-1)?.id ?? previous;
+  if (!manualEdit) return previous;
+  const prior = previous ? branch.findIndex((entry) => entry.id === previous) : -1;
+  if (previous && prior < 0) return previous;
+  const correction = branch.findLastIndex((entry) => memoryTimestamp(entry.timestamp) <= manualEdit);
+  return branch[Math.max(prior, correction)]?.id;
+}
+
+function compactionCheckpointReferences(previous: string, branch: readonly SessionEntry[], evidence: SessionEvidence,
+  markerPrefix: string, firstKeptEntryId: string, historyFloor: string | undefined, clearRevision: string | undefined): string {
+  let floor = -1;
+  if (historyFloor) {
+    floor = branch.findIndex((entry) => entry.id === historyFloor);
+    if (floor < 0) return "";
+  }
+  if (clearRevision) {
+    const clear = branch.findIndex((entry) => {
+      if (entry.type !== "custom" || entry.customType !== PROGRESS_COMPACTION_ENTRY
+        || typeof entry.data !== "string" || !entry.data.startsWith(markerPrefix)) return false;
+      const [compactionId, revision, extra] = entry.data.slice(markerPrefix.length).split(":");
+      return Boolean(compactionId) && revision === clearRevision && extra === undefined;
+    });
+    // The first recorded post-clear compaction is the earliest safe boundary.
+    if (clear < 0) return "";
+    floor = Math.max(floor, clear);
+  }
+  const cutoff = branch.findIndex((entry) => entry.id === firstKeptEntryId);
+  if (cutoff <= floor) return "";
+  const heading = "Cited records from the preceding automatic checkpoint. These records precede the new conversation. Verify earlier claims and keep their refs.";
+  const refs = [...new Set(previous.match(COMPACTION_REFERENCE_PATTERN) ?? [])].slice(0, COMPACTION_REFERENCE_LIMIT);
+  const quoted: { index: number; text: string }[] = [];
+  let context = heading;
+  for (const ref of refs) {
+    const entryId = ref.slice(ref.indexOf(":") + 1);
+    const index = branch.findIndex((entry) => entry.id === entryId);
+    const entry = branch[index];
+    if (index <= floor || index >= cutoff || entry?.type !== "message" || evidence.refForEntry(entry.id) !== ref
+      || (entry.message.role !== "user" && entry.message.role !== "assistant")) continue;
+    const source = visibleEvidence(entry);
+    const timestamp = Date.parse(entry.timestamp);
+    if (!source || !Number.isFinite(timestamp)) continue;
+    const label = source.role === "user" ? "Direct user ref" : "Historical assistant record ref";
+    const notice = sourceRedactionNotice(visibleMessageText(entry.message.content), source.text);
+    // Preserve complete records so a byte cut cannot lose a rule's qualifier.
+    const text = `${label} ${ref} · ${new Date(timestamp).toISOString()}\n${escapeMemoryBoundary(source.text)}${notice}`;
+    const next = `${context}\n\n${text}`;
+    if (Buffer.byteLength(next) <= COMPACTION_REFERENCE_BYTES && estimateTextTokens(next) <= COMPACTION_REFERENCE_TOKENS) {
+      quoted.push({ index, text });
+      context = next;
+    }
+  }
+  return quoted.length ? [heading, ...quoted.sort((left, right) => left.index - right.index).map(({ text }) => text)].join("\n\n") : "";
+}
+
+function sourceRedactionNotice(raw: string, safe: string): string {
+  return safe === raw.replace(/\r\n?|[\u0085\u2028\u2029]/g, "\n").trim() ? "" : "\n[Some source text was withheld.]";
 }
 
 const CHECKPOINT_STATE_ACTIONS = new Set<unknown>(["read", "append", "replace", "replace_facts", "clear"]);
@@ -2024,11 +2134,21 @@ function projectToolResult(message: ContextMessage): ContextMessage {
 }
 
 function parseWorkingMemoryMarker(value: string): WorkingMemoryMarker | undefined {
-  const [compactionId, state] = value.split(":", 2);
+  const [compactionId, state, revisionHash, floor, extra] = value.split(":", 5);
   if (!compactionId) return undefined;
-  if (state === "preserved") return { compactionId, preserved: true };
-  if (state && /^[a-f0-9]{64}$/.test(state)) return { compactionId, digest: state };
-  return { compactionId };
+  const validHistory = extra === undefined && (!floor || /^[A-Za-z0-9_-]{1,80}$/.test(floor));
+  const history = validHistory && floor ? { historyFloor: floor } : {};
+  if (state === "preserved") return { compactionId, preserved: true, ...history };
+  if (state && /^[a-f0-9]{64}$/.test(state)) {
+    return { compactionId, digest: state, ...history,
+      ...(validHistory && revisionHash && /^[a-f0-9]{64}$/.test(revisionHash) ? { revisionHash } : {}) };
+  }
+  return { compactionId, ...history };
+}
+
+function checkpointRevisionMatches(memory: WorkingMemorySnapshot, saved: WorkingMemoryMarker | undefined): boolean {
+  return Boolean(saved?.revisionHash && saved.digest === memory.checkpointDigest
+    && typeof memory.checkpointRevision === "string" && checkpointRevisionHash(memory.checkpointRevision) === saved.revisionHash);
 }
 
 function checkpointForCompaction(memory: WorkingMemorySnapshot, compaction: CompactionEntry | null | undefined,

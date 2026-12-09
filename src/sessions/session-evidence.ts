@@ -301,7 +301,7 @@ function automaticQuote(quote: Quote): string {
   return `[${quote.role} #${quote.position}${timestamp}, ref ${quote.ref}${start}${next}${partial}]\n${quote.text}`;
 }
 
-function visibleEvidence(entry: SessionEntry | undefined): { role: EvidenceRole; text: string } | undefined {
+export function visibleEvidence(entry: SessionEntry | undefined): { role: EvidenceRole; text: string } | undefined {
   if (entry?.type !== "message") return undefined;
   const { message } = entry;
   if (message.role !== "user" && (message.role !== "assistant" || message.stopReason !== "stop")) return undefined;

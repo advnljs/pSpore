@@ -228,7 +228,7 @@ export class SessionWorkingMemory {
         if (await this.#readProgressClear() !== revision)
             await atomicWriteFile(join(this.directory, PROGRESS_CLEAR), revision, 0o600);
     }
-    /** Returns the saved digest, or undefined when newer edits keep control of the file. */
+    /** Returns the saved digest and confirmed revision, if still readable after the write. */
     async saveCheckpoint(compactionId, summary, previous, expectedRevision) {
         if (!await this.#directoryReady(true))
             throw new Error("Session working memory directory is unavailable");
@@ -244,7 +244,10 @@ export class SessionWorkingMemory {
                 if (checkpointRevision(await this.#read(CHECKPOINT)) !== expectedRevision)
                     throw new CheckpointChanged();
             });
-            return createHash("sha256").update(bytes).digest("hex");
+            const digest = createHash("sha256").update(bytes).digest("hex");
+            const saved = await this.#read(CHECKPOINT).catch(() => undefined);
+            const revision = saved?.digest === digest ? checkpointRevision(saved) : null;
+            return revision ? { digest, revisionHash: checkpointRevisionHash(revision) } : { digest };
         }
         catch (error) {
             if (error instanceof CheckpointChanged)
@@ -313,6 +316,9 @@ class CheckpointChanged extends Error {
 }
 function checkpointRevision(file) {
     return file ? `${file.generation}:${file.digest}` : null;
+}
+export function checkpointRevisionHash(revision) {
+    return createHash("sha256").update(revision).digest("hex");
 }
 function withExistingNewlines(text, file) {
     const newline = /\r\n|\r|\n/.exec(file?.decoded?.text ?? "")?.[0] ?? "\n";
