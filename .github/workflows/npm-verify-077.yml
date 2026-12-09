@@ -83,11 +83,11 @@ jobs:
           "$pspore" --home "$home" status
           "$p_spore" --home "$home" sessions
           "$p_spore" --home "$home" jobs
-          session="$("$p_spore" --home "$home" session new "Window check" | cut -f1)"
-          "$pspore" --home "$home" session window "$session" 64000 | tee "$output/window.txt"
-          grep -F "64000 tokens" "$output/window.txt"
-          "$pspore" --home "$home" session window "$session" model | grep -F "model window"
-          if "$pspore" --home "$home" session window "$session" 1000; then exit 1; fi
+          # Creating a session needs a model; the daemon path is covered by
+          # test/integration/session-context-window.test.ts. Check the packaged CLI's bounds.
+          if "$pspore" --home "$home" session window main 1000 2> "$output/window.txt"; then exit 1; fi
+          grep -F "integer from 32768" "$output/window.txt"
+          "$pspore" help | grep -F "session window ID TOKENS|model"
           kill "$daemon_pid"
           wait "$daemon_pid"
           trap - EXIT
