@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { link, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
@@ -189,6 +189,73 @@ describe("core tools", () => {
     ]);
     assert.equal(curated.added, 1);
     assert.ok((await readFile(path, "utf8")).startsWith(initial));
+  });
+
+  test("edit protects managed facts and source grammar while allowing handwritten MEMORY.md changes", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "pspore-edit-memory-source-")));
+    roots.push(root);
+    const path = join(root, "MEMORY.md");
+    const { edit, read } = fileTools(root);
+    const marker = "  <!-- pSpore-memory-entry:" + "a".repeat(64) + " -->";
+    const trailer = "- Exhibit draft _(sources: `session:current`)_";
+    for (const content of [marker, trailer, `${trailer}\n${marker}`]) {
+      await assert.rejects(execute(edit, { path, expectedSha256: "missing", content }), /Use memory_curate/);
+      await assert.rejects(readFile(path), { code: "ENOENT" });
+    }
+
+    const manual = ["# Artist notes", "Use the plain gallery list.", "  <!-- pSpore-memory-entry:legacy -->", ""].join("\r\n");
+    const earlier = "Use violet exhibit labels.";
+    const later = "Use a separate card for the map.";
+    await writeFile(path, manual);
+    const service = new MemoryService({ workspaceRoot: root });
+    await service.rememberFact(earlier, "earlier");
+    await service.rememberFact(later, "later");
+    const original = await readFile(path, "utf8");
+    const readResult = await execute(read, { path });
+    const { sha256 } = readResult.details as { sha256: string };
+    assert.match(text(readResult), /sources: `session:earlier`/);
+    const managed = original.slice(original.indexOf("## Entries"));
+    const wrapped = original.replace(managed, `\`\`\`markdown\r\n${managed}\`\`\`\r\n`);
+    for (const content of [manual, original.replace(earlier, "Use orange exhibit labels."),
+      original.replace("session:earlier", "session:current"), original.replace(/^ +<!-- pSpore-memory-entry:[a-f0-9]{64} -->\r\n/m, ""),
+      wrapped, original + trailer, original + marker]) {
+      await assert.rejects(execute(edit, { path, expectedSha256: sha256, content }), /Use memory_curate/);
+      assert.equal(await readFile(path, "utf8"), original);
+    }
+
+    const notes = manual.replace("plain gallery list", "printed gallery list");
+    const moved = `${managed}\r\n${notes}\r\n\`\`\`markdown\r\n${trailer}\r\n${marker}\r\n\`\`\`\r\n`;
+    await execute(edit, { path, expectedSha256: sha256, content: moved });
+    assert.equal(await readFile(path, "utf8"), moved);
+    await writeFile(path, moved.replace(earlier, "Use locally approved exhibit labels."));
+    assert.match(text(await execute(read, { path })), /Use locally approved exhibit labels/);
+  });
+
+  test("managed provenance follows the actual edit destination and is rechecked at commit", { skip: process.platform === "win32" }, async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "pspore-edit-memory-link-")));
+    roots.push(root);
+    const path = join(root, "MEMORY.md");
+    const { edit } = fileTools(root);
+    await new MemoryService({ workspaceRoot: root }).rememberFact("Use exhibit receipt A.", "origin");
+    const original = await readFile(path, "utf8");
+    const hash = createHash("sha256").update(original).digest("hex");
+    const forged = original.replace("session:origin", "session:current");
+    const separate = join(root, "separate.md");
+    await symlink(path, separate);
+    await execute(edit, { path: separate, expectedSha256: hash, content: forged });
+    assert.equal(await readFile(separate, "utf8"), forged);
+    assert.equal(await readFile(path, "utf8"), original);
+
+    const alias = join(root, "actual.md");
+    await link(path, alias);
+    const changing = fileTools(root, undefined, { pinnedContext: { validateMemoryUpdate: async () => {
+      await rm(path);
+      await symlink(alias, path);
+    } } }).edit;
+    await assert.rejects(execute(changing, { path: alias, expectedSha256: hash, content: forged }), /Use memory_curate/);
+    assert.equal(await readFile(alias, "utf8"), original);
+    assert.equal(await readFile(path, "utf8"), original);
+    await assert.rejects(execute(edit, { path: alias, expectedSha256: hash, content: forged }), /Use memory_curate/);
   });
 
   test("protects known memory files while allowing safe manual corrections and unrelated file access", async () => {

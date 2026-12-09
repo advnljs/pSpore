@@ -1,3 +1,19 @@
+export function changesManagedMemory(current, proposed) {
+    if (![current, proposed].some((text) => text.includes("_(sources: ") || text.includes("pSpore-memory-entry:")))
+        return false;
+    const metadataBefore = [];
+    const metadataAfter = [];
+    const before = inspectMemory(current, undefined, metadataBefore).managed;
+    const after = inspectMemory(proposed, undefined, metadataAfter).managed;
+    metadataBefore.sort();
+    metadataAfter.sort();
+    // Repositioning intact entries among handwritten notes is fine. Keep their
+    // relative order and parser-visible status, including across Markdown fences.
+    return before.length !== after.length || before.some(({ start, end, finalEol }, index) => {
+        const next = after[index];
+        return current.slice(start, end - finalEol.length) !== proposed.slice(next.start, next.end - next.finalEol.length);
+    }) || metadataBefore.length !== metadataAfter.length || metadataBefore.some((line, index) => line !== metadataAfter[index]);
+}
 export function renderCuratedMemory(content) {
     const { managed } = inspectMemory(content);
     if (!managed.length)
@@ -11,7 +27,7 @@ export function renderCuratedMemory(content) {
     parts.push(content.slice(offset));
     return parts.join("");
 }
-export function inspectMemory(content, exactFact) {
+export function inspectMemory(content, exactFact, reservedMetadata) {
     const lines = content.match(/[^\n]*\n|[^\n]+$/g) ?? [];
     const managed = [];
     const facts = new Map();
@@ -46,10 +62,14 @@ export function inspectMemory(content, exactFact) {
         }
         if (inEntries)
             insertionPoint = offset;
+        if (reservedMetadata && /^[ \t]*<!--[ \t]*pSpore-memory-entry:/.test(body))
+            reservedMetadata.push(body);
         const bullet = /^\s*-\s+(.+)$/.exec(body)?.[1];
         if (bullet === undefined)
             continue;
         const annotated = /^(.*) _\(sources: (`[^`]+`(?:, `[^`]+`)*)\)_[ \t]*$/.exec(bullet);
+        if (annotated)
+            reservedMetadata?.push(body);
         const fact = annotated?.[1] ?? bullet;
         const key = normalizeFactForDedup(fact);
         facts.set(key, (facts.get(key) ?? 0) + 1);

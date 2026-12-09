@@ -7,8 +7,9 @@ export interface ManagedEntry {
     eol: string;
     finalEol: string;
 }
+export declare function changesManagedMemory(current: string, proposed: string): boolean;
 export declare function renderCuratedMemory(content: string): string;
-export declare function inspectMemory(content: string, exactFact?: string): {
+export declare function inspectMemory(content: string, exactFact?: string, reservedMetadata?: string[]): {
     managed: ManagedEntry[];
     facts: Map<string, number>;
     hasExactFact: boolean;

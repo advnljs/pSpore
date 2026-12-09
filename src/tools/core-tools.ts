@@ -13,9 +13,11 @@ import {
 } from "../documents/extract.js";
 import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js";
 import type { PinnedContextLoader } from "../memory/context-loader.js";
+import { changesManagedMemory } from "../memory/curated-memory.js";
 import { DURABLE_MEMORY_SCOPE, SESSION_MEMORY_SCOPE } from "../memory/retention-scope.js";
-import { existingRealPath, memoryFileKind, memoryPathMatcher } from "../memory/memory-paths.js";
+import { existingRealPath, GLOBAL_MEMORY_FILE, memoryFileKind, memoryPathMatcher } from "../memory/memory-paths.js";
 import { filterMemoryText, MEMORY_REDACTION, splitMemoryLines } from "../memory/memory-privacy.js";
+import { isMemoryEditTarget } from "../memory/profile-edit.js";
 import type { SearchHit, SearchScope, SearchService } from "../memory/search-service.js";
 import { searchStandaloneText } from "../memory/standalone-search.js";
 import { authorizedEditPath, createEditParents, requireSameEditPath, resolveEditPath } from "../platform/edit-path.js";
@@ -128,6 +130,7 @@ const searchParameters = Type.Object(
  * to spend the whole context window on a file nobody has read yet.
  */
 const DEFAULT_DOCUMENT_CHUNK = 30_000;
+const MANAGED_MEMORY_EDIT = "Use memory_curate with the current MEMORY.md SHA-256 for managed entries, or memory_remember for a new cross-session fact. The edit tool can change handwritten text around managed entries.";
 
 const documentParameters = Type.Object(
   {
@@ -362,6 +365,10 @@ export function createCoreTools(options: CoreToolOptions): readonly ToolDefiniti
             throw new Error("Memory edits must omit credentials and redaction placeholders.");
           }
         }
+        const changesProvenance = changesManagedMemory(decoded?.text ?? "", replacement);
+        if (changesProvenance && await isMemoryEditTarget(options.workspaceRoot, GLOBAL_MEMORY_FILE, path, destination)) {
+          throw new Error(MANAGED_MEMORY_EDIT);
+        }
         const content = encodeUnicodeText(replacement, decoded);
         if (memoryKind === "curated") {
           await options.pinnedContext?.validateMemoryUpdate(current.content ?? Buffer.alloc(0), content);
@@ -370,12 +377,16 @@ export function createCoreTools(options: CoreToolOptions): readonly ToolDefiniti
         if (current.sha256 === "missing") await createEditParents(destination, signal);
         requireSameEditPath(await resolveEditPath(path), approved);
         await atomicWriteFile(target, content, current.mode, async () => {
-          requireSameEditPath(await resolveEditPath(path), approved);
+          const latestDestination = await resolveEditPath(path);
+          requireSameEditPath(latestDestination, approved);
           if (memoryKind || current.sha256 === "missing") {
             const latest = await currentFile(destination.readTarget, maxReadBytes, signal);
             if (latest.sha256 !== current.sha256) {
               throw new Error(`Edit conflict for ${path}: current ${latest.sha256}. Read the file again.`);
             }
+          }
+          if (changesProvenance && await isMemoryEditTarget(options.workspaceRoot, GLOBAL_MEMORY_FILE, path, latestDestination)) {
+            throw new Error(MANAGED_MEMORY_EDIT);
           }
           throwIfAborted(signal);
         });
