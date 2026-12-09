@@ -261,7 +261,9 @@ describe("memory service", () => {
     await assert.rejects(call([{ ...patch, sources: ["file:.env"] }]), /Sensitive values or paths/);
     await assert.rejects(call([{ operation: "add", fact: "", edits: [], supplement: "" }]), /Invalid memory_curate parameters/);
     assert.equal(await readFile(path, "utf8"), initial);
-    const revised = await call([patch, replace]);
+    const wholeEntryInstruction = "Replace the entire saved ink preference.";
+    user += ` ${wholeEntryInstruction}`;
+    const revised = await call([patch, { ...replace, wholeEntryInstruction }]);
     assert.deepEqual([revised.replaced, revised.recordedIn], [2, "session:main@current"]);
     assert.equal(Object.hasOwn(revised, "metadataOnlyUpdated"), false);
     const saved = await readFile(path, "utf8");
@@ -313,15 +315,26 @@ describe("memory service", () => {
     await assert.rejects(call([replace(single, user)]), /could discard other saved facts/);
     user = "For archive deliveries, use a gray folder.";
     await assert.rejects(call([replace(single, user)]), /could discard other saved facts/);
+    const exception = "For archive transfers only, use folders for the café display.";
+    user = exception;
+    await assert.rejects(call([{ ...replace(single, exception), wholeEntryInstruction: exception.normalize("NFD") }]),
+      /wholeEntryInstruction A whole replacement/);
     user = `${correction} Keep three copies in the dispatch log.`;
     await assert.rejects(call([replace(compound, user)]), /could discard other saved facts/);
     assert.equal(await readFile(path, "utf8"), original);
     user = "Make the saved folder gray.";
-    await assert.rejects(call([replace(single, correction)]), /current user's own words/);
+    await assert.rejects(call([{ ...replace(single, correction), wholeEntryInstruction: "Replace the entire scoped folder preference." }]),
+      /current user's own words/);
     assert.equal(await readFile(path, "utf8"), original);
 
     user = `${correction}\n\nCorrect the existing folder preference and remove the obsolete cover rule.`;
-    const result = await call([replace(single, correction), { operation: "remove", entryId: obsolete }]);
+    const result = await call([
+      { operation: "patch", entryId: single, edits: [
+        { before: "a standard ivory folder", after: "the revised gray folder" },
+        { before: "CASE-ROUND-A12", after: "CASE-SQUARE-B13" },
+      ] },
+      { operation: "remove", entryId: obsolete },
+    ]);
     assert.deepEqual([result.replaced, result.removed, result.recordedIn], [1, 1, "session:main@scope"]);
     const changed = await readFile(path, "utf8");
     assert.ok(changed.includes(correction) && changed.includes(otherFact));
@@ -414,10 +427,11 @@ describe("memory service", () => {
     const first = "For future meetups, use the Cafe\u0301 reference at the exhibit.";
     const later = first.normalize();
     const corrected = "Send the handoff in envelope B.";
+    const wholeEntryInstruction = "Replace the entire saved handoff instruction.";
     let sourceRequests = 0;
     const curate = createMemoryTools("main", memory, () => {
       sourceRequests++;
-      return { recording: "main@new", text: `${first} Earlier visible fact.\n\n${later}\n\n${corrected}` };
+      return { recording: "main@new", text: `${first} Earlier visible fact.\n\n${later}\n\n${corrected}\n\n${wholeEntryInstruction}` };
     }).find((tool) => tool.name === "memory_curate");
     assert.ok(curate);
     const invoke = (entries: unknown[]) => curate.execute("batch", { expectedSha256: original.sha256, entries }, undefined, undefined, {} as never);
@@ -431,7 +445,7 @@ describe("memory service", () => {
     sourceRequests = 0;
     const result = await invoke([
       { fact: later },
-      { operation: "replace", entryId: previousId, fact: ` ${corrected}\t` },
+      { operation: "replace", entryId: previousId, fact: ` ${corrected}\t`, wholeEntryInstruction },
       { operation: "remove", entryId: obsoleteId },
     ]);
     const resultDetails = result.details as { added: number; replaced: number; removed: number };
@@ -556,8 +570,9 @@ describe("memory service", () => {
     const initial = "# Memory\n\n- Keep this handwritten entry.\n";
     await writeFile(path, initial);
     const memory = new MemoryService({ workspaceRoot: root });
+    const wholeEntryInstruction = "Replace the whole saved color preference.";
     const curate = createMemoryTools("actual-session", memory, () => ({
-      recording: "actual-session@entry", text: "Use amber headings. Use gray headings.",
+      recording: "actual-session@entry", text: `Use amber headings. Use gray headings. ${wholeEntryInstruction}`,
     })).find((tool) => tool.name === "memory_curate");
     assert.ok(curate);
     const invoke = async (input: unknown) => {
@@ -580,7 +595,7 @@ describe("memory service", () => {
     await assert.rejects(invoke({ fact: foreign, sources: ["session:invented"] }), /Use memory_remember with crossSessionFact/);
     await assert.rejects(invoke({ fact: "First line.\nSecond line." }), /single line/);
     await assert.rejects(invoke({ fact: "password = synthetic-only-fixture" }), /Credential-like/);
-    const entries = [{ operation: "replace", entryId: id, fact: "Use gray headings.", sources: ["session:actual-session"] }];
+    const entries = [{ operation: "replace", entryId: id, fact: "Use gray headings.", sources: ["session:actual-session"], wholeEntryInstruction }];
     await assert.rejects(invoke({ fact: foreign, entries }), /exact expectedSha256/);
     await assert.rejects(invoke({ fact: foreign, expectedSha256: digest(initial), entries }), /Memory conflict/);
     assert.equal(await readFile(path, "utf8"), current);
@@ -879,11 +894,13 @@ describe("memory service", () => {
     const old = await readFile(path, "utf8");
     const entryId = old.match(/pSpore-memory-entry:([a-f0-9]{64})/)?.[1];
     assert.ok(entryId);
-    let recording = { recording: "actual-transcript@act1", text: "Use the navy cover." };
+    const wholeEntryInstruction = "Replace the whole durable cover preference.";
+    let recording = { recording: "actual-transcript@act1", text: `Use the navy cover. ${wholeEntryInstruction}` };
     const curate = createMemoryTools("main", memory, () => recording).find((tool) => tool.name === "memory_curate");
     assert.ok(curate);
     const invoke = (input: unknown) => curate.execute("source-test", input, undefined, undefined, {} as never);
-    const entries = [{ operation: "replace", entryId, fact: "Use the navy cover.", sources: ["session:invented", "file:guide.md"] }];
+    const entries = [{ operation: "replace", entryId, fact: "Use the navy cover.",
+      sources: ["session:invented", "file:guide.md"], wholeEntryInstruction }];
     await invoke({ expectedSha256: digest(old), entries });
     const updated = await readFile(path, "utf8");
     assert.match(updated, /file:guide\.md.*session:actual-transcript@act1.*session:historical/);
@@ -1094,8 +1111,9 @@ describe("memory service", () => {
     const file = join(root, "MEMORY.md");
     const initial = "# Memory\n";
     await writeFile(file, initial);
+    const wholeEntryInstruction = "Replace the saved profile instruction in full.";
     const curate = createMemoryTools("main", new MemoryService({ workspaceRoot: root }), () => ({
-      recording: "main@user-entry", text: "Use the alpha profile. Keep reports in plain text. Use the beta profile.",
+      recording: "main@user-entry", text: `Use the alpha profile. Keep reports in plain text. Use the beta profile. ${wholeEntryInstruction}`,
     }))
       .find((tool) => tool.name === "memory_curate");
     assert.ok(curate);
@@ -1134,7 +1152,7 @@ describe("memory service", () => {
     const replacement = { fact: "Use the beta profile.", sources: ["run:correction"] };
     await call({
       expectedSha256: digest(both),
-      entries: [{ ...replacement, operation: "replace", entryId: marker, replaceSources: true }],
+      entries: [{ ...replacement, operation: "replace", entryId: marker, replaceSources: true, wholeEntryInstruction }],
     });
     const corrected = await readFile(file, "utf8");
     assert.match(corrected, /Use the beta profile.*run:correction/);

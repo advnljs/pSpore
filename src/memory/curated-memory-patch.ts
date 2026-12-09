@@ -45,7 +45,6 @@ const WORDS = new Intl.Segmenter(undefined, { granularity: "word" });
 const SENTENCES = new Intl.Segmenter(undefined, { granularity: "sentence" });
 const CLAUSE_END = /[;；]/u;
 const LIST_SEPARATOR = /[;；,，、]/u;
-const CLAUSE_SEPARATOR = /[;；,，、]/gu;
 const QUOTED_CLAUSE_START = /^["'`“‘«‹「『]/u;
 const QUOTATION_DELIMITER = /["`“”‘«»‹›„‟「」『』〈〉《》]|(?<!\p{L})['’]/u;
 const QUOTATION_DELIMITERS = new RegExp(QUOTATION_DELIMITER.source, "gu");
@@ -55,38 +54,6 @@ export function mayContainMultipleFacts(fact: string): boolean {
   const masked = maskQuotations(fact);
   return LIST_SEPARATOR.test(masked) || [...SENTENCES.segment(masked)].length > 1
     || [...WORDS.segment(masked)].filter(({ isWordLike }) => isWordLike).length > MAX_SHORT_RECORD_WORDS;
-}
-
-export function preservesFactStructure(before: string, after: string): boolean {
-  const oldParts = factParts(before);
-  const newParts = factParts(after);
-  if (oldParts.length !== newParts.length) return false;
-  const changed = oldParts.flatMap((part, index) => part === newParts[index] ? [] : [index]);
-  if (changed.length !== 1) return false;
-  const index = changed[0]!;
-  // Keep leading qualifiers when the record has separated clauses.
-  if (index === 0 && oldParts.length > 1) return false;
-  const oldWords = [...WORDS.segment(oldParts[index]!)];
-  const newWords = [...WORDS.segment(newParts[index]!)];
-  if (oldWords.length !== newWords.length) return false;
-  let matched = 0;
-  let edited = 0;
-  let consecutive = 0;
-  let longest = 0;
-  for (const [i, oldWord] of oldWords.entries()) {
-    const newWord = newWords[i]!;
-    if (oldWord.segment === newWord.segment) {
-      if (oldWord.isWordLike) {
-        matched += 1;
-        longest = Math.max(longest, ++consecutive);
-      }
-    } else {
-      if (!oldWord.isWordLike || !newWord.isWordLike || matched === 0) return false;
-      edited += 1;
-      consecutive = 0;
-    }
-  }
-  return edited > 0 && longest >= 2 && matched > edited;
 }
 
 /** Recover a narrow edit when both versions retain the same literal frame around one value. */
@@ -168,20 +135,6 @@ function literalSlots(text: string): LiteralSlot[] {
   }
   addPlain(text.slice(cursor), cursor);
   return slots;
-}
-
-function factParts(text: string): string[] {
-  const parts: string[] = [];
-  for (const { segment, index } of SENTENCES.segment(maskQuotations(text))) {
-    let start = index;
-    for (const separator of segment.matchAll(CLAUSE_SEPARATOR)) {
-      const end = index + separator.index;
-      parts.push(text.slice(start, end), separator[0]);
-      start = end + separator[0].length;
-    }
-    parts.push(text.slice(start, index + segment.length));
-  }
-  return parts;
 }
 
 export function applyMemoryPatch(fact: string, edits: readonly MemoryPatchEdit[], supplement: string | undefined): string {

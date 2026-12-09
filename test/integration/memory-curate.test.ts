@@ -119,7 +119,10 @@ test("Pi curates operation-specific entries from model arguments and new session
       id: string, input: Record<string, unknown>, expectedError?: RegExp, sessionId = "main", tool = "memory_curate",
     ) => {
       const records = Array.isArray(input["entries"]) ? input["entries"] : [input];
-      const facts = records.flatMap((entry) => entry.operation !== "remove" && typeof entry.fact === "string" ? [entry.fact] : []);
+      const facts = records.flatMap((entry) => entry.operation === "remove" ? [] : [
+        ...(typeof entry.fact === "string" ? [entry.fact] : []),
+        ...(typeof entry.wholeEntryInstruction === "string" ? [entry.wholeEntryInstruction] : []),
+      ]);
       const text = [`Maintain the fixture's durable memory (${id}).`, ...facts].join("\n\n");
       await protocol.command("session.prompt", { text }, { sessionId });
       callTool(await api.next(), id, tool, input);
@@ -179,7 +182,8 @@ test("Pi curates operation-specific entries from model arguments and new session
     assert.ok(both.includes(original) && both.includes(supplemental));
 
     const replaced = await submit("correct", { expectedSha256: sha256(both), fact: "Unused extra fact.", entries: [
-      { operation: "replace", fact: corrected, sources: ["run:correction"], entryId: marker, replaceSources: true },
+      { operation: "replace", fact: corrected, sources: ["run:correction"], entryId: marker, replaceSources: true,
+        wholeEntryInstruction: "Replace the entire saved reporting path entry and switch its citation." },
     ] });
     assert.equal(replaced?.replaced, 1);
     await checkSource(replaced?.recordedIn, "main", "correct");

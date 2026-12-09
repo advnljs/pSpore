@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { PsporeDaemon } from "../../src/daemon/daemon.js";
 import type { SessionView } from "../../src/domain/runtime.js";
 import { ProtocolClient } from "../../src/protocol/client.js";
+import { locateSessionMemorySource } from "../../src/sessions/memory-source.js";
 import { SessionWorkingMemory } from "../../src/sessions/working-memory.js";
 import { atomicWriteJson } from "../../src/storage/atomic.js";
 import { loadConfig } from "../../src/storage/home.js";
@@ -96,7 +97,9 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
     if (policy === "default") {
       const global = join(paths.workspace, "MEMORY.md");
       const preference = "以后所有会话的每周摘要都用纯文本。";
-      const correction = "更正之前的长期偏好：以后每周摘要用 Markdown。";
+      const correction = "以后所有会话的每周摘要都用 Markdown。";
+      const wholeEntryInstruction = "请整条替换之前保存的每周摘要格式偏好。";
+      const correctionRequest = `${wholeEntryInstruction}\n\n${correction}`;
       const paraphrases = { add: "Use plain text in weekly summaries.", replace: "Use Markdown in weekly summaries." };
       const curateAfterRejection = (id: string, operation: "add" | "replace", fact: string) => async (response: ServerResponse) => {
         const request = api.requests.at(-1);
@@ -112,17 +115,34 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
         if (operation === "replace") assert.ok(entryId && memoryText.includes(preference));
 
         const before = await readFile(global, "utf8");
-        const target = { operation, ...(operation === "replace" ? { entryId } : {}) };
-        callTool(afterRead, `${id}-paraphrase`, "memory_curate", {
+        let beforeParaphrase = afterRead;
+        if (operation === "replace") {
+          callTool(afterRead, `${id}-missing-instruction`, "memory_curate", {
+            expectedSha256, entries: [{ operation, entryId, fact }],
+          });
+          beforeParaphrase = await api.next();
+          assert.match(lastToolText(api.requests.at(-1)), /entries\[0\]\.wholeEntryInstruction A whole replacement/);
+          assert.equal(await readFile(global, "utf8"), before);
+        }
+        const target = { operation, ...(operation === "replace" ? { entryId, wholeEntryInstruction } : {}) };
+        callTool(beforeParaphrase, `${id}-paraphrase`, "memory_curate", {
           expectedSha256, entries: [{ ...target, fact: paraphrases[operation] }],
         });
         const afterRefusal = await api.next();
-        assert.match(lastToolText(api.requests.at(-1)), /current user's own words and original language/);
+        assert.match(lastToolText(api.requests.at(-1)), /entries\[0\]\.fact.*current user's own words and original language/);
         assert.equal(await readFile(global, "utf8"), before);
         callTool(afterRefusal, id, "memory_curate", { expectedSha256, entries: [{ ...target, fact }] });
         const afterCurate = await api.next();
-        const result = JSON.parse(lastToolText(api.requests.at(-1))) as { added: number; replaced: number };
+        const result = JSON.parse(lastToolText(api.requests.at(-1))) as { added: number; replaced: number; recordedIn?: string };
         assert.deepEqual([result.added, result.replaced], operation === "add" ? [1, 0] : [0, 1]);
+        assert.ok(result.recordedIn);
+        const source = await locateSessionMemorySource(paths.sessions, result.recordedIn);
+        assert.equal(source?.role, "user");
+        assert.ok(source);
+        const wording = (await readFile(source.sessionFile, "utf8")).split("\n")[source.line - 1];
+        assert.ok(wording);
+        assert.ok(wording.includes(fact));
+        if (operation === "replace") assert.ok(wording.includes(wholeEntryInstruction));
         if (operation === "add") {
           const saved = await readFile(global, "utf8");
           callTool(afterCurate, `${id}-repeat`, "memory_remember", { fact });
@@ -137,11 +157,11 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
       await askToEdit("curate-fallback", preference, "USER.md",
         approvedText, "no-approval", curateAfterRejection("save-preference", "add", preference));
       assert.ok((await readFile(global, "utf8")).includes(preference));
-      await askToEdit("correct-curate-fallback", correction, "USER.md",
+      await askToEdit("correct-curate-fallback", correctionRequest, "USER.md",
         approvedText, "no-approval", curateAfterRejection("correct-preference", "replace", correction));
       const savedMemory = await readFile(global, "utf8");
       assert.equal(savedMemory.split(correction).length, 2);
-      assert.ok(!savedMemory.includes(preference));
+      assert.ok(!savedMemory.includes(preference) && !savedMemory.includes(wholeEntryInstruction));
 
       const detail = "The draft's review slot is Wednesday morning.";
       const savedProgress = await askToEdit("checkpoint-fallback", "请记下周三上午复核这份草稿，之后要用。", "USER.md",

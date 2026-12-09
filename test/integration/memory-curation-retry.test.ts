@@ -39,8 +39,8 @@ test("pauses repeated failed curation for one Pi generation and preserves other 
     const result = (id: string) => JSON.stringify((api.requests.at(-1)?.["messages"] as Record<string, unknown>[] | undefined)
       ?.find((message) => message["tool_call_id"] === id));
     const curation = (id: string, batch: boolean, valid = false, reverse = false) => {
-      const entries = [{ operation: "replace", entryId, fact: "I use cork holders." }];
-      if (batch) entries.push({ operation: "replace", entryId: casesId, fact: "I use green cases." });
+      const entries = [{ operation: "patch", entryId, edits: [{ before: "pine holders", after: "cork holders" }] }];
+      if (batch) entries.push({ operation: "patch", entryId: casesId, edits: [{ before: "brown cases", after: "green cases" }] });
       return { id, name: "memory_curate", input: {
         expectedSha256: valid ? revision : "malformed-revision", entries: reverse ? entries.reverse() : entries,
       } };

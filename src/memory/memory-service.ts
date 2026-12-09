@@ -8,8 +8,8 @@ import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js
 import { atomicWriteFile } from "../storage/atomic.js";
 import { PinnedContextLoader } from "./context-loader.js";
 import { inspectMemory, type ManagedEntry, normalizeFactForDedup } from "./curated-memory.js";
-import { applyMemoryPatch, type MemoryPatchEdit, MAX_MEMORY_PATCH_PARTS, mayContainMultipleFacts, MemoryPatchEditError,
-  MemoryPatchSourceError, narrowFramedLiteralEdit, narrowWholeEntryEdit, preservesFactStructure } from "./curated-memory-patch.js";
+import { applyMemoryPatch, type MemoryPatchEdit, MAX_MEMORY_PATCH_PARTS, MemoryPatchEditError,
+  MemoryPatchSourceError, narrowFramedLiteralEdit, narrowWholeEntryEdit } from "./curated-memory-patch.js";
 import { GLOBAL_MEMORY_FILE } from "./memory-paths.js";
 import { filterMemoryText, splitMemoryLines } from "./memory-privacy.js";
 import { UserFactSourceError } from "./user-fact-source.js";
@@ -308,11 +308,10 @@ async function curateEntries(current: string, entries: readonly CuratedEntry[], 
         supplied = validateMemorySources(recordedIn ? [recordedIn] : []);
       } else {
         const proposed = validateCuratedFact(entry.fact);
-        if (verify && !proposed.includes(target.fact) && mayContainMultipleFacts(target.fact)
-          && !preservesFactStructure(target.fact, proposed)) {
+        if (verify && proposed !== target.fact) {
           const instruction = entry.wholeEntryInstruction?.trim();
-          if (!instruction || proposed.includes(instruction) || instruction.includes(proposed)) {
-            throw new Error("A whole replacement could discard other saved facts. Use patch for local changes. If the user expressly replaces the whole entry, copy that separate request in wholeEntryInstruction.");
+          if (!instruction || overlapsCurationFact(instruction, entries)) {
+            throw curationRejected([`${field}.wholeEntryInstruction A whole replacement could discard other saved facts. Their scope may still apply. Use patch with supplement for an exception or edits for a value change within the same scope. If the user expressly replaces the whole entry, copy that separate request in wholeEntryInstruction.`]);
           }
           await verify(instruction, `${field}.wholeEntryInstruction`);
         }
@@ -379,6 +378,15 @@ async function curateEntries(current: string, entries: readonly CuratedEntry[], 
     content = prefix + spacing + heading + additionsText.join(eol) + eol + (suffix ? eol + suffix : "");
   }
   return { content, added: additionsText.length, replaced, removed, replacedFact, metadataOnlyUpdated };
+}
+
+function overlapsCurationFact(instruction: string, entries: readonly CuratedEntry[]): boolean {
+  const wording = instruction.normalize();
+  return entries.some((entry) => {
+    const value = "fact" in entry ? curatedFactText(entry.fact) : entry.operation === "patch" ? entry.supplement : undefined;
+    const fact = value?.normalize();
+    return Boolean(fact && (fact.includes(wording) || wording.includes(fact)));
+  });
 }
 
 function curationRejected(issues: readonly string[]): Error {

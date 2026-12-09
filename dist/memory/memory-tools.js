@@ -106,8 +106,8 @@ export function createMemoryTools(sessionId, memory, recordingSession, workingMe
         description: [
             "Curate durable cross-session facts with entries and the expectedSha256 from reading MEMORY.md. Use memory_remember for one new fact.",
             "Workspace additions follow the same scope as crossSessionFact.",
-            "Add or replace with the complete current user's original wording. Use the pSpore-memory-entry hash as entryId for changes.",
-            "Patch with exact edits.before, user wording in edits.after or a scoped supplement. A patch ignores fact and keeps existing sources. wholeEntryInstruction quotes a separate request to replace the entire entry.",
+            "Use complete current user wording and pSpore-memory-entry hashes. Use patch for value changes and supplement for exceptions that keep the existing default.",
+            "Patch exact edits.before with user wording in edits.after. Patch ignores fact and keeps sources. wholeEntryInstruction quotes a separate request to replace the entire entry.",
             "The runtime records the session. Optional file:workspace/path.md or run:ID sources are declarations. On replace, merge sources by default or set replaceSources.",
         ].join(" "),
         parameters: curateParameters,

@@ -1978,13 +1978,33 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.ok(id);
     const corrected = "Prefiero tablas compactas en todas las conversaciones futuras.";
     const revision = { expectedSha256: sha(current) };
-    const entries = [{ operation: "replace", entryId: id, fact: corrected }];
-    assert.match((await run(corrected, "memory_curate", { ...revision, entries: [...entries, { fact: unrelated }] })).text,
-      /current user's own words/);
-    assert.equal(await readFile(file, "utf8"), current);
-    assert.equal(JSON.parse((await run(corrected, "memory_curate", { ...revision, entries })).text).replaced, 1);
+    const replacement = { operation: "replace", entryId: id, fact: corrected };
+    const wholeEntryInstruction = "Reemplaza por completo la preferencia guardada sobre la visualización.";
+    const authorized = { ...replacement, wholeEntryInstruction };
+    const correctionRequest = `${wholeEntryInstruction}\n\n${corrected}`;
+    const rejectCorrection = async (prompt: string, entries: Record<string, unknown>[], reason: RegExp) => {
+      assert.match((await run(prompt, "memory_curate", { ...revision, entries })).text, reason);
+      assert.equal(await readFile(file, "utf8"), current);
+    };
+    await rejectCorrection(corrected, [replacement], /entries\[0\]\.wholeEntryInstruction A whole replacement/);
+    await rejectCorrection(corrected, [{ ...replacement, wholeEntryInstruction: corrected }],
+      /entries\[0\]\.wholeEntryInstruction A whole replacement/);
+    await rejectCorrection(corrected, [authorized], /entries\[0\]\.wholeEntryInstruction.*current user's own words/);
+    await rejectCorrection(`${corrected}\n\n> ${wholeEntryInstruction}`, [authorized],
+      /entries\[0\]\.wholeEntryInstruction.*current user's own words/);
+    await rejectCorrection(correctionRequest, [{ ...authorized, fact: "Prefiero listas compactas en todas las conversaciones futuras." }],
+      /entries\[0\]\.fact.*current user's own words/);
+    await rejectCorrection(correctionRequest, [authorized, { fact: unrelated }], /entries\[1\]\.fact.*current user's own words/);
+    const result = JSON.parse((await run(correctionRequest, "memory_curate", { ...revision, entries: [authorized] })).text);
+    assert.equal(result.replaced, 1);
+    const source = await locateSessionMemorySource(join(root, "sessions"), result.recordedIn);
+    assert.equal(source?.role, "user");
+    assert.ok(source);
+    const sourceRecord = (await readFile(source.sessionFile, "utf8")).split("\n")[source.line - 1];
+    assert.ok(sourceRecord?.includes(wholeEntryInstruction) && sourceRecord.includes(corrected));
     const updated = await readFile(file, "utf8");
-    assert.ok(updated.includes(corrected) && !updated.includes(spanish));
+    assert.ok(updated.includes(corrected) && updated.includes(chinese) && updated.includes(literal));
+    assert.ok(!updated.includes(spanish) && !updated.includes(wholeEntryInstruction) && !updated.includes(unrelated));
     const changedByUser = updated.replace("Keep this manual note.", "My hand-edited note.");
     await writeFile(file, changedByUser);
     const remove = { entries: [{ operation: "remove", entryId: id }] };
@@ -2045,7 +2065,11 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.match(systemPrompt, /past tasks as history unless current evidence applies/);
     assert.match(tools.get("memory_append") ?? "", /sourced observation as history/);
     assert.match(tools.get("memory_remember") ?? "", /only sessionFact or crossSessionFact.*Session is the default scope.*No read or hash needed/);
-    assert.match(tools.get("memory_curate") ?? "", /Workspace additions follow the same scope as crossSessionFact.*complete current user's original wording.*Patch with exact edits.before/);
+    const curate = tools.get("memory_curate") ?? "";
+    assert.match(curate, /Workspace additions follow the same scope as crossSessionFact.*complete current user wording/);
+    assert.match(curate, /patch for value changes and supplement for exceptions that keep the existing default/);
+    assert.match(curate, /exact edits\.before with user wording in edits\.after/);
+    assert.match(curate, /wholeEntryInstruction quotes a separate request to replace the entire entry/);
     const checkpoint = tools.get("session_checkpoint") ?? "";
     assert.match(checkpoint, /Checkpoint multi-stage work/);
     assert.match(checkpoint, /Skip routine checkpoints/);

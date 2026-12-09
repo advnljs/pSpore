@@ -26,7 +26,6 @@ declare const PATCH_FRAGMENT_GUIDANCE: {
 };
 type PatchFragmentFailure = keyof typeof PATCH_FRAGMENT_GUIDANCE;
 export declare function mayContainMultipleFacts(fact: string): boolean;
-export declare function preservesFactStructure(before: string, after: string): boolean;
 /** Recover a narrow edit when both versions retain the same literal frame around one value. */
 export declare function narrowWholeEntryEdit({ before, after }: MemoryPatchEdit): MemoryPatchEdit | undefined;
 /** Isolate one typed value while preserving every byte around it. The caller must verify the entire new statement. */
