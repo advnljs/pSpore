@@ -8,11 +8,6 @@ type Tween = ReturnType<Gsap["to"]>;
 
 const engine: Gsap | undefined = (window as unknown as { gsap?: Gsap }).gsap;
 const reducedQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
-// By default GSAP treats a frame slower than 500 ms as a hiccup and advances
-// only 33 ms. On a slow machine every frame of a long conversation is that
-// slow, so an entrance that starts hidden stayed hidden for many seconds.
-// Animations follow the clock instead and always finish on time.
-engine?.ticker.lagSmoothing(0);
 
 export const EASE_OUT = "expo.out";
 export const EASE_SOFT = "power3.out";
@@ -43,22 +38,19 @@ export function introChoreography(topbar: HTMLElement, panels: HTMLElement[]): v
     .fromTo(panels[2] ?? [], { autoAlpha: 0, x: 14 }, { autoAlpha: 1, x: 0, duration: 0.55 }, 0.2);
 }
 
-/**
- * Messages settle into place without ever being hidden: a conversation must be
- * readable on the first frame after it is opened, however slowly frames come.
- */
 export function animateMessagesIn(targets: Element[], staggered: boolean): void {
   if (!canAnimate() || targets.length === 0) return;
-  set(targets, { willChange: "transform" });
+  set(targets, { willChange: "transform, opacity" });
   engine!.fromTo(
     targets,
-    { y: staggered ? 14 : 10 },
+    { autoAlpha: 0, y: staggered ? 18 : 12 },
     {
+      autoAlpha: 1,
       y: 0,
-      duration: staggered ? 0.45 : 0.32,
-      stagger: staggered ? 0.03 : 0,
+      duration: staggered ? 0.5 : 0.38,
+      stagger: staggered ? 0.05 : 0,
       ease: EASE_SOFT,
-      clearProps: "transform,willChange",
+      clearProps: "willChange",
     },
   );
 }
@@ -68,8 +60,8 @@ export function animateTranscriptHero(target: Element | null): void {
   const children = Array.from(target.children);
   engine!.fromTo(
     children.length ? children : target,
-    { y: 16 },
-    { y: 0, duration: 0.5, stagger: 0.06, ease: EASE_OUT, clearProps: "transform" },
+    { autoAlpha: 0, y: 16 },
+    { autoAlpha: 1, y: 0, duration: 0.55, stagger: 0.07, ease: EASE_OUT, delay: 0.15 },
   );
 }
 
