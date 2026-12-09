@@ -1,6 +1,7 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 
 import { filterMemoryText, MEMORY_REDACTION, splitMemoryLines } from "./memory-privacy.js";
+import { REMEMBER_FACT_MAX_LENGTH, type UserFactBoundaries } from "./remember-intent.js";
 
 export interface UserFactSource {
   readonly recording: string;
@@ -8,11 +9,13 @@ export interface UserFactSource {
 }
 
 const SOURCE_REQUIRED = "Copy a complete fact in the current user's own words and original language, with its stated scope. For a reference or proposal, ask the user to state the exact fact and future-session use, or keep it in this session.";
+const BOUNDARIES_REQUIRED = "To select original text by start and end, use exact opening and closing words of the whole current user statement, including its scope and final punctuation. This option accepts one standalone, unquoted sentence. Otherwise copy a complete standalone fact or ask the user for one.";
 const LIST_MARKER = /^ {0,3}(?:[-+*]|\p{Nd}{1,9}[.)、])[ \t]+/u;
 const CODE_INDENT = /^(?: {4}| {0,3}\t)/u;
 const FENCE = /^(`{3,}|~{3,})(.*)$/u;
 const QUOTE_START = /^(?:>|["'`“‘«‹„‟「『〈《]|<\/?[A-Za-z!])/u;
 export const QUOTED_SPAN = /"[^"]*"|“[^”]*”|‘[^’]*’|«[^»]*»|‹[^›]*›|„[^“]*“|「[^」]*」|『[^』]*』|〈[^〉]*〉|《[^》]*》|`[^`]*`|(?<!\p{L})'[^']*'(?!\p{L})/gu;
+const QUOTATION_PUNCTUATION = /["`“”‘«»‹›„‟「」『』〈〉《》]|(?<!\p{L})['’]/u;
 const SENTENCES = new Intl.Segmenter(undefined, { granularity: "sentence" });
 
 /** Compare complete prose units and write the matching user wording, preserving its scope and language. */
@@ -22,6 +25,26 @@ export function verifyUserFact(source: UserFactSource, fact: string): string {
     if (unit.normalize() === wanted) return unit;
   }
   throw new Error(SOURCE_REQUIRED);
+}
+
+/** Resolve a bounded selection to the whole user-authored statement, preserving all intervening words. */
+export function selectUserFact(source: UserFactSource, selection: UserFactBoundaries): string {
+  const start = selection.start.normalize();
+  const end = selection.end.normalize();
+  const original = source.text.normalize();
+  const startAt = original.indexOf(start);
+  const endAt = original.indexOf(end);
+  if (startAt < 0 || endAt < startAt + start.length || original.lastIndexOf(start) !== startAt
+    || original.lastIndexOf(end) !== endAt) throw new Error(BOUNDARIES_REQUIRED);
+
+  const wanted = original.slice(startAt, endAt + end.length);
+  if (wanted.length <= REMEMBER_FACT_MAX_LENGTH) {
+    for (const unit of matchingProse(source.text)) {
+      if (unit.normalize() === wanted && !QUOTATION_PUNCTUATION.test(unit) && !/[?？؟]$/u.test(unit)
+        && Array.from(SENTENCES.segment(unit)).length === 1) return unit;
+    }
+  }
+  throw new Error(BOUNDARIES_REQUIRED);
 }
 
 export function createUserFactVerifier(source: UserFactSource, assertCurrentSource: () => void, signal?: AbortSignal) {

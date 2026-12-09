@@ -68,16 +68,17 @@ export class MemoryService {
             throw new Error("Read MEMORY.md and use its exact SHA-256");
         return this.#writeCurated(entries, expectedSha256, signal, recordedIn, verifyFact);
     }
-    async rememberFact(fact, sessionId, signal, verifyFact) {
+    async rememberFact(fact, sessionId, signal, verifyFact, confirmSource) {
         validateSourceId(sessionId, "sessionId");
         if (splitMemoryLines(fact).length > 1)
             throw new Error("Supply one concise fact on a single line.");
         const confirmed = verifyFact ? verifyFact(validateCuratedFact(fact, true)) : fact;
-        return this.#writeCurated([{ fact: confirmed, sources: [`session:${sessionId}`] }], undefined, signal);
+        return this.#writeCurated([{ fact: confirmed, sources: [`session:${sessionId}`] }], undefined, signal, undefined, undefined, confirmSource);
     }
-    #writeCurated(entries, expectedSha256, signal, recordedIn, verifyFact) {
+    #writeCurated(entries, expectedSha256, signal, recordedIn, verifyFact, confirmSource) {
         return this.#serialize(async () => {
             signal?.throwIfAborted();
+            confirmSource?.();
             if (entries.length === 0 || entries.length > 50)
                 throw new Error("memory_curate requires 1 to 50 entries");
             const path = join(this.#workspaceRoot, GLOBAL_MEMORY_FILE);
@@ -98,6 +99,7 @@ export class MemoryService {
                 await atomicWriteFile(path, content, 0o600, async () => {
                     if (existing === undefined) {
                         signal?.throwIfAborted();
+                        confirmSource?.();
                         await reserveMemoryFile(path);
                     }
                     else {
@@ -108,6 +110,7 @@ export class MemoryService {
                         checkExpectedHash(previousSha256, sha256(latest));
                     }
                     signal?.throwIfAborted();
+                    confirmSource?.();
                     verifyFact?.confirmSource?.();
                 });
             }

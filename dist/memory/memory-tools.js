@@ -3,9 +3,9 @@ import { Value } from "typebox/value";
 import { defineTool } from "../pi/define-tool.js";
 import { MAX_MEMORY_PATCH_TEXT, verifyMemoryPatchSource } from "./curated-memory-patch.js";
 import { ENTRY_ID_PATTERN, SOURCE_REFERENCE_PATTERN, validateMemorySources } from "./memory-service.js";
-import { MEMORY_REMEMBER_TOOL_NAME, REMEMBER_FACT_MAX_LENGTH, REMEMBER_INPUT_ERROR, rememberIntent } from "./remember-intent.js";
+import { MEMORY_REMEMBER_TOOL_NAME, REMEMBER_BOUNDARY_MAX_LENGTH, REMEMBER_BOUNDARY_MIN_LENGTH, REMEMBER_FACT_MAX_LENGTH, REMEMBER_INPUT_ERROR, rememberIntent, } from "./remember-intent.js";
 import { sessionFactAppendResult } from "./session-checkpoint-tool.js";
-import { createUserFactVerifier, verifyUserFact } from "./user-fact-source.js";
+import { createUserFactVerifier, selectUserFact, verifyUserFact } from "./user-fact-source.js";
 const appendParameters = Type.Object({
     fact: Type.String({ minLength: 1, maxLength: 2_000 }),
     runId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
@@ -30,8 +30,13 @@ const factParameters = Type.Object({ fact: Type.String({ minLength: 1, maxLength
 const rememberParameters = Type.Object({
     sessionFact: Type.Optional(Type.String({ minLength: 1, maxLength: REMEMBER_FACT_MAX_LENGTH,
         description: "Use for this task or later work in its project when scope is unstated." })),
-    crossSessionFact: Type.Optional(Type.String({ minLength: 1, maxLength: REMEMBER_FACT_MAX_LENGTH,
-        description: "Copy the complete current user's own wording in their language, for explicit future-session scope or a standing preference." })),
+    crossSessionFact: Type.Optional(Type.Union([
+        Type.String({ minLength: 1, maxLength: REMEMBER_FACT_MAX_LENGTH }),
+        Type.Object({
+            start: Type.String({ minLength: REMEMBER_BOUNDARY_MIN_LENGTH, maxLength: REMEMBER_BOUNDARY_MAX_LENGTH }),
+            end: Type.String({ minLength: REMEMBER_BOUNDARY_MIN_LENGTH, maxLength: REMEMBER_BOUNDARY_MAX_LENGTH }),
+        }, { additionalProperties: false }),
+    ], { description: "For explicit future-session scope or a standing preference, copy the current user's complete sentence, or select it with exact {start, end} text including its final punctuation. The whole sentence is saved." })),
 }, { additionalProperties: false, minProperties: 1, maxProperties: 1 });
 const curateParameters = Type.Object({
     fact: Type.Optional(Type.String({ minLength: 1, maxLength: REMEMBER_FACT_MAX_LENGTH, deprecated: true,
@@ -48,7 +53,14 @@ export function createMemoryTools(sessionId, memory, recordingSession, workingMe
     };
     const saveFact = async (fact, signal) => {
         const recording = requireRecording();
-        const result = await memory.rememberFact(fact, recording.recording, signal, (value) => verifyUserFact(recording, value));
+        const result = typeof fact === "string"
+            ? await memory.rememberFact(fact, recording.recording, signal, (value) => verifyUserFact(recording, value))
+            : await memory.rememberFact(selectUserFact(recording, fact), recording.recording, signal, undefined, () => {
+                const source = recordingSession?.();
+                if (source?.recording !== recording.recording || source.text !== recording.text) {
+                    throw new Error("The current user's source statement changed before saving memory.");
+                }
+            });
         return curationResult(result, `session:${recording.recording}`);
     };
     const append = defineTool({

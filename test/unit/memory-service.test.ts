@@ -368,6 +368,53 @@ describe("memory service", () => {
     assert.equal(await readFile(path, "utf8"), saved);
   });
 
+  test("selects a whole original statement by two boundaries without saving neighboring material", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    const fact = "When the program is public, I print the schedule in blue and do not include volunteer addresses.";
+    const memory = new MemoryService({ workspaceRoot: root });
+    let recording = { recording: "main@first", text: `Review yesterday's issue. ${fact} Close today's shared draft.` };
+    const remember = createMemoryTools("main", memory, () => recording).find((tool) => tool.name === "memory_remember");
+    assert.ok(remember);
+    const select = (start: string, end: string) => remember.execute("select", { crossSessionFact: { start, end } },
+      undefined, undefined, {} as never);
+    await assert.rejects(select("I print the schedule", "volunteer addresses."), /whole current user statement/);
+    await assert.rejects(select("When the program is public", "today's shared draft."), /whole current user statement/);
+    recording = { ...recording, text: `The manual quotes “${fact}”` };
+    await assert.rejects(select("When the program is public", "volunteer addresses."), /whole current user statement/);
+    recording = { ...recording, text: `${fact} ${fact}` };
+    await assert.rejects(select("When the program is public", "volunteer addresses."), /whole current user statement/);
+    await assert.rejects(readFile(path), { code: "ENOENT" });
+
+    recording = { ...recording, text: `Review yesterday's issue. ${fact} Close today's shared draft.` };
+    await select("When the program is public", "volunteer addresses.");
+    const written = await readFile(path, "utf8");
+    assert.ok(written.includes(fact));
+    assert.match(written, /session:main@first/);
+    assert.doesNotMatch(written, /yesterday|shared draft/);
+  });
+
+  test("rechecks the active user entry and its wording before writing a selected statement", async () => {
+    for (const change of [{ recording: "main@next" }, { text: "For this show, I use a white mount." }]) {
+      const root = await workspace();
+      let recording = { recording: "main@first", text: "For future shows, I use a charcoal mount behind small photographs." };
+      class ChangedSourceLoader extends PinnedContextLoader {
+        override async validateMemoryUpdate(current: Buffer, proposed: Buffer): Promise<void> {
+          await super.validateMemoryUpdate(current, proposed);
+          recording = { ...recording, ...change };
+        }
+      }
+      const pinnedContext = new ChangedSourceLoader({ workspaceRoot: root, pinnedFiles: ["MEMORY.md"], maxPinnedTokens: 500 });
+      const memory = new MemoryService({ workspaceRoot: root, pinnedContext });
+      const remember = createMemoryTools("main", memory, () => recording).find((tool) => tool.name === "memory_remember");
+      assert.ok(remember);
+      await assert.rejects(remember.execute("select", {
+        crossSessionFact: { start: "For future shows", end: "behind small photographs." },
+      }, undefined, undefined, {} as never), /source statement changed/);
+      await assert.rejects(readFile(join(root, "MEMORY.md")), { code: "ENOENT" });
+    }
+  });
+
   test("creates absent global memory only when explicitly saving a standalone fact", async () => {
     const root = await workspace();
     const path = join(root, "MEMORY.md");

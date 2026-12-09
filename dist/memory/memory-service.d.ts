@@ -55,7 +55,7 @@ export declare class MemoryService {
         replaced: number;
         removed: number;
     }>;
-    rememberFact(fact: string, sessionId: string, signal?: AbortSignal, verifyFact?: (fact: string) => string): Promise<{
+    rememberFact(fact: string, sessionId: string, signal?: AbortSignal, verifyFact?: (fact: string) => string, confirmSource?: () => void): Promise<{
         recordedIn?: string;
         path: string;
         previousSha256: string;

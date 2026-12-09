@@ -71,7 +71,9 @@ describe("policy", () => {
     const globalPolicy = await PolicyEngine.create({ ...options, mode: "allow_all", rules: [fileRule("deny")] });
     const local = { ...request, input: { sessionFact: request.input.fact, crossSessionFact: null } };
     const global = { ...request, input: { crossSessionFact: request.input.fact } };
+    const bySource = { ...request, input: { crossSessionFact: { start: "Complete source", end: "for future sessions." } } };
     assert.equal((await globalPolicy.evaluate(global)).decision, "deny");
+    assert.deepEqual(await globalPolicy.evaluate(bySource), await globalPolicy.evaluate(global));
     assert.deepEqual(await globalPolicy.evaluate(local), {
       decision: "allow", capability: "memory.write", canonicalTarget: "session:main",
       summary: "Append a fact to the current session checkpoint", riskReasons: [],
@@ -80,6 +82,7 @@ describe("policy", () => {
       rules: [{ capability: "memory.write", effect: "deny", target: "session:main" }] });
     assert.equal((await localDeny.evaluate(local)).decision, "deny");
     assert.equal((await localDeny.evaluate(global)).decision, "allow");
+    assert.deepEqual(await localDeny.evaluate(bySource), await localDeny.evaluate(global));
     const malformed = await globalPolicy.evaluate({ ...local, input: { ...local.input, path: "other.md" } });
     assert.equal(malformed.decision, "deny");
     assert.equal(malformed.canonicalTarget, undefined);
