@@ -14,6 +14,52 @@ const roots: string[] = [];
 afterEach(async () => Promise.all(roots.splice(0).map(async (root) => rm(root, { recursive: true, force: true }))));
 
 describe("memory service", () => {
+  test("narrows whole-entry patches for short facts with a verified, intact frame in one atomic batch", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    const header = "# Keep the handwritten checklist.\n";
+    const old = ["Catalog covers use cotton stock.", "Shipment sleeves use thin paper.", "Keep the packing tags upstairs; count spare boxes daily."];
+    const corrected = ["Catalog covers use linen stock.", "Shipment sleeves use thick paper."];
+    await writeFile(path, header);
+    const memory = new MemoryService({ workspaceRoot: root });
+    await memory.curate(digest(header), old.map((fact) => ({ fact, sources: ["session:prior"] })));
+    const initial = await readFile(path, "utf8");
+    const ids = [...initial.matchAll(/pSpore-memory-entry:([a-f0-9]{64})/g)].map((match) => match[1]!);
+    let user = "";
+    const tool = createMemoryTools("main", memory, () => ({ recording: "main@correction", text: user }))
+      .find(({ name }) => name === "memory_curate");
+    assert.ok(tool);
+    const makeEdit = (index: number, after: string) => ({ operation: "patch", entryId: ids[index],
+      edits: [{ before: old[index], after }] });
+    const edits = corrected.map((fact, index) => makeEdit(index, fact));
+    const send = (entries: readonly unknown[], expectedSha256 = digest(initial)) => tool.execute("short-patch", {
+      expectedSha256, entries,
+    }, undefined, undefined, {} as never);
+
+    user = `Rehearsal notes only: ${corrected.join(" ")}`;
+    await assert.rejects(send(edits), /complete fact in the current user's own words/);
+    user = "Replace the old material with linen.";
+    await assert.rejects(send([edits[0]]), /complete fact in the current user's own words/);
+    user = "For training sessions catalog covers use linen stock.";
+    await assert.rejects(send([makeEdit(0, user)]), /must preserve part of the existing fact/);
+    user = "Keep the packing tags downstairs.";
+    await assert.rejects(send([makeEdit(2, user)]), /separate exact fragments/);
+    user = corrected.join(" ");
+    await assert.rejects(send(edits, "0".repeat(64)), /Memory conflict/);
+    assert.equal(await readFile(path, "utf8"), initial);
+
+    const result = await send(edits);
+    assert.equal((result.details as { replaced: number }).replaced, 2);
+    const content = await readFile(path, "utf8");
+    assert.ok(content.startsWith(header) && content.includes(old[2]!));
+    assert.deepEqual([...content.matchAll(/pSpore-memory-entry:([a-f0-9]{64})/g)].map((match) => match[1]!), ids);
+    for (const [index, fact] of corrected.entries()) {
+      assert.ok(!content.includes(old[index]!));
+      const line = content.split("\n").find((line) => line.startsWith(`- ${fact} `));
+      assert.ok(line?.includes("session:prior") && line.includes("session:main@correction"));
+    }
+  });
+
   test("normalizes full-field patch and replace calls without authorizing source changes", async () => {
     const root = await workspace();
     const path = join(root, "MEMORY.md");

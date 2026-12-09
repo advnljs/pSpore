@@ -55,6 +55,37 @@ export function preservesFactStructure(before: string, after: string): boolean {
   return edited > 0 && longest >= 2 && matched > edited;
 }
 
+/** Recover a narrow edit when both versions retain the same literal frame around one value. */
+export function narrowWholeEntryEdit({ before, after }: MemoryPatchEdit): MemoryPatchEdit | undefined {
+  if (before.length > MAX_MEMORY_PATCH_TEXT || after.length > MAX_MEMORY_PATCH_TEXT
+    || mayContainMultipleFacts(before) || mayContainMultipleFacts(after)
+    || maskQuotations(before) !== before || maskQuotations(after) !== after) return undefined;
+  const previous = [...WORDS.segment(before)];
+  const updated = [...WORDS.segment(after)];
+  if (previous.length !== updated.length) return undefined;
+  const first = previous.findIndex(({ segment }, index) => segment !== updated[index]?.segment);
+  const last = previous.findLastIndex(({ segment }, index) => segment !== updated[index]?.segment);
+  if (first < 1 || !previous.slice(0, first).some(({ isWordLike }) => isWordLike)) return undefined;
+
+  let changed = 0;
+  let preserved = 0;
+  for (const [index, old] of previous.entries()) {
+    const next = updated[index]!;
+    if (old.segment === next.segment) {
+      if (old.isWordLike && index >= first && index <= last) return undefined;
+      if (old.isWordLike) preserved += 1;
+    } else {
+      if (!old.isWordLike || !next.isWordLike) return undefined;
+      changed += 1;
+    }
+  }
+  if (preserved < 2 || preserved <= changed) return undefined;
+  return {
+    before: before.slice(previous[first]!.index, previous[last + 1]?.index ?? before.length),
+    after: after.slice(updated[first]!.index, updated[last + 1]?.index ?? after.length),
+  };
+}
+
 function factParts(text: string): string[] {
   const parts: string[] = [];
   for (const { segment, index } of SENTENCES.segment(maskQuotations(text))) {
@@ -93,7 +124,7 @@ export function applyMemoryPatch(fact: string, edits: readonly MemoryPatchEdit[]
   }
   const tail = fact.slice(previousEnd);
   if (ranges.length && !/[\p{L}\p{N}]/u.test(remaining + tail)) {
-    throw new Error("A patch must preserve part of the existing fact. Use replace only for an explicit whole-entry replacement.");
+    throw new Error("A patch must preserve part of the existing fact. Put only the exact old value from MEMORY.md in edits.before and the user's new value in edits.after. Use replace only for an explicit whole-entry replacement.");
   }
   updated += tail;
   if (supplement && !updated.endsWith(` ${supplement}`) && !completeClauses(updated).includes(supplement)) {

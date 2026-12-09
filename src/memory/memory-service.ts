@@ -8,7 +8,7 @@ import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js
 import { atomicWriteFile } from "../storage/atomic.js";
 import { PinnedContextLoader } from "./context-loader.js";
 import { inspectMemory, type ManagedEntry, normalizeFactForDedup } from "./curated-memory.js";
-import { applyMemoryPatch, type MemoryPatchEdit, MAX_MEMORY_PATCH_PARTS, mayContainMultipleFacts,
+import { applyMemoryPatch, type MemoryPatchEdit, MAX_MEMORY_PATCH_PARTS, mayContainMultipleFacts, narrowWholeEntryEdit,
   preservesFactStructure } from "./curated-memory-patch.js";
 import { GLOBAL_MEMORY_FILE } from "./memory-paths.js";
 import { filterMemoryText, splitMemoryLines } from "./memory-privacy.js";
@@ -179,17 +179,27 @@ async function curateEntries(current: string, entries: readonly CuratedEntry[], 
     return target;
   };
   const patches = entries.filter((entry) => entry.operation === "patch");
+  const normalizedPatches = new Map<CuratedEntry, { edit: MemoryPatchEdit; fullStatement: string }>();
   if (patches.length) {
-    for (const { entryId, expectedSources } of patches) {
-      const target = requireTarget(entryId);
-      if (expectedSources === undefined) continue;
-      const listed = validateMemorySources(expectedSources);
-      const saved = new Set(target.sources);
-      if (listed.length !== saved.size || !listed.every((source) => saved.has(source))) {
-        throw new Error("Patch preserves the saved sources. Omit sources or copy the exact current source list from MEMORY.md. To change sources, use replace with the unchanged fact and replaceSources.");
+    for (const patch of patches) {
+      const target = requireTarget(patch.entryId);
+      if (patch.expectedSources !== undefined) {
+        const listed = validateMemorySources(patch.expectedSources);
+        const saved = new Set(target.sources);
+        if (listed.length !== saved.size || !listed.every((source) => saved.has(source))) {
+          throw new Error("Patch preserves the saved sources. Omit sources or copy the exact current source list from MEMORY.md. To change sources, use replace with the unchanged fact and replaceSources.");
+        }
+      }
+      const [whole] = patch.edits;
+      if (patch.edits.length === 1 && patch.supplement === undefined && whole?.before === target.fact) {
+        const edit = narrowWholeEntryEdit(whole);
+        if (edit) normalizedPatches.set(patch, { edit, fullStatement: whole.after });
       }
     }
-    const fragments = patches.flatMap(({ edits }) => edits.map(({ after }) => after));
+    const fragments = patches.flatMap((patch) => {
+      const normalized = normalizedPatches.get(patch);
+      return normalized ? [normalized.edit.after] : patch.edits.map(({ after }) => after);
+    });
     const supplements = patches.flatMap(({ supplement }) => supplement === undefined ? [] : [supplement]);
     if (fragments.length + supplements.length > MAX_MEMORY_PATCH_PARTS) {
       throw new Error(`memory_curate accepts at most ${MAX_MEMORY_PATCH_PARTS} patch parts per update.`);
@@ -200,7 +210,11 @@ async function curateEntries(current: string, entries: readonly CuratedEntry[], 
   let candidates: string[] | undefined;
   const verify = verifyFact && ((fact: string) => {
     candidates ??= entries.flatMap((entry) => {
-      if (entry.operation === "remove" || entry.operation === "patch") return [];
+      if (entry.operation === "remove") return [];
+      if (entry.operation === "patch") {
+        const normalized = normalizedPatches.get(entry);
+        return normalized ? [normalized.fullStatement] : [];
+      }
       const text = curatedFactText(entry.fact);
       if (entry.operation !== "replace") return [text];
       const target = findTarget(entry.entryId);
@@ -237,7 +251,9 @@ async function curateEntries(current: string, entries: readonly CuratedEntry[], 
       let supplied: string[];
       let replaceSources = false;
       if (entry.operation === "patch") {
-        fact = validateCuratedFact(applyMemoryPatch(target.fact, entry.edits, entry.supplement));
+        const normalized = normalizedPatches.get(entry);
+        if (normalized && verify) await verify(normalized.fullStatement);
+        fact = validateCuratedFact(applyMemoryPatch(target.fact, normalized ? [normalized.edit] : entry.edits, entry.supplement));
         supplied = validateMemorySources(recordedIn ? [recordedIn] : []);
       } else {
         const proposed = validateCuratedFact(entry.fact);
