@@ -292,7 +292,7 @@
     </dialog>
 
     <dialog id="agent-compose-dialog" class="session-rename-dialog agent-compose-dialog" aria-labelledby="agent-compose-label">
-      <form id="spawn-form" autocomplete="off">
+      <form id="spawn-form" autocomplete="off" novalidate>
         <label id="agent-compose-label" for="spawn-objective">新建子 Agent</label>
         <p id="agent-compose-parent" class="agent-compose-parent"></p>
         <textarea id="spawn-objective" name="objective" rows="5" maxlength="16384" required placeholder="例如：检查测试失败的根因…"></textarea>
@@ -305,7 +305,7 @@
     </dialog>
 
     <dialog id="context-window-dialog" class="session-rename-dialog context-window-dialog" aria-labelledby="context-window-label" aria-describedby="context-window-hint">
-      <form id="context-window-form" autocomplete="off">
+      <form id="context-window-form" autocomplete="off" novalidate>
         <label id="context-window-label" for="context-window-input">会话上下文窗口</label>
         <p id="context-window-hint" class="context-window-hint"></p>
         <div class="context-window-field">
