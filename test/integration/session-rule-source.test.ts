@@ -142,7 +142,7 @@ test("compaction keeps direct user rules verifiable and separates their scope fr
     await prompt(exception);
     const proceed = await api.next();
     assert.ok(request().includes(exception));
-    assert.match(request(), /Apply explicit revisions, cancellations or one-time exceptions directly/);
+    assert.match(request(), /Apply explicit corrections, cancellations and one-time exceptions, including user confirmation after you flag a conflict/);
     const replacement = "Approved fixture plan.\n";
     tool(proceed, "scope-exception", "edit", {
       path: "sluice-plan.txt", content: replacement, expectedSha256: createHash("sha256").update(original).digest("hex"),

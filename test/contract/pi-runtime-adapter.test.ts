@@ -784,7 +784,7 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.match(afterFirst, /pending-verification-one/);
     assert.match(afterFirst, /corrected-role-one/);
     assert.match(afterFirst, /A conflicting request alone leaves the rule in force/);
-    assert.match(afterFirst, /explicit revisions, cancellations or one-time exceptions directly, including user confirmation after you flag a conflict/);
+    assert.match(afterFirst, /Apply explicit corrections, cancellations and one-time exceptions, including user confirmation after you flag a conflict/);
     assert.equal(afterFirst.split(nextStep).length - 1, 1);
     assert.doesNotMatch(afterFirst, /synthetic-short-password|another-synthetic-secret/);
     await observation(adapter, "main");
@@ -1615,19 +1615,19 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
       assert.doesNotMatch(continued, /Continue the original user task after context compaction|Completed tool batch|fake-fixture-key-216/);
       if (change === "none") {
         assert.ok(continued.includes(original));
-        assert.match(continued, /Original user request for this in-progress turn/);
+        assert.match(continued, /Current direct user request, restored for this turn/);
         assert.match(continued, /Some source text was withheld/);
-        assert.doesNotMatch(await readFile(sessionFile, "utf8"), /Original user request for this in-progress turn/);
+        assert.doesNotMatch(await readFile(sessionFile, "utf8"), /Current direct user request, restored for this turn/);
       } else if (change === "long") {
         assert.match(continued, /session_checkpoint recall with ref [a-f0-9]{16}:[a-f0-9]+/);
         assert.doesNotMatch(continued, /仅限内部审阅|公开的展品编号/);
       } else if (change === "steering" || change === "supplement") {
-        assert.doesNotMatch(continued, /Original user request for this in-progress turn/);
+        assert.doesNotMatch(continued, /Current direct user request, restored for this turn/);
         assert.ok(continued.includes(replacement));
         assert.match(continued, /Use as historical evidence/);
         assert.ok(continued.includes(original), "the earlier conditions retain historical provenance");
       } else {
-        assert.doesNotMatch(continued, /Liana Calder|Original user request for this in-progress turn/);
+        assert.doesNotMatch(continued, /Liana Calder|Current direct user request, restored for this turn/);
         if (change === "notes") assert.match(continued, /corrected delivery tag/);
       }
     });

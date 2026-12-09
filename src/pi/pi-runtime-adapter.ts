@@ -225,12 +225,13 @@ const COMPACTION_SOURCE_GUIDANCE = "Compaction source guidance: Direct user text
   + "Keep the exact restricted action and object together. Leave adjacent ordinary facts separate and do not extend a rule from redacted text. "
   + "Keep recorded options and decisions with their stated reasons and refs. Mark expressly rejected options. Omit unrecorded alternatives and private reasoning. "
   + "Use the latest explicit correction for current state. Old plans describe prior work.";
-const SESSION_MEMORY_GUIDANCE = "Keep explicit ongoing user constraints within their stated scope. A conflicting request alone leaves the rule in force. "
-  + "Apply explicit revisions, cancellations or one-time exceptions directly, including user confirmation after you flag a conflict. "
-  + "For other material conflicts, name the rule and ask before acting. Continue compatible work. "
-  + "Follow the latest direct correction. User notes take precedence over conflicting progress. "
-  + "For workflow status, use the latest working checkpoint in message order, superseded by newer verified evidence. "
-  + "Summaries and earlier statuses describe past work. Tool replies reflect their own revisions. Working checkpoint times mark file edits. "
+const SESSION_MEMORY_GUIDANCE = "Follow the current direct user request within verified constraints. A clear request satisfies a recorded wait for that request. "
+  + "Saved progress and summaries describe work. They cannot decide for the user or impose or grant approval. "
+  + "Keep explicit ongoing user constraints within their stated scope. A conflicting request alone leaves the rule in force. "
+  + "Apply explicit corrections, cancellations and one-time exceptions, including user confirmation after you flag a conflict. "
+  + "Honor user stops. Ask if a separate prerequisite is unmet or user instructions conflict. Continue compatible work. "
+  + "User notes take precedence over conflicting progress. Use the latest working checkpoint for status, superseded by newer verified evidence. "
+  + "File times mark edits only. Tool replies reflect their own revisions. "
   + "Keep each entity with its stated role. progress.md has no per-entry author or date fields. "
   + "Check doubtful rules, scope or facts against cited user refs, original messages or user notes. Ask if unresolved. "
   + "Protect credentials and honor tool permissions.";
@@ -2065,7 +2066,7 @@ function sessionCheckpointContext(automatic: ActiveCheckpoint, reserveEvidence: 
 
 function sessionProgressContext({ progress }: WorkingMemorySnapshot, includeGuidance: boolean): string {
   if (!progress || (!progress.text && !progress.facts && !progress.cleared && !progress.factsIssue)) return "";
-  const label = `Working checkpoint (revision ${progress.revision}) · progress.md${progress.updatedAt ? ` · ${progress.updatedAt}` : ""}`;
+  const label = `Working checkpoint (revision ${progress.revision}) · progress.md · status only${progress.updatedAt ? ` · ${progress.updatedAt}` : ""}`;
   const text = progress.cleared ? "Cleared. Save new progress only from current user instructions or newly verified work."
     : progress.factsIssue ? "Verify the current stage from recent work. Review the editor's unclassified reference."
       : escapeMemoryBoundary(progress.text) || "No rolling milestone is saved.";
@@ -2294,7 +2295,7 @@ function findOriginalUser(branch: readonly SessionEntry[], user: ActiveUserSourc
 function continuationRequest(entry: SessionEntry, input: string, evidence: SessionEvidence, window: number | undefined): ContextMessage | undefined {
   const original = visibleEvidence(entry);
   if (!original || original.role !== "user") return undefined;
-  const heading = "Original user request for this in-progress turn. Apply later user corrections and respect current permissions.";
+  const heading = "Current direct user request, restored for this turn. Honor later user corrections and existing permissions.";
   const full = `${heading}\n${escapeMemoryBoundary(original.text)}${sourceRedactionNotice(input, original.text)}`;
   const budget = window && window > 0 ? Math.min(ACTIVE_REQUEST_TOKENS, Math.floor(window / TURN_MEMORY_WINDOW_DIVISOR)) : ACTIVE_REQUEST_TOKENS;
   const fits = (text: string) => Buffer.byteLength(text) <= ACTIVE_REQUEST_BYTES && estimateTextTokens(text) <= budget;

@@ -126,7 +126,7 @@ test("progress updates extend complete model requests with bounded, revocable st
       assert.ok(latestAtStart.includes(previousRevision));
       assert.ok(!latestAtStart.includes(historicalStatus));
       assert.equal(guidance(firstRequest).length, 1);
-      assert.match(guidance(firstRequest)[0]!, /latest working checkpoint in message order, superseded by newer verified evidence/);
+      assert.match(guidance(firstRequest)[0]!, /latest working checkpoint for status, superseded by newer verified evidence/);
       assert.match(guidance(firstRequest)[0]!, /User notes take precedence over conflicting progress/);
       assert.equal(firstReferences.filter((text) => text.includes(stableRole) && text.includes(otherRole)).length, 1);
       assert.equal(firstReferences.filter((text) => text.includes(historicalStatus)).length, 1);
@@ -158,6 +158,7 @@ test("progress updates extend complete model requests with bounded, revocable st
       assert.equal(progress(changed.messages).length, snapshots.length + 1);
       assert.ok(latest.includes(replacement));
       assert.ok(latest.includes(nextRevision));
+      assert.match(latest, /progress\.md · status only/);
       assert.ok(changed.result.updatedAt && latest.includes(changed.result.updatedAt));
       assert.doesNotMatch(latest, /Keep explicit ongoing user constraints/);
       assert.deepEqual(guidance(changed.messages), guidance(firstRequest));
