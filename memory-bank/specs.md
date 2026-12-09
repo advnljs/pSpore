@@ -1,5 +1,12 @@
 # Specifications
 
+## 2026-12-09 Windows 本地脚本回退；Linux emoji（并入 0.1.76）
+
+- 用户要求把 `memory-bank/windows-script-fallback.md`（`codex/win10-port` 上 25f1179 记录的问题）实现并验证，合并到 0.1.76 一起发。
+- 要求：Windows 上随包 Node 缺少某项能力时，Agent 能只对该步骤改用本机已有的 PS1/BAT/CMD，沿用命令审批，不绕过 Windows 执行策略，并按实际产物核验；错误要区分 pSpore 预检、审批拒绝/取消、Windows 拒绝、启动失败、脚本退出码、产物错误；只删除本作业创建的文件。
+- 用户要求修复 Linux 上部分 emoji 不显示（界面和正文都有），可以用 SVG；资源必须放进 overlay（应用自身资源），全量安装包相对 overlay 只多 Chromium/Electron 运行时。
+- 落实：内置 Twemoji COLR 字体 `src/desktop/assets/fonts/twemoji.woff2`（476 KB）排在系统 emoji 字体之后；界面符号（置顶、重命名、删除、子任务、回到父会话、勾选、发送键、通知打开）改为内联 SVG。
+
 ## 2026-12-08 子任务为独立会话；会话切换必须立即可见（0.1.76）
 
 - 用户安装 0.1.75 后反馈：子 Agent 仍点不进去；父会话把子任务结果显示成一条用户消息加一条回复（问答对）。

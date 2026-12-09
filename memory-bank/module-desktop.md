@@ -1,8 +1,15 @@
 # Module: Electron Desktop
 
+## emoji 字体与界面 SVG 标记（0.1.76）
+
+- `src/desktop/assets/fonts/twemoji.woff2`：`twemoji-colr-font` 15.0.3（Mozilla twemoji-colr 构建的 COLR/CPAL Twemoji，Emoji 15.0），许可证与署名在同目录 `TWEMOJI-LICENSE.md`（字体 OFL-1.1，图形 CC-BY 4.0）。`scripts/copy-desktop-assets.mjs` 复制到 `dist/desktop/assets/fonts/`，随 `dist/**/*` 进 app.asar，因此 overlay 也携带。
+- `styles.css` 顶部 `@font-face "pSpore Emoji"`（带 emoji 的 unicode-range，不含 ASCII），`--font-sans`/`--font-mono` 中排在 Noto Color Emoji / Segoe UI Emoji / Apple Color Emoji 之后；通知窗口同样声明并在 CSP 加 `font-src 'self'`。mac/Windows 仍用系统 emoji。
+- `src/desktop/renderer/icons.ts` 的 `uiIcon(name)` 生成内联 SVG（pin、pencil、close、child、back、check、enter、external），替换原先依赖字体的 📌 ✎ ✕ ↳ ← ✓ ↵ ↗。英文文案键由「← 回到父会话」改为「回到父会话」。
+- 验证：`test/desktop/child-sessions.mjs` 用 CDP `CSS.getPlatformFontsForNode` 读取 emoji 段落实际字体；验证工作流移除 `fonts-noto-color-emoji` 并设 `PSPORE_EXPECT_BUNDLED_EMOJI=1` 时断言由自带字体绘制。
+
 ## 子会话、派发记录与会话切换（0.1.76）
 
-- `conversationRows(messages, offset, running, tasks)` 新增两类行：`brief`（子会话第 0 条消息，显示为「父 Agent 派发」，正文是任务目标，带「← 回到父会话」）和 `dispatch`（父会话里每个子任务一条记录，按 `parentMessageCount` 插在派发那一轮之后；锚点早于已加载窗口则跳过，恰在窗口前一条则放在窗口开头，无锚点放末尾）。
+- `conversationRows(messages, offset, running, tasks)` 新增两类行：`brief`（子会话第 0 条消息，显示为「父 Agent 派发」，正文是任务目标，带「← 回到父会话」）和 `dispatch`（父会话里每个子任务一条记录，按 `parentMessageCount` 插在派发那一轮之后；锚点早于已加载窗口则跳过，恰在窗口前一条则放在窗口开头；没有 `parentMessageCount` 的任务不放在末尾，委派任务出现在其结果回送的位置，否则只在会话列表里）。
 - 带 `<child-task-result>` 标签的回送消息不渲染；记录已删除的任务显示为不可点的「任务记录已不在」。
 - `childTaskRows` 只取 `parentId` 为当前会话、且创建时间不早于根会话的子任务。卡片点击 `selectSession(agent.sessionId)`；子会话无视图时按钮禁用。
 - 已结束的子会话（`retired` 或任务终态）禁用发送，占位提示改为只读说明，`submitComposer` 直接提示不提交。

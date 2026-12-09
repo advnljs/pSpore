@@ -1,5 +1,9 @@
 # Project Navigation
 
+Windows 本地脚本回退：`src/shell/windows-script.ts`、`src/shell/windows-model-shell.ts`、`src/tools/core-tools.ts`、`src/policy/policy.ts`；Windows 实机测试 `test/integration/windows-shell.test.ts` 由 `build-windows.yml`（`Package Windows x64` 可手动触发）运行。设计与验收：`memory-bank/windows-script-fallback.md`、`docs/detailed-design.md` §12.2.1。
+
+桌面 emoji 与图标：字体 `src/desktop/assets/fonts/`，SVG 标记 `src/desktop/renderer/icons.ts`。
+
 Fork 式子任务：`test/integration/agent-manager.test.ts` 用假宿主检查派生时刻的 fork 点、首条消息和用量基线；`test/contract/pi-runtime-adapter.test.ts` 检查 Pi 会话复制与占位工具结果；`test/integration/agent-fork.test.ts` 用真实 Daemon 和本地模型接口覆盖命令派生与 `agent_spawn` 工具派生（需要 Linux `/proc`）。
 
 子会话与派发记录：`src/agents/child-result.ts`（回送消息格式与识别）；`test/unit/desktop-conversation.test.ts` 覆盖 brief/dispatch 行的位置；`test/desktop/child-sessions.mjs` 在 Linux Electron 里检查派发记录、只读子会话、返回父会话和慢帧下的会话切换（`PSPORE_DESKTOP_SHOTS=<目录>` 保存截图）。

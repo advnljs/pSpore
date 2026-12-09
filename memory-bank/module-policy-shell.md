@@ -1,5 +1,13 @@
 # Module: Policy and Shell
 
+## Windows 本地脚本回退（0.1.76）
+
+- 入口：`src/shell/windows-script.ts`（`windowsScriptCall`：校验绝对盘符路径、扩展名、参数，生成 `command` 供审批显示、`launch` 供执行），`src/shell/windows-model-shell.ts`（`planWindowsModelShell`：script 需 `host-shell` 与 `fallbackReason`，不能与 `command` 同用；预检错误统一前缀 `pSpore preflight refused the call before approval or launch:`；新增 WPS ProgID `KWPS/WPS/KET/ET/KWPP/WPP.Application`），`src/tools/core-tools.ts`（Windows schema 的 `script`/`args`，`validateCoreToolCall` 检查脚本存在，启动失败报 `The Windows host could not start …`），`src/policy/policy.ts`（`windowsScriptPreview`：审批显示调用、摘要「run PowerShell/batch script」、工作区外加风险）。
+- 执行策略：不加 `-ExecutionPolicy Bypass`。PowerShell 对被策略或签名检查拒绝的脚本以退出码 0 结束，所以 `launch` 用 `try { & '…' } catch [PSSecurityException]` 写出 `Windows refused to run the script: …` 并以 1 退出。cmd 用 `/u`，内置命令输出 UTF-16LE，中文参数可正确回显。
+- 能力标记 `windows.script-fallback.v1`（`src/platform/agent-tool-contract.ts`）；模型指南在 `WINDOWS_PIPE_SYNTAX_GUIDELINES` 末尾两条。
+- 测试：`test/unit/windows-model-shell.test.ts`（规划、引号、拒绝、WPS ProgID）、`test/unit/host-policy-interfaces.test.ts`（审批显示与风险）、`test/integration/windows-shell.test.ts`（仅 Windows：中文/空格/括号路径的 PS1 命名参数与退出码 7、BAT 的 `&|` 与空参数及退出码 5、CMD、预检缺失脚本、`Restricted`/`AllSigned` 下的拒绝报告）。
+- 常见坑：批处理内用 `%~2` 直接 echo 会执行参数里的 `&|`，脚本作者应用延迟展开；这是脚本侧问题，调用侧引号已正确。
+
 ## Windows 和 Linux 进程诊断
 
 0.1.68 候选给 Windows 普通查询最多 60 秒启动系统 PowerShell 并收取固定结果。调用方取消仍能立即停止查询；只有本进程的计时器可以报告超时。超时不会申请 UAC。管理员查询沿用原有授权流程与 120 秒上限。普通查询完成后仍只按真实权限拒绝和任务所需字段决定是否提出单次管理员复查。

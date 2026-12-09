@@ -1,6 +1,10 @@
 # Windows 上从 Node 转用 PS/BAT 并验证结果
 
-**状态：设计交接，2026-12-08。** 用户希望 pSpore 在随包 Node 缺少某项能力时，能自行调用合适的 Windows 工具，再用实际产物完成验证。本次只交付设计文档。下文的建议流程和验收用例均待实现与 Windows 实测。
+**状态：设计交接，2026-12-08；0.1.76 已实现脚本入口（2026-12-09）。** 用户希望 pSpore 在随包 Node 缺少某项能力时，能自行调用合适的 Windows 工具，再用实际产物完成验证。
+
+> 0.1.76 实现情况：`shell` 的 `host-shell` 新增 `script` + `args`（`.ps1` → PowerShell，`.bat/.cmd` → cmd），沿用命令审批并显示完整调用，不绕过执行策略；被执行策略或签名检查拒绝时报告 `Windows refused to run the script: …` 并以 1 退出（PowerShell 原本返回 0）。预检拒绝统一以 `pSpore preflight refused the call before approval or launch:` 开头。Windows CI 实机覆盖了 PS1（中文、空格、括号路径，命名参数，退出码）、BAT/CMD（含 `&|`、空参数、退出码）与 `Restricted`/`AllSigned` 拒绝。**尚未做**：真实 WPS 的五卷 DOCX 嵌入、逐份提取与 ZIP 重建的端到端验收（需要装有 WPS 的 Windows 机器），见下文验收用例。实现说明见 `module-policy-shell.md`。
+
+下文为原设计交接内容。
 
 ## 故障发生在哪里
 

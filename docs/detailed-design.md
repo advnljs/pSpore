@@ -606,6 +606,15 @@ interface ShellRequest {
 - 长进程获得 opaque `processId`；`write/signal/poll` 操作也通过 ownership 和 policy 检查。
 - Daemon shutdown 先发 TERM，grace 后 KILL；只处理 pSpore 自己创建且身份仍匹配的 process group。
 
+### 12.2.1 Windows 本地脚本回退（0.1.76）
+
+Windows 上模型 shell 默认是随包 Node。任务的某一步需要 Node 没有的系统能力（WPS/Office COM 等）时，模型以 `interpreter: "host-shell"`、`script`（绝对盘符路径）、`args`（字符串数组，最多 64 个，每个 ≤4096 字符）和 `fallbackReason` 调用：
+
+- 扩展名决定解释器：`.ps1` → PowerShell（用户点名 pwsh 时用 pwsh），`.bat/.cmd` → cmd。其他扩展、相对/UNC 路径、换行或 NUL、cmd 参数中的 `"` 或 `%` 在审批前由预检拒绝，消息以 `pSpore preflight refused the call before approval or launch:` 开头；脚本不存在同样在预检拒绝。
+- 参数逐个转义：PowerShell 用单引号字面量（裸 `-Name`/`-Name:` 作参数名绑定），cmd 用双引号。审批显示完整调用（`& 'C:\…\x.ps1' -JobPath '…'`），脚本在工作区外时附加风险说明。
+- 不绕过执行策略：引导脚本经 `-EncodedCommand` 启动，再以 `& 'script.ps1'` 调用，策略与签名检查照常生效。PowerShell 对被策略拒绝的脚本会以退出码 0 结束，因此启动器捕获 `PSSecurityException`，写出 `Windows refused to run the script: …` 并以 1 退出，避免把拒绝当作脚本结果。
+- 能力标记 `windows.script-fallback.v1`；模型指南要求只对该步骤回退、以实际产物核验、区分预检/审批/Windows 拒绝/启动失败/脚本退出码/产物错误，重试前检查已有输出、只删除本作业创建的文件。
+
 ### 12.3 sudo
 
 - policy 把任何 privilege escalation 标为 `privilege.escalate`。

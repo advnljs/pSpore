@@ -1,5 +1,10 @@
 # Architecture
 
+## 2026-12-09 Windows 脚本回退与桌面自带 emoji 字体（0.1.76）
+
+- Windows 模型 shell 仍默认 Node；`host-shell` 增加「本机已有脚本 + 独立参数」入口，审批显示调用、执行走带拒绝报告的启动器，执行策略由 Windows 决定。能力标记 `windows.script-fallback.v1` 让旧 Agent 提示升级。
+- 桌面渲染层自带 Twemoji COLR 字体（应用资源，随 overlay 更新），作为系统 emoji 字体之后的回退；界面标记改为内联 SVG，不再依赖宿主字体。
+
 ## 2026-12-08 子任务作为独立会话呈现（0.1.76）
 
 子任务的模型 context 仍继承父会话（fork），但它的可见 transcript 从 `pspore.fork` 标记之后开始，客户端把它当成独立会话：开头是父 Agent 派发的任务说明，结束后保留只读视图直到任务被删除。结果回送区分来源：Agent 委派的任务把带标签的结果交回该 Agent，人发起的任务只在自己的会话里给出结果。客户端用标签识别回送消息，在父会话里替换为一条派发记录。协议新增 `AgentRecord.origin`、`AgentRecord.parentMessageCount`、`SessionForkPoint.messageCount` 和 `SessionMetadata.retired`，均为可选字段，旧客户端忽略。
