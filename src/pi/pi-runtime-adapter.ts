@@ -71,6 +71,7 @@ import { boundCheckpoint, boundCheckpointContext, boundEvidenceContext, checkpoi
 import { toolInputText } from "../ui/shared/activity.js";
 import { filterCompactionOutput } from "./compaction-privacy.js";
 import { boundToolResult, estimateTextTokens, withoutDuplicateToolPreview } from "./context-budget.js";
+import { installCurationRetryPause } from "./curation-retry-pause.js";
 
 type Clock = () => Date;
 type IdFactory = () => string;
@@ -1000,6 +1001,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         ...(customTools.length > 0 ? { customTools } : {}),
         ...(enabledTools.length > 0 ? { tools: enabledTools } : { noTools: "all" as const }),
       });
+      installCurationRetryPause(result.session, currentUserCommand);
       if (refresh) {
         let lastWarning: string | undefined;
         this.#refreshPinnedAtWorkStart.set(result.session, async () => {

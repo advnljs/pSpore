@@ -20,6 +20,7 @@ import { boundCheckpoint, boundCheckpointContext, boundEvidenceContext, checkpoi
 import { toolInputText } from "../ui/shared/activity.js";
 import { filterCompactionOutput } from "./compaction-privacy.js";
 import { boundToolResult, estimateTextTokens, withoutDuplicateToolPreview } from "./context-budget.js";
+import { installCurationRetryPause } from "./curation-retry-pause.js";
 const ACTIVE_REQUEST_BYTES = 1_200;
 const ACTIVE_REQUEST_TOKENS = 300;
 const CONTEXT_RESUME_MESSAGE = "pspore-context-resume";
@@ -818,6 +819,7 @@ export class PiRuntimeAdapter {
                 ...(customTools.length > 0 ? { customTools } : {}),
                 ...(enabledTools.length > 0 ? { tools: enabledTools } : { noTools: "all" }),
             });
+            installCurationRetryPause(result.session, currentUserCommand);
             if (refresh) {
                 let lastWarning;
                 this.#refreshPinnedAtWorkStart.set(result.session, async () => {
