@@ -512,8 +512,10 @@ function bindStaticActions() {
     elements.contextWindowButton.addEventListener("click", openContextWindow);
     elements.contextWindowForm.addEventListener("submit", (event) => {
         event.preventDefault();
-        const value = elements.contextWindowInput.value.trim();
-        void saveContextWindow(value === "" ? null : Number(value));
+        const input = elements.contextWindowInput;
+        // Text the number field cannot read comes back as "", which would mean "follow the model".
+        const value = input.validity.badInput ? Number.NaN : input.value.trim() === "" ? null : Number(input.value);
+        void saveContextWindow(value);
     });
     elements.contextWindowReset.addEventListener("click", () => void saveContextWindow(null));
     elements.contextWindowCancel.addEventListener("click", () => elements.contextWindowDialog.close());
@@ -971,7 +973,8 @@ function openContextWindow() {
     const dialog = elements.contextWindowDialog;
     if (!root || dialog.open)
         return;
-    const modelWindow = context ? context.modelWindow ?? (root.contextWindow === undefined ? context.window : undefined) : undefined;
+    // Without modelWindow the effective window is the model's own: there is no cap, or the cap is not below it.
+    const modelWindow = context ? context.modelWindow ?? (context.window > 0 ? context.window : undefined) : undefined;
     contextWindowTarget = { sessionId: ownerId, modelWindow };
     const name = rootSessionName(root) ?? shortId(ownerId);
     const parts = [
