@@ -32,7 +32,7 @@ export function createSessionCheckpointTool(memory?: SessionWorkingMemory, evide
     name: SESSION_CHECKPOINT_TOOL_NAME,
     label: "Session Checkpoint",
     description: [
-      "Checkpoint multi-stage work. Skip routine checkpoints. Omit credentials.",
+      "Checkpoint multi-stage work within this session, including facts for later in the task. Skip routine checkpoints. Omit credentials.",
       "read returns milestones, facts and revision. append saves one evidenced fact that stays true as work advances.",
       "replace updates rolling progress (stage, done, pending, next steps). replace_facts edits saved facts. Empty text clears that part.",
       "For replacements reuse a known current revision from the checkpoint or write result. Use new only when progress is absent. Read when unknown or on conflict. To clear both, use clear with the current saved revision and omit text.",

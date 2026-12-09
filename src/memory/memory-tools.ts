@@ -73,7 +73,7 @@ export function createMemoryTools(
   const remember = defineTool({
     name: "memory_remember",
     label: "Remember Fact",
-    description: "Save one new fact for future sessions. Supply only fact. No read or hash needed, even when MEMORY.md is missing. Omit credentials.",
+    description: "Save one new fact the user scoped to future sessions or stated as a standing preference. Supply only fact. No read or hash needed, even when MEMORY.md is missing. Omit credentials.",
     parameters: factParameters,
     prepareArguments: prepareRememberParameters,
     executionMode: "sequential",
@@ -86,7 +86,8 @@ export function createMemoryTools(
     name: "memory_curate",
     label: "Curate Memory",
     description: [
-      "Update durable cross-session facts with entries and the exact expectedSha256 from reading MEMORY.md. Use memory_remember for one new fact.",
+      "Correct, remove or batch-edit durable cross-session facts with entries and the exact expectedSha256 from reading MEMORY.md. Use memory_remember for one new fact.",
+      "Adds, including fact-only calls, require user-stated future-session scope or a standing preference.",
       "Default add takes fact. Replace also takes entryId, the pSpore-memory-entry hash. Remove takes entryId only.",
       "The runtime records the session. Optional file:workspace/path.md or run:ID sources are declarations. On replace, merge sources by default or set replaceSources.",
     ].join(" "),
@@ -145,7 +146,7 @@ function prepareCurateParameters(input: unknown): Static<typeof factParameters> 
   } else if (Value.Check(factParameters, input)) {
     return input;
   }
-  throw new Error("Invalid memory_curate parameters. Use memory_remember with only fact for a new fact. For entry changes, read MEMORY.md and use its exact expectedSha256 with 1 to 50 entry objects.");
+  throw new Error("Invalid memory_curate parameters. Use memory_remember with only fact for a user-authorized cross-session fact. For entry changes, read MEMORY.md and use its exact expectedSha256 with 1 to 50 entry objects.");
 }
 
 function projectCurateEntry(entry: unknown): unknown {

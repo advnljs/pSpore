@@ -1711,17 +1711,21 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     await adapter.prompt("main", "Which profile should this report use?");
     await adapter.waitForIdle("main");
 
-    assert.match(systemPrompt, /Use memory_remember with fact in this turn for an explicit cross-session request or confirmed durable value beyond the task\. For corrections, read MEMORY\.md and use memory_curate/);
-    assert.match(systemPrompt, /session_checkpoint append for lasting task facts with evidence, and replace for rolling progress/);
+    assert.match(systemPrompt, /task and project facts.*this session.*default.*later/);
+    assert.match(systemPrompt, /user's own words.*future-session scope.*standing preference/);
+    assert.match(systemPrompt, /memory_remember.*only fact.*global corrections.*read MEMORY\.md.*memory_curate/);
+    assert.match(systemPrompt, /session_checkpoint append.*confirmed facts.*replace for progress/);
+    assert.doesNotMatch(systemPrompt, /confirmed durable value beyond the task/);
     assert.match(systemPrompt, /Direct requests to edit USER\.md follow its file approval/);
     assert.match(systemPrompt, /verified newer MEMORY\.md corrections over older USER\.md facts and name both sources/);
     assert.match(systemPrompt, /past tasks as history unless current evidence applies/);
     assert.match(tools.get("memory_append") ?? "", /sourced observation as history/);
-    assert.match(tools.get("memory_remember") ?? "", /one new fact for future sessions.*No read or hash needed/);
-    assert.match(tools.get("memory_curate") ?? "", /Default add.*Replace.*Remove/);
+    assert.match(tools.get("memory_remember") ?? "", /one new fact.*user scoped to future sessions.*standing preference.*No read or hash needed/);
+    assert.match(tools.get("memory_curate") ?? "", /fact-only calls.*user-stated future-session scope.*standing preference.*Default add.*Replace.*Remove/);
     const checkpoint = tools.get("session_checkpoint") ?? "";
     assert.match(checkpoint, /Checkpoint multi-stage work/);
     assert.match(checkpoint, /Skip routine checkpoints/);
+    assert.match(checkpoint, /within this session.*facts for later in the task/);
     assert.match(checkpoint, /reuse a known current revision from the checkpoint or write result/);
     assert.match(checkpoint, /Use new only when progress is absent\. Read when unknown or on conflict/);
     assert.match(checkpoint, /To clear both, use clear with the current saved revision and omit text/);

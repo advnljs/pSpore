@@ -88,7 +88,7 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
 
     const blocked = await askToEdit("generic-memory", "请记住长期偏好：报告用纯文本。", "USER.md", approvedText, "no-approval");
     assert.equal(blocked.isError, true);
-    assert.match(blocked.text, /session_checkpoint with action append.*explicit cross-session request.*memory_remember with fact in this turn.*read MEMORY\.md.*runtime records the session source/);
+    assert.match(blocked.text, /session_checkpoint with action append.*user's own words.*future-session scope.*memory_remember with fact.*read MEMORY\.md.*runtime records the session source/);
     assert.doesNotMatch(blocked.text, askAgain);
     assert.equal(await readFile(profile, "utf8"), initial);
 
@@ -98,7 +98,7 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
       const correction = "Use Markdown in weekly summaries.";
       const curateAfterRejection = (id: string, operation: "add" | "replace", fact: string) => async (response: ServerResponse) => {
         const request = api.requests.at(-1);
-        assert.match(JSON.stringify(request), /Use memory_remember with fact in this turn for an explicit cross-session request or confirmed durable value beyond the task/);
+        assert.match(JSON.stringify(request), /user's own words.*future-session scope.*standing preference/);
         assert.match(lastToolText(request), /runtime records the session source/);
 
         callTool(response, id + "-read", "read", { path: "MEMORY.md" });
@@ -129,7 +129,7 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
       const detail = "The draft's review slot is Wednesday morning.";
       const savedProgress = await askToEdit("checkpoint-fallback", "请记下周三上午复核这份草稿，之后要用。", "USER.md",
         approvedText, "no-approval", async (response) => {
-          assert.match(lastToolText(api.requests.at(-1)), /without a stated scope, use session_checkpoint with action append/);
+          assert.match(lastToolText(api.requests.at(-1)), /task and project facts.*this session.*default.*Use session_checkpoint with action append/);
           callTool(response, "save-progress", "session_checkpoint", { action: "append", text: detail });
           return api.next();
         });

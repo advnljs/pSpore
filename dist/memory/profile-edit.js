@@ -2,9 +2,10 @@ import { lstat, readdir } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { atomicWriteTarget, localPathKey } from "../platform/local-filesystem.js";
 import { existingRealPath, USER_MEMORY_FILE } from "./memory-paths.js";
-export const PROFILE_EDIT_GUIDANCE = "For a task fact to remember later without a stated scope, use session_checkpoint with action append. "
-    + "For an explicit cross-session request or confirmed durable value beyond the task, use memory_remember with fact in this turn. "
-    + "For a correction, read MEMORY.md and use memory_curate to replace the existing entry. The runtime records the session source.";
+import { DURABLE_MEMORY_SCOPE, SESSION_MEMORY_SCOPE } from "./retention-scope.js";
+export const PROFILE_EDIT_GUIDANCE = `${SESSION_MEMORY_SCOPE} Use session_checkpoint with action append for confirmed task facts. `
+    + `${DURABLE_MEMORY_SCOPE} Use memory_remember with fact for such additions in this turn. `
+    + "For an existing global correction, read MEMORY.md and use memory_curate to replace the entry. The runtime records the session source.";
 export async function isUserProfileTarget(workspaceRoot, path, canonicalTarget) {
     const profile = join(workspaceRoot, USER_MEMORY_FILE);
     const profileKey = localPathKey(profile);

@@ -10,6 +10,7 @@ import { PsporeDaemon } from "../../src/daemon/daemon.js";
 import type { SessionView } from "../../src/domain/runtime.js";
 import { ProtocolClient } from "../../src/protocol/client.js";
 import { locateSessionMemorySource } from "../../src/sessions/memory-source.js";
+import { SessionWorkingMemory } from "../../src/sessions/working-memory.js";
 import { articleApi, finishCompletion, finishTool, textChunk, waitFor } from "../fixtures/article-api.js";
 
 test("Pi curates operation-specific entries from model arguments and new sessions inherit the current memory", { timeout: 20_000 }, async () => {
@@ -222,7 +223,12 @@ test("Pi saves one durable fact with the dedicated schema after MEMORY.md is del
       const response = await api.next();
       const request = api.requests.at(-1);
       const tools = request?.["tools"] as Array<{ function?: { name: string; description: string; parameters: unknown } }>;
+      const description = (name: string) => tools.find((tool) => tool.function?.name === name)?.function?.description ?? "";
       const schema = tools.find((tool) => tool.function?.name === "memory_remember")?.function;
+      assert.match(JSON.stringify(request?.["messages"]), /task and project facts.*this session.*default/);
+      assert.match(description("session_checkpoint"), /within this session.*facts for later in the task/);
+      assert.match(description("memory_remember"), /user scoped to future sessions.*standing preference/);
+      assert.match(description("memory_curate"), /fact-only calls.*user-stated future-session scope.*standing preference/);
       assert.match(schema?.description ?? "", /No read or hash needed, even when MEMORY\.md is missing/);
       assert.deepEqual(schema?.parameters, {
         type: "object", properties: { fact: { type: "string", minLength: 1, maxLength: 2_000 } },
@@ -242,6 +248,17 @@ test("Pi saves one durable fact with the dedicated schema after MEMORY.md is del
     };
 
     await assert.rejects(readFile(memoryPath), { code: "ENOENT" });
+    const taskFact = "This workshop exercise uses the violet paper marker.";
+    await protocol.command("session.prompt", { text: "记一下，这次演练后面还用紫色纸标。" }, { sessionId: current.sessionId });
+    callTool(await api.next(), "save-task-fact", "session_checkpoint", { action: "append", text: taskFact });
+    reply(await api.next(), "Recorded this exercise's marker.");
+    await waitForIdle(current.sessionId, "Recorded this exercise's marker.");
+    const { sessionFile } = await protocol.command<SessionView>("session.snapshot", {}, { sessionId: current.sessionId });
+    assert.ok(sessionFile);
+    const workingMemory = await SessionWorkingMemory.forTranscript(sessionFile, paths.sessions);
+    assert.equal((await workingMemory.readProgress()).facts, `- ${taskFact}`);
+    await assert.rejects(readFile(memoryPath), { code: "ENOENT" });
+
     const prompt = `Remember this for all future sessions: ${fact}`;
     const saved = await callRemember("remember-once", prompt, { fact });
     assert.notEqual(saved.isError, true, saved.text);
@@ -258,6 +275,7 @@ test("Pi saves one durable fact with the dedicated schema after MEMORY.md is del
     const inheritance = await api.next();
     const inherited = JSON.stringify(api.requests.at(-1));
     assert.ok(inherited.includes(fact) && !inherited.includes(retired) && !inherited.includes(details.recordedIn));
+    assert.ok(!inherited.includes(taskFact));
     reply(inheritance, "I found the current inspection schedule.");
     await waitForIdle(observer.sessionId, "I found the current inspection schedule.");
 
