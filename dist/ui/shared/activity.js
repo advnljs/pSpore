@@ -213,6 +213,7 @@ export function toolLabel(toolName, status) {
         search: ["Searching workspace", "Searched workspace"],
         shell: ["Running command", "Ran command"],
         memory_append: ["Saving daily memory", "Saved daily memory"],
+        memory_remember: ["Saving long-term memory", "Saved long-term memory"],
         memory_curate: ["Curating long-term memory", "Curated long-term memory"],
         notify: ["Sending notification", "Sent notification"],
         schedule: ["Updating automation", "Updated automation"],
@@ -265,6 +266,8 @@ function toolTarget(toolName, input) {
         return compactText(redactText(stringValue(input["command"]) ?? "command"), 110);
     if (toolName === "memory_append")
         return "durable daily note";
+    if (toolName === "memory_remember")
+        return "MEMORY.md";
     if (toolName === "memory_curate") {
         const entries = Array.isArray(input["entries"]) ? input["entries"].length : undefined;
         return entries === undefined ? "MEMORY.md" : `${entries} long-term ${entries === 1 ? "fact" : "facts"}`;
@@ -291,7 +294,7 @@ function toolResultSummary(toolName, result, failed) {
         return `${formatBytes(bytes)} written`;
     if (toolName === "read" && returnedLines !== undefined)
         return `${returnedLines} lines read`;
-    if (toolName === "memory_curate" && added !== undefined) {
+    if ((toolName === "memory_remember" || toolName === "memory_curate") && added !== undefined) {
         const replaced = numberValue(details["replaced"]) ?? 0;
         const removed = numberValue(details["removed"]) ?? 0;
         const changes = [[added, "added"], [replaced, "corrected"], [removed, "removed"]];

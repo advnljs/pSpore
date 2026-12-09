@@ -3,7 +3,7 @@ import { basename, dirname, join, relative } from "node:path";
 import { atomicWriteTarget, localPathKey } from "../platform/local-filesystem.js";
 import { existingRealPath, USER_MEMORY_FILE } from "./memory-paths.js";
 export const PROFILE_EDIT_GUIDANCE = "For a task fact to remember later without a stated scope, use session_checkpoint with action append. "
-    + "For an explicit cross-session request or confirmed durable value beyond the task, save to MEMORY.md using memory_curate with fact in this turn. "
+    + "For an explicit cross-session request or confirmed durable value beyond the task, use memory_remember with fact in this turn. "
     + "For a correction, read MEMORY.md and use memory_curate to replace the existing entry. The runtime records the session source.";
 export async function isUserProfileTarget(workspaceRoot, path, canonicalTarget) {
     const profile = join(workspaceRoot, USER_MEMORY_FILE);

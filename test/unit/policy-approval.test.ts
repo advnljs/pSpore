@@ -38,6 +38,74 @@ describe("policy", () => {
     assert.equal((await policy.evaluate({ ...request, input: { path: "ordinary.md" } })).decision, "allow");
   });
 
+  test("global memory writes respect workspace rules, file rules, and parent ceilings", async () => {
+    const { root, state } = await rootFixture();
+    const options = { workspaceRoot: root, cwd: root };
+    const request = { sessionId: "main", toolCallId: "remember", toolName: "memory_remember",
+      input: { fact: "Use the approved archive." } };
+    const canonicalTarget = await realpath(root);
+    const ask = await PolicyEngine.create({ ...options, mode: "ask_all", rules: [] });
+    assert.deepEqual(await ask.evaluate(request), {
+      decision: "ask", capability: "memory.write", canonicalTarget, summary: "Save a fact for future sessions", riskReasons: [],
+    });
+    const file = join(canonicalTarget, "MEMORY.md");
+    const workspaceAllow = { capability: "memory.write", effect: "allow", target: canonicalTarget } as const;
+    const workspaceDeny = { ...workspaceAllow, effect: "deny" } as const;
+    const workspaceAsk = { ...workspaceAllow, effect: "ask" } as const;
+    const fileRule = (effect: "allow" | "ask" | "deny") => ({ ...workspaceAllow, target: file, effect });
+    const ruleCases = [
+      { rules: [workspaceAllow], mode: "deny", decision: "allow", target: canonicalTarget },
+      { rules: [workspaceAllow, fileRule("deny")], mode: "allow_all", decision: "deny", target: canonicalTarget },
+      { rules: [workspaceDeny, fileRule("allow")], mode: "allow_all", decision: "deny", target: canonicalTarget },
+      { rules: [workspaceAllow, fileRule("ask")], mode: "allow_all", decision: "ask", target: file },
+      { rules: [workspaceAsk, fileRule("allow")], mode: "allow_all", decision: "ask", target: canonicalTarget },
+    ] as const;
+    for (const { rules, mode, decision, target } of ruleCases) {
+      const policy = await PolicyEngine.create({ ...options, mode, rules });
+      for (const toolName of ["memory_remember", "memory_curate"]) {
+        const result = await policy.evaluate({ ...request, toolName, input: { ...request.input, path: "other.md" } });
+        assert.equal(result.decision, decision, `${toolName} follows ${JSON.stringify(rules)}`);
+        assert.equal(result.canonicalTarget, target);
+      }
+    }
+    assert.equal((await ask.evaluate({ ...request, toolName: "memory_curate" })).decision, "ask");
+    const approvals = new ApprovalService({
+      pendingPath: join(state, "pending.json"), auditPath: join(state, "audit.jsonl"), timeoutMs: 2_000,
+    });
+    await approvals.initialize();
+    try {
+      const gate = new PolicyToolGate(ask, approvals);
+      assert.deepEqual(await gate.authorize({ ...request, sessionId: "child", deniedCapabilities: ["memory.write"] }), {
+        decision: "deny", reason: "Denied by parent agent permission ceiling", terminate: false,
+      });
+      assert.deepEqual(approvals.list(), []);
+      const approval = gate.authorize(request);
+      await waitFor(() => approvals.list().length === 1);
+      const [pending] = approvals.list();
+      assert.equal(pending?.capability, "memory.write");
+      assert.equal(pending?.canonicalTarget, canonicalTarget);
+      await approvals.resolve(pending!.id, { approved: true, scope: "once", actor: "tester" });
+      assert.deepEqual(await approval, { decision: "allow" });
+
+      const filePolicy = await PolicyEngine.create({ ...options, mode: "ask_all", rules: [fileRule("ask")] });
+      const fileGate = new PolicyToolGate(filePolicy, approvals);
+      const workspaceApproval = fileGate.authorize({ ...request, toolName: "memory_append", toolCallId: "append" });
+      await waitFor(() => approvals.list().length === 1);
+      const [workspacePending] = approvals.list();
+      assert.equal(workspacePending?.canonicalTarget, canonicalTarget);
+      await approvals.resolve(workspacePending!.id, { approved: true, scope: "session", actor: "tester" });
+      assert.deepEqual(await workspaceApproval, { decision: "allow" });
+      const fileApproval = fileGate.authorize({ ...request, toolCallId: "remember-file" });
+      await waitFor(() => approvals.list().length === 1);
+      const [filePending] = approvals.list();
+      assert.equal(filePending?.canonicalTarget, file);
+      await approvals.resolve(filePending!.id, { approved: false, scope: "once", actor: "tester" });
+      assert.equal((await fileApproval).decision, "deny");
+    } finally {
+      await approvals.close();
+    }
+  });
+
   test("protected Windows process details require fresh approval and deny unattended requests", async () => {
     const { root, state } = await rootFixture();
     const options = { workspaceRoot: root, cwd: root, platform: "win32", mode: "allow_all" } as const;

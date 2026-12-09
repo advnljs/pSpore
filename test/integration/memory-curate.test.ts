@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -184,6 +184,101 @@ test("Pi curates operation-specific entries from model arguments and new session
     assert.deepEqual(await locateSessionMemorySource(paths.sessions, quick!.recordedIn!), quickSource);
     const invalidEntry = quick!.recordedIn!.replace(/@.*/, "@00000000-0000-0000-0000-000000000000");
     assert.equal(await locateSessionMemorySource(paths.sessions, invalidEntry), undefined);
+    assert.deepEqual(api.errors, []);
+  } finally {
+    await client?.close();
+    await api.close();
+    await daemon?.stop();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("Pi saves one durable fact with the dedicated schema after MEMORY.md is deleted", { timeout: 20_000 }, async () => {
+  const home = await mkdtemp(join(tmpdir(), "pspore-remember-wire-"));
+  const api = await articleApi();
+  let daemon: PsporeDaemon | undefined;
+  let client: ProtocolClient | undefined;
+  try {
+    const paths = await api.configure(home);
+    const memoryPath = join(paths.workspace, "MEMORY.md");
+    const retired = "Use the retired delivery calendar.";
+    await writeFile(memoryPath, `# Curated Memory\n\n- ${retired}\n`);
+    daemon = await PsporeDaemon.start({ home });
+    const currentDaemon = daemon;
+    const protocol = new ProtocolClient({ clientId: "remember-integration", socketPath: paths.socket });
+    client = protocol;
+    await protocol.connect();
+    await rm(memoryPath);
+    const current = await protocol.command<SessionView>("session.create", { title: "Remember the new inspection schedule" });
+    const fact = "The new inspection schedule starts on January 6, 2027.";
+    const reply = (response: ServerResponse, text: string) => { textChunk(response, text); finishCompletion(response); };
+    const waitForIdle = (sessionId: string, answer: string) => waitFor(() => {
+      const state = currentDaemon.kernel.snapshot().sessions[sessionId];
+      return state?.status === "idle" && state.messages.at(-1)?.text === answer;
+    }, answer);
+    const callRemember = async (id: string, prompt: string, input: Record<string, unknown>) => {
+      const before = api.requests.length;
+      await protocol.command("session.prompt", { text: prompt }, { sessionId: current.sessionId });
+      const response = await api.next();
+      const request = api.requests.at(-1);
+      const tools = request?.["tools"] as Array<{ function?: { name: string; description: string; parameters: unknown } }>;
+      const schema = tools.find((tool) => tool.function?.name === "memory_remember")?.function;
+      assert.match(schema?.description ?? "", /No read or hash needed, even when MEMORY\.md is missing/);
+      assert.deepEqual(schema?.parameters, {
+        type: "object", properties: { fact: { type: "string", minLength: 1, maxLength: 2_000 } },
+        required: ["fact"], additionalProperties: false,
+      });
+      assert.ok(!JSON.stringify(request).includes(retired));
+      callTool(response, id, "memory_remember", input);
+      const next = await api.next();
+      const answer = `Remember request ${id} completed.`;
+      reply(next, answer);
+      await waitForIdle(current.sessionId, answer);
+      assert.equal(api.requests.length - before, 2, "one tool call and one continuation");
+      const session = await protocol.command<SessionView>("session.snapshot", {}, { sessionId: current.sessionId });
+      const result = session.messages.findLast((message) => message.role === "toolResult" && message.toolCallId === id);
+      assert.ok(result);
+      return result;
+    };
+
+    await assert.rejects(readFile(memoryPath), { code: "ENOENT" });
+    const prompt = `Remember this for all future sessions: ${fact}`;
+    const saved = await callRemember("remember-once", prompt, { fact });
+    assert.notEqual(saved.isError, true, saved.text);
+    const details = JSON.parse(saved.text) as { added: number; recordedIn: string };
+    assert.equal(details.added, 1);
+    assert.match(details.recordedIn, /^session:[a-f0-9-]+@[a-f0-9-]+$/);
+    const located = await locateSessionMemorySource(paths.sessions, details.recordedIn);
+    assert.equal(located?.role, "user");
+    const stored = await readFile(memoryPath, "utf8");
+    assert.ok(stored.includes(fact) && !stored.includes(retired));
+
+    const observer = await protocol.command<SessionView>("session.create", { title: "Read today's current schedule" });
+    await protocol.command("session.prompt", { text: "When does the inspection schedule start?" }, { sessionId: observer.sessionId });
+    const inheritance = await api.next();
+    const inherited = JSON.stringify(api.requests.at(-1));
+    assert.ok(inherited.includes(fact) && !inherited.includes(retired) && !inherited.includes(details.recordedIn));
+    reply(inheritance, "I found the current inspection schedule.");
+    await waitForIdle(observer.sessionId, "I found the current inspection schedule.");
+
+    const repeat = await callRemember("remember-repeat", "Save the same durable fact again.", { fact });
+    assert.notEqual(repeat.isError, true, repeat.text);
+    const repeated = JSON.parse(repeat.text) as { added: number; recordedIn?: string };
+    assert.deepEqual([repeated.added, repeated.recordedIn], [0, undefined]);
+    const privateFixture = "imaginary-fixture-credential";
+    const rejected = await callRemember("remember-rejected", "Check handling of the synthetic rejected input.", {
+      fact: `Password: ${privateFixture}`,
+    });
+    assert.equal(rejected.isError, true);
+    assert.match(rejected.text, /Credential-like/);
+    assert.ok(!rejected.text.includes(privateFixture));
+    const mixed = await callRemember("remember-mixed", "Check handling of a malformed memory request.", {
+      fact: "Do not save this ambiguous request.", entries: [{ operation: "remove", fact: `Password: ${privateFixture}` }],
+    });
+    assert.equal(mixed.isError, true);
+    assert.match(mixed.text, /Supply only fact/);
+    assert.ok(!mixed.text.includes(privateFixture));
+    assert.equal(await readFile(memoryPath, "utf8"), stored);
     assert.deepEqual(api.errors, []);
   } finally {
     await client?.close();

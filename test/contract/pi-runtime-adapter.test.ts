@@ -1527,12 +1527,13 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     await adapter.prompt("main", "Which profile should this report use?");
     await adapter.waitForIdle("main");
 
-    assert.match(systemPrompt, /Use MEMORY\.md only for an explicit cross-session request or confirmed durable value beyond the task\. Use memory_curate with fact for a new durable fact in this turn\. For corrections, read MEMORY\.md and replace the existing entry/);
+    assert.match(systemPrompt, /Use memory_remember with fact in this turn for an explicit cross-session request or confirmed durable value beyond the task\. For corrections, read MEMORY\.md and use memory_curate/);
     assert.match(systemPrompt, /For a task fact to remember later without a stated scope, use session_checkpoint append/);
     assert.match(systemPrompt, /Direct requests to edit USER\.md follow its file approval/);
     assert.match(systemPrompt, /verified newer MEMORY\.md corrections over older USER\.md facts and name both sources/);
     assert.match(systemPrompt, /past tasks as history unless current evidence applies/);
     assert.match(tools.get("memory_append") ?? "", /sourced observation as history/);
+    assert.match(tools.get("memory_remember") ?? "", /one new fact for future sessions.*No read or hash needed/);
     assert.match(tools.get("memory_curate") ?? "", /Default add.*Replace.*Remove/);
     const checkpoint = tools.get("session_checkpoint") ?? "";
     assert.match(checkpoint, /milestones and corrections during multi-stage work/);

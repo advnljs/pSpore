@@ -1,6 +1,6 @@
 import { realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { USER_MEMORY_FILE } from "../memory/memory-paths.js";
+import { GLOBAL_MEMORY_FILE, USER_MEMORY_FILE } from "../memory/memory-paths.js";
 import { isUserProfileTarget, namesUserProfile, PROFILE_EDIT_GUIDANCE } from "../memory/profile-edit.js";
 import { resolveEditPath } from "../platform/edit-path.js";
 import { localAbsolutePathComparison, localPathKey } from "../platform/local-filesystem.js";
@@ -38,7 +38,7 @@ export class PolicyEngine {
         return new PolicyEngine(options, await realpath(options.workspaceRoot), await realpath(options.cwd));
     }
     async evaluate(request) {
-        const { profileTargetNamed, ...classified } = await this.#classify(request);
+        const { profileTargetNamed, globalMemoryTarget, ...classified } = await this.#classify(request);
         const shellDenyCapability = request.toolName === "process_details" || request.toolName === "process_details.admin" ? "process.exec"
             : request.toolName === "shell" ? shellHostPolicy(this.#platform).generalDenyCapability : undefined;
         const profilePath = profileTargetNamed === undefined ? undefined : join(this.#workspaceRoot, USER_MEMORY_FILE);
@@ -47,12 +47,18 @@ export class PolicyEngine {
         const edit = classified.editPath;
         const implicitParents = request.input["expectedSha256"] === "missing" ? edit?.missingParents ?? [] : [];
         const targets = new Set([classified.canonicalTarget, ...(edit ? [edit.target, ...implicitParents] : [])]);
-        const decisions = [...targets].map((path) => explicitDecision(rules.filter(({ target, effect }) => target === undefined || targetMatches(target, path, this.#platform) ||
-            (effect === "deny" && targetMatches(target, profilePath, this.#platform)))));
+        const memoryFileRules = globalMemoryTarget === undefined ? [] : rules.filter(({ target }) => target !== undefined && targetMatches(target, globalMemoryTarget, this.#platform) &&
+            !targetMatches(target, classified.canonicalTarget, this.#platform));
+        const decisions = [...targets].map((path) => explicitDecision([...memoryFileRules, ...rules.filter(({ target, effect }) => target === undefined || targetMatches(target, path, this.#platform) ||
+                (effect === "deny" && targetMatches(target, profilePath, this.#platform)))]));
         // A narrow file allow may not grant creation of otherwise denied parents.
         const explicit = edit && this.#mode === "deny" && decisions.includes(undefined)
             ? "deny"
             : combinedDecision(decisions);
+        if (globalMemoryTarget !== undefined && explicit === "ask" && explicitDecision(memoryFileRules) === "ask") {
+            // A file-specific approval cannot be satisfied by an older workspace grant.
+            classified.canonicalTarget = globalMemoryTarget;
+        }
         if (request.toolName === "process_details.admin") {
             const unattended = request.jobId !== undefined || request.runId !== undefined || (request.agentPath?.length ?? 0) > 1;
             const denied = unattended || explicit === "deny" || (this.#mode === "deny" && explicit !== "allow");
@@ -122,9 +128,19 @@ export class PolicyEngine {
                     riskReasons: [],
                 };
             }
-            case "edit":
-            case "memory_append":
+            case "memory_remember":
             case "memory_curate": {
+                const globalMemoryTarget = join(this.#workspaceRoot, GLOBAL_MEMORY_FILE);
+                return {
+                    capability: "memory.write",
+                    canonicalTarget: this.#workspaceRoot,
+                    globalMemoryTarget,
+                    summary: request.toolName === "memory_remember" ? "Save a fact for future sessions" : `memory_curate ${globalMemoryTarget}`,
+                    riskReasons: this.#pathRisks(globalMemoryTarget, false),
+                };
+            }
+            case "edit":
+            case "memory_append": {
                 const path = stringInput(input, "path") ?? this.#workspaceRoot;
                 const absolute = isAbsolute(path) ? resolve(path) : resolve(this.#cwd, path);
                 const editPath = request.toolName === "edit" ? await resolveEditPath(absolute) : undefined;

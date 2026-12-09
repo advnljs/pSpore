@@ -88,7 +88,7 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
 
     const blocked = await askToEdit("generic-memory", "请记住长期偏好：报告用纯文本。", "USER.md", approvedText, "no-approval");
     assert.equal(blocked.isError, true);
-    assert.match(blocked.text, /session_checkpoint with action append.*explicit cross-session request.*memory_curate with fact in this turn.*read MEMORY\.md.*runtime records the session source/);
+    assert.match(blocked.text, /session_checkpoint with action append.*explicit cross-session request.*memory_remember with fact in this turn.*read MEMORY\.md.*runtime records the session source/);
     assert.doesNotMatch(blocked.text, askAgain);
     assert.equal(await readFile(profile, "utf8"), initial);
 
@@ -98,7 +98,7 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
       const correction = "Use Markdown in weekly summaries.";
       const curateAfterRejection = (id: string, operation: "add" | "replace", fact: string) => async (response: ServerResponse) => {
         const request = api.requests.at(-1);
-        assert.match(JSON.stringify(request), /Use MEMORY\.md only for an explicit cross-session request or confirmed durable value beyond the task\. Use memory_curate with fact for a new durable fact in this turn/);
+        assert.match(JSON.stringify(request), /Use memory_remember with fact in this turn for an explicit cross-session request or confirmed durable value beyond the task/);
         assert.match(lastToolText(request), /runtime records the session source/);
 
         callTool(response, id + "-read", "read", { path: "MEMORY.md" });

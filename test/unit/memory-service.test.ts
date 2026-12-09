@@ -99,7 +99,7 @@ describe("memory service", () => {
     assert.equal(current.split(fact).length, 2);
 
     const foreign = "Do not save this separate sentence.";
-    await assert.rejects(invoke({ fact: foreign, sources: ["session:invented"] }), /Send only fact/);
+    await assert.rejects(invoke({ fact: foreign, sources: ["session:invented"] }), /Use memory_remember with only fact/);
     await assert.rejects(invoke({ fact: "First line.\nSecond line." }), /single line/);
     await assert.rejects(invoke({ fact: "password = synthetic-only-fixture" }), /Credential-like/);
     const entries = [{ operation: "replace", entryId: id, fact: "Use gray headings.", sources: ["session:actual-session"] }];
@@ -110,6 +110,47 @@ describe("memory service", () => {
     assert.equal(corrected.replaced, 1);
     assert.match(await readFile(path, "utf8"), /Use gray headings/);
     assert.doesNotMatch(await readFile(path, "utf8"), /Do not save this separate sentence|Use amber headings/);
+  });
+
+  test("remembers one fact with strict input and persistent provenance", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    const memory = new MemoryService({ workspaceRoot: root });
+    let recording: string | undefined;
+    const tools = createMemoryTools("main", memory, () => recording);
+    const remember = tools.find((tool) => tool.name === "memory_remember");
+    const curate = tools.find((tool) => tool.name === "memory_curate");
+    assert.ok(remember && curate);
+    const call = async (input: unknown) => {
+      const result = await remember.execute("remember-test", input, undefined, undefined, {} as never);
+      return result.details as { added: number; recordedIn?: string };
+    };
+    const fact = "File planning reports in the approved archive.";
+    await assert.rejects(call({ fact }), /persistent session recording source/);
+    recording = "actual-session@user-entry";
+    await assert.rejects(call({}), /Supply only fact/);
+    await assert.rejects(call({ fact, sources: ["session:invented"] }), /Supply only fact/);
+    await assert.rejects(call({ fact, expectedSha256: digest("") }), /Supply only fact/);
+    await assert.rejects(call({ fact: "First line.\nSecond line." }), /single line/);
+    const fixtureValue = "imaginary-credential-value";
+    await assert.rejects(call({ fact: `Password: ${fixtureValue}` }),
+      (error: Error) => /Credential-like/.test(error.message) && !error.message.includes(fixtureValue));
+    await assert.rejects(curate.execute("absent-replace", {
+      fact,
+      expectedSha256: digest("old revision"),
+      entries: [{ operation: "replace", entryId: digest("the old entry"), fact }],
+    }, undefined, undefined, {} as never), /Memory conflict.*missing.*memory_remember/);
+    await assert.rejects(readFile(path), { code: "ENOENT" });
+
+    const result = await call({ fact });
+    const saved = await readFile(path, "utf8");
+    assert.match(saved, /session:actual-session@user-entry/);
+    assert.ok(saved.includes(fact));
+    assert.equal(result.recordedIn, "session:actual-session@user-entry");
+    const repeat = await call({ fact });
+    assert.equal(repeat.added, 0);
+    assert.equal(repeat.recordedIn, undefined);
+    assert.equal(await readFile(path, "utf8"), saved);
   });
 
   test("creates absent global memory only when explicitly saving a standalone fact", async () => {
@@ -518,7 +559,7 @@ describe("memory service", () => {
     assert.match(contract, /file:workspace\/path\.md.*sources are declarations/);
     assert.match(contract, /\^\(\?:session\|run\|file\)/);
     assert.match(curate.description, /durable cross-session facts/);
-    assert.match(curate.description, /one-off details in the session/);
+    assert.match(curate.description, /Use memory_remember for one new fact/);
     assert.match(curate.description, /pSpore-memory-entry hash/);
     assert.match(curate.description, /merge sources by default or set replaceSources/);
     const schema = JSON.stringify(curate.parameters);

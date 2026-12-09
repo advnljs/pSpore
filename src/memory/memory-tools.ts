@@ -42,6 +42,16 @@ const curateParameters = Type.Object({
 export function createMemoryTools(
   sessionId: string, memory: MemoryService, recordingSession?: () => string | undefined,
 ): readonly ToolDefinition[] {
+  const requireRecording = () => {
+    const recording = recordingSession?.();
+    if (recordingSession && !recording) throw new Error("Global memory needs a persistent session recording source.");
+    return recording;
+  };
+  const saveFact = async (fact: string, signal?: AbortSignal) => {
+    const recording = requireRecording();
+    const result = await memory.rememberFact(fact, recording ?? sessionId, signal);
+    return curationResult(result, recording ? `session:${recording}` : undefined);
+  };
   const append = defineTool({
     name: "memory_append",
     label: "Append Memory",
@@ -60,12 +70,23 @@ export function createMemoryTools(
       return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }], details: result };
     },
   });
+  const remember = defineTool({
+    name: "memory_remember",
+    label: "Remember Fact",
+    description: "Save one new fact for future sessions. Supply only fact. No read or hash needed, even when MEMORY.md is missing. Omit credentials.",
+    parameters: factParameters,
+    prepareArguments: prepareRememberParameters,
+    executionMode: "sequential",
+    execute: async (_toolCallId, params, signal) => {
+      throwIfAborted(signal);
+      return saveFact(prepareRememberParameters(params).fact, signal);
+    },
+  });
   const curate = defineTool({
     name: "memory_curate",
     label: "Curate Memory",
     description: [
-      "Curate durable cross-session facts and preferences in MEMORY.md. Keep one-off details in the session. Unspecified requests to remember task facts for later stay in the session.",
-      "Send only fact for one new fact sourced to this session. For entries, read MEMORY.md for the exact expectedSha256.",
+      "Update durable cross-session facts with entries and the exact expectedSha256 from reading MEMORY.md. Use memory_remember for one new fact.",
       "Default add takes fact. Replace also takes entryId, the pSpore-memory-entry hash. Remove takes entryId only.",
       "The runtime records the session. Optional file:workspace/path.md or run:ID sources are declarations. On replace, merge sources by default or set replaceSources.",
     ].join(" "),
@@ -75,17 +96,19 @@ export function createMemoryTools(
     execute: async (_toolCallId, params, signal) => {
       throwIfAborted(signal);
       const prepared = prepareCurateParameters(params);
-      const writesFact = "fact" in prepared || prepared.entries.some((entry) => entry.operation !== "remove");
-      const recording = writesFact ? recordingSession?.() : undefined;
-      if (writesFact && recordingSession && !recording) throw new Error("Global memory needs a persistent session recording source.");
+      if ("fact" in prepared) return saveFact(prepared.fact, signal);
+      const recording = prepared.entries.some((entry) => entry.operation !== "remove") ? requireRecording() : undefined;
       const recordedIn = recording ? `session:${recording}` : undefined;
-      const result = "fact" in prepared ? await memory.rememberFact(prepared.fact, recording ?? sessionId, signal)
-        : await memory.curate(prepared.expectedSha256, parseCurateEntries(prepared.entries, recordedIn), recordedIn);
-      const details = { ...result, ...(recordedIn && (result.added || result.replaced) ? { recordedIn } : {}) };
-      return { content: [{ type: "text", text: JSON.stringify(details, null, 2) }], details };
+      const result = await memory.curate(prepared.expectedSha256, parseCurateEntries(prepared.entries, recordedIn), recordedIn);
+      return curationResult(result, recordedIn);
     },
   });
-  return [append, curate];
+  return [append, remember, curate];
+}
+
+function curationResult(result: Awaited<ReturnType<MemoryService["curate"]>>, recordedIn?: string) {
+  const details = { ...result, ...(recordedIn && (result.added || result.replaced) ? { recordedIn } : {}) };
+  return { content: [{ type: "text" as const, text: JSON.stringify(details, null, 2) }], details };
 }
 
 function parseCurateEntries(entries: Static<typeof revisionParameters>["entries"], recordedIn?: string): CuratedEntry[] {
@@ -105,6 +128,13 @@ function parseCurateEntries(entries: Static<typeof revisionParameters>["entries"
   });
 }
 
+function prepareRememberParameters(input: unknown): Static<typeof factParameters> {
+  if (!Value.Check(factParameters, input)) {
+    throw new Error("Invalid memory_remember parameters. Supply only fact as one concise line of text.");
+  }
+  return input;
+}
+
 function prepareCurateParameters(input: unknown): Static<typeof factParameters> | Static<typeof revisionParameters> {
   // A filled top-level fact cannot turn a requested entry change into an add.
   if (isRecord(input) && ("expectedSha256" in input || "entries" in input)) {
@@ -115,7 +145,7 @@ function prepareCurateParameters(input: unknown): Static<typeof factParameters> 
   } else if (Value.Check(factParameters, input)) {
     return input;
   }
-  throw new Error("Invalid memory_curate parameters. Send only fact for a new fact. For entry changes, read MEMORY.md and use its exact expectedSha256 with 1 to 50 entry objects.");
+  throw new Error("Invalid memory_curate parameters. Use memory_remember with only fact for a new fact. For entry changes, read MEMORY.md and use its exact expectedSha256 with 1 to 50 entry objects.");
 }
 
 function projectCurateEntry(entry: unknown): unknown {

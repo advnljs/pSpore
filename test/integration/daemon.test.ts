@@ -80,6 +80,7 @@ describe("daemon vertical slice", () => {
       ...(process.platform === "linux" || process.platform === "win32" ? ["process_details"] : []),
       "article",
       "memory_append",
+      "memory_remember",
       "memory_curate",
       "session_checkpoint",
       "notify",

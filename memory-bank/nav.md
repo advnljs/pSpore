@@ -1,5 +1,7 @@
 # Project Navigation
 
+- 长期事实新增工具 `memory_remember` 与修订工具 `memory_curate` 定义在 `src/memory/memory-tools.ts`。跨会话继承与真实工具协议的集成回归位于 `test/integration/memory-curate.test.ts`。
+
 `p-spore session source REF` 离线定位 MEMORY.md 中的实际保存会话和行号，入口为 `src/sessions/memory-source.ts`，跨会话写入及重启回查见 `test/integration/memory-curate.test.ts`。
 
 会话原文索引与按分支读取位于 `src/sessions/session-evidence.ts`，无查询来源目录位于 `src/sessions/source-directory.ts`，压缩摘要整理位于 `src/sessions/compaction-memory.ts`。Linux 端到端接续测试位于 `test/integration/session-evidence.test.ts`。
