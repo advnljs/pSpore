@@ -115,8 +115,8 @@ test("compaction keeps direct user rules verifiable and separates their scope fr
     await prompt("What dispatch label can I put in the handover?");
     const verify = await api.next();
     assert.match(request(), /dispatch label must never be shared/);
-    assert.match(request(), /Apply confirmed rules within their stated scope/);
-    assert.match(request(), /Verify a doubtful rule or scope using the cited user ref, original user messages, or user-maintained notes/);
+    assert.match(request(), /Keep explicit ongoing user constraints within their stated scope/);
+    assert.match(request(), /Check doubtful rules, scope or facts against cited user refs, original messages or user notes/);
     assert.ok(request().includes(sourceRef) && !request().includes(secret));
     tool(verify, "scope-source", "session_checkpoint", { action: "recall", ref: sourceRef });
     const verified = await api.next();
@@ -140,7 +140,7 @@ test("compaction keeps direct user rules verifiable and separates their scope fr
     await prompt(exception);
     const proceed = await api.next();
     assert.ok(request().includes(exception));
-    assert.match(request(), /Proceed directly on explicit revisions, cancellations or one-time exceptions/);
+    assert.match(request(), /Apply explicit revisions, cancellations or one-time exceptions directly/);
     const replacement = "Approved fixture plan.\n";
     tool(proceed, "scope-exception", "edit", {
       path: "sluice-plan.txt", content: replacement, expectedSha256: createHash("sha256").update(original).digest("hex"),

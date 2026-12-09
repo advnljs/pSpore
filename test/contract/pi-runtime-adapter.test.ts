@@ -781,7 +781,7 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.match(afterFirst, /pending-verification-one/);
     assert.match(afterFirst, /corrected-role-one/);
     assert.match(afterFirst, /A conflicting request alone leaves the rule in force/);
-    assert.match(afterFirst, /explicit revisions, cancellations or one-time exceptions to the rule, including user confirmation after you flag a conflict/);
+    assert.match(afterFirst, /explicit revisions, cancellations or one-time exceptions directly, including user confirmation after you flag a conflict/);
     assert.equal(afterFirst.split(nextStep).length - 1, 1);
     assert.doesNotMatch(afterFirst, /synthetic-short-password|another-synthetic-secret/);
     await observation(adapter, "main");
@@ -1534,7 +1534,7 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     await adapter.waitForIdle("main");
 
     assert.match(systemPrompt, /Use memory_remember with fact in this turn for an explicit cross-session request or confirmed durable value beyond the task\. For corrections, read MEMORY\.md and use memory_curate/);
-    assert.match(systemPrompt, /session_checkpoint append for evidenced facts that remain true as work advances, and replace for rolling progress/);
+    assert.match(systemPrompt, /session_checkpoint append for lasting task facts with evidence, and replace for rolling progress/);
     assert.match(systemPrompt, /Direct requests to edit USER\.md follow its file approval/);
     assert.match(systemPrompt, /verified newer MEMORY\.md corrections over older USER\.md facts and name both sources/);
     assert.match(systemPrompt, /past tasks as history unless current evidence applies/);
@@ -1542,11 +1542,12 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.match(tools.get("memory_remember") ?? "", /one new fact for future sessions.*No read or hash needed/);
     assert.match(tools.get("memory_curate") ?? "", /Default add.*Replace.*Remove/);
     const checkpoint = tools.get("session_checkpoint") ?? "";
-    assert.match(checkpoint, /milestones and corrections during multi-stage work/);
+    assert.match(checkpoint, /Checkpoint multi-stage work/);
     assert.match(checkpoint, /Skip routine checkpoints/);
-    assert.match(checkpoint, /current revision from the working checkpoint or latest write result/);
-    assert.match(checkpoint, /Read if the revision is unavailable or a write conflicts/);
-    assert.match(checkpoint, /Read.*Replace.*Recall.*query.*ref.*offset.*Report missing evidence/);
+    assert.match(checkpoint, /reuse a known current revision from the checkpoint or write result/);
+    assert.match(checkpoint, /Use new only when progress is absent\. Read when unknown or on conflict/);
+    assert.match(checkpoint, /To clear both, use clear with the current saved revision and omit text/);
+    assert.match(checkpoint, /read.*replace.*recall.*query.*ref.*offset.*Report missing evidence/);
     assert.match(systemPrompt, /USER\.md">\n# Background\n\nThe original profile was Cedar/);
     assert.match(systemPrompt, /MEMORY\.md">\n# Curated Memory/);
     for (const fact of facts) assert.ok(systemPrompt.includes(`- ${fact}\n`));

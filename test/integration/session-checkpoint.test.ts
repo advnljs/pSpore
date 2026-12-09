@@ -132,9 +132,9 @@ test("the model can checkpoint before compaction and reuse corrected progress af
     const tools = api.requests.at(-1)?.["tools"] as Array<{ function?: { name: string; description: string } }> | undefined;
     const checkpointDescription = tools?.find((tool) => tool.function?.name === "session_checkpoint")?.function?.description;
     assert.ok(checkpointDescription, "the first model request exposes session_checkpoint");
-    assert.match(checkpointDescription, /milestones and corrections during multi-stage work/);
+    assert.match(checkpointDescription, /Checkpoint multi-stage work/);
     assert.match(checkpointDescription, /Skip routine checkpoints/);
-    assert.doesNotMatch(lastPayload(), /The following session memory/);
+    assert.doesNotMatch(lastPayload(), /Keep explicit ongoing user constraints/);
     const checkpoint = "Goal: verify the source artifacts.\nCompleted: INITIAL-CHECKPOINT.";
     checkpointCall(initial, { action: "replace", revision: "new", text: checkpoint });
     const continuation = await api.next();

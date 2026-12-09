@@ -68,8 +68,8 @@ test("dated user notes follow older chat, preserve tool batches, and disappear w
     assert.ok(noteText.includes(`User-maintained notes (edited ${edited})`));
     assert.match(noteText, /session's notes\.md/);
     assert.match(noteText, /A conflicting request alone leaves the rule in force/);
-    assert.match(noteText, /Proceed directly on explicit revisions, cancellations or one-time exceptions to the rule, including user confirmation after you flag a conflict\. For other material conflicts, name the rule and ask before acting/);
-    assert.match(noteText, /Continue compatible work\. Follow the latest direct user correction on facts or preferences/);
+    assert.match(noteText, /Apply explicit revisions, cancellations or one-time exceptions directly, including user confirmation after you flag a conflict\. For other material conflicts, name the rule and ask before acting/);
+    assert.match(noteText, /Continue compatible work\. Follow the latest direct correction\. User notes take precedence over conflicting progress/);
     assert.match(noteText, /Actions require a request and tool authorization/);
 
     checkpointCalls(checking, [

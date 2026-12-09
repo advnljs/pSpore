@@ -43,6 +43,8 @@ test("progress updates extend complete model requests with bounded, revocable st
     const progress = (messages: WireMessage[]) => messages.map(wireText).filter((text) => /Working checkpoint \(revision .*\) · progress\.md/.test(text));
     const references = (messages: WireMessage[]) => messages.map(wireText)
       .filter((text) => text.startsWith("Saved session references · progress.md"));
+    const guidance = (messages: WireMessage[]) => messages.map(wireText)
+      .filter((text) => text.includes("Keep explicit ongoing user constraints"));
     const tool = async (response: ServerResponse, id: string, input: Record<string, unknown>) => {
       response.write(`data: ${JSON.stringify({ id: "progress-prefix-fixture", object: "chat.completion.chunk", created: 0, model: "article-fixture",
         choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id, type: "function",
@@ -119,12 +121,13 @@ test("progress updates extend complete model requests with bounded, revocable st
       assert.ok(latestAtStart.includes(expectedCurrent));
       assert.ok(latestAtStart.includes(previousRevision));
       assert.ok(!latestAtStart.includes(historicalStatus));
-      assert.match(latestAtStart, /current milestones and newer verified evidence over older statuses in saved references/);
-      assert.match(latestAtStart, /direct corrections and user-maintained notes priority/);
+      assert.equal(guidance(firstRequest).length, 1);
+      assert.match(guidance(firstRequest)[0]!, /latest working checkpoint in message order, superseded by newer verified evidence/);
+      assert.match(guidance(firstRequest)[0]!, /User notes take precedence over conflicting progress/);
       assert.equal(firstReferences.filter((text) => text.includes(stableRole) && text.includes(otherRole)).length, 1);
       assert.equal(firstReferences.filter((text) => text.includes(historicalStatus)).length, 1);
-      assert.match(firstReferences[0]!, /Stored in this session's progress\.md\. This file does not store the original author or date per entry/);
-      assert.match(firstReferences[0]!, /Keep each entity paired with its stated role/);
+      assert.match(guidance(firstRequest)[0]!, /progress\.md has no per-entry author or date fields/);
+      assert.match(guidance(firstRequest)[0]!, /Keep each entity with its stated role/);
       if (previousFirst && round !== 4) {
         const prefix = commonPrefix(previousFirst, firstRequest);
         assert.equal(prefix, previousFirst.length);
@@ -152,7 +155,8 @@ test("progress updates extend complete model requests with bounded, revocable st
       assert.ok(latest.includes(replacement));
       assert.ok(latest.includes(nextRevision));
       assert.ok(changed.result.updatedAt && latest.includes(changed.result.updatedAt));
-      assert.match(latest, /The newest progress revision in message order supersedes earlier snapshots/);
+      assert.doesNotMatch(latest, /Keep explicit ongoing user constraints/);
+      assert.deepEqual(guidance(changed.messages), guidance(firstRequest));
       if (expectedCurrent) assert.ok(!latest.includes(expectedCurrent));
       assert.deepEqual(references(changed.messages), firstReferences);
       const priorRequest = before?.messages ?? firstRequest;
@@ -235,9 +239,11 @@ test("progress updates extend complete model requests with bounded, revocable st
     assert.ok(!cleared.messages.some((message) => isRoundToolMessage(message, new Set(["read-before-clear"]))));
     await finish(cleared.next, "The working checkpoint is clear.");
     assert.equal(await readFile(join(memory.directory, "progress.md"), "utf8"), "");
+    await writeFile(join(memory.directory, "notes.md"), "");
     let budgetReset = false;
     let priorSnapshots = 0;
     let revision = cleared.result.revision;
+    const budgetReference = "The inspection frame has an aluminum chassis.";
     for (let index = 1; index <= 16; index++) {
       await prompt(`Log budget fixture ${index}.`);
       const text = `Status ${index}. ` + "Mechanical bench readings were saved. ".repeat(65);
@@ -245,12 +251,27 @@ test("progress updates extend complete model requests with bounded, revocable st
       const snapshots = progress(updated.messages);
       assert.ok(snapshots.at(-1)?.includes(text.trimEnd()));
       assert.ok(snapshots.reduce((bytes, snapshot) => bytes + Buffer.byteLength(snapshot), 0) <= 18_000);
-      budgetReset ||= snapshots.length < priorSnapshots;
+      assert.equal(guidance(updated.messages).length, 1, "progress alone carries one copy of the rules");
+      assert.equal(guidance(updated.messages)[0], snapshots[0]);
+      if (index > 1) assert.equal(references(updated.messages).filter((value) => value.includes(budgetReference)).length, 1);
+      budgetReset ||= index > 2 && snapshots.length < priorSnapshots;
       priorSnapshots = snapshots.length;
       revision = updated.result.revision;
       await finish(updated.next, `Budget fixture ${index} complete.`);
+      if (index === 1) revision = (await memory.replaceProgressFacts(revision, `- ${budgetReference}`)).revision;
     }
     assert.ok(budgetReset, "a long run rebases the temporary projection at its byte limit");
+    await client!.close();
+    await daemon!.stop();
+    await connect();
+    await prompt("Verify the latest budget fixture after restarting.");
+    const restarted = await api.next();
+    assert.equal(progress(request()).length, 1);
+    assert.match(progress(request())[0]!, /Status 16\./);
+    assert.deepEqual(guidance(request()), progress(request()));
+    assert.equal(references(request()).filter((value) => value.includes(budgetReference)).length, 1);
+    await finish(restarted, "The current fixture is confirmed.");
+
     const manual = "Manual correction: continue with the brass fixture.";
     await writeFile(join(memory.directory, "progress.md"), manual);
     await prompt("Continue with the editor's correction.");

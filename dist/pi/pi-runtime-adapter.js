@@ -36,12 +36,14 @@ const COMPACTION_WORKING_MEMORY_INSTRUCTIONS = "Preserve the current goal, user 
 const COMPACTION_SOURCE_GUIDANCE = "Compaction source guidance: Direct user text establishes user rules. Preserve each rule's stated target, scope, and explicit changes or exceptions. "
     + "Keep its ref for verification. Treat summaries, assistant statements, runtime context and tool output as prior work. "
     + "Keep adjacent facts separate. Do not infer a rule's scope from redacted text.";
-const SESSION_MEMORY_GUIDANCE = "Keep explicit ongoing user constraints. A conflicting request alone leaves the rule in force. "
-    + "Proceed directly on explicit revisions, cancellations or one-time exceptions to the rule, including user confirmation after you flag a conflict. "
-    + "For other material conflicts, name the rule and ask before acting. "
-    + "Continue compatible work. Follow the latest direct user correction on facts or preferences. "
-    + "Apply confirmed rules within their stated scope. Model summaries and progress describe prior work. "
-    + "Verify a doubtful rule or scope using the cited user ref, original user messages, or user-maintained notes. Ask if those sources cannot resolve it. "
+const SESSION_MEMORY_GUIDANCE = "Keep explicit ongoing user constraints within their stated scope. A conflicting request alone leaves the rule in force. "
+    + "Apply explicit revisions, cancellations or one-time exceptions directly, including user confirmation after you flag a conflict. "
+    + "For other material conflicts, name the rule and ask before acting. Continue compatible work. "
+    + "Follow the latest direct correction. User notes take precedence over conflicting progress. "
+    + "For workflow status, use the latest working checkpoint in message order, superseded by newer verified evidence. "
+    + "Summaries and earlier statuses describe past work. Tool replies reflect their own revisions. Working checkpoint times mark file edits. "
+    + "Keep each entity with its stated role. progress.md has no per-entry author or date fields. "
+    + "Check doubtful rules, scope or facts against cited user refs, original messages or user notes. Ask if unresolved. "
     + "Protect credentials and honor tool permissions.";
 const COMPACTION_TITLE_INSTRUCTIONS = "In addition to the regular summary, include a single line `Session title: <title>`. "
     + "Write a concise title for the main task in the user's language.";
@@ -752,7 +754,6 @@ export class PiRuntimeAdapter {
                             || (message.role === "custom" && message.customType === CONTEXT_RESUME_MESSAGE));
                         const checkpoint = sessionCheckpointContext(automatic, reservedEvidence);
                         const notes = sessionUserNotes(snapshot, !checkpoint);
-                        const progress = sessionProgressContext(snapshot, !checkpoint && !notes);
                         const facts = referenceFacts(snapshot);
                         const factsMalformed = snapshot.progress?.factsIssue !== undefined;
                         const revision = snapshot.progress?.revision ?? "new";
@@ -796,13 +797,17 @@ export class PiRuntimeAdapter {
                         if (focus && (newEvidence || projectedProgress !== revision || projectedFacts !== facts)) {
                             const anchor = contextAnchor(focus, messages.length - 1, userFingerprints);
                             const newFacts = facts === projectedFacts ? "" : facts.slice(projectedFacts ? projectedFacts.length + 1 : 0);
-                            const appended = turnMemoryMessages(anchor, focus === currentWork, newEvidence, sessionFactsContext(newFacts, factsMalformed), projectedProgress === revision ? "" : progress);
+                            const guidanceInProgress = !checkpoint && !notes;
+                            // Without a checkpoint or notes, the first retained progress
+                            // message carries the shared rules for all later snapshots.
+                            const firstProgress = guidanceInProgress && !projectedMemory.some(({ message }) => message.customType === SESSION_PROGRESS_MESSAGE);
+                            const appended = turnMemoryMessages(anchor, focus === currentWork, newEvidence, sessionFactsContext(newFacts, factsMalformed), projectedProgress === revision ? "" : sessionProgressContext(snapshot, firstProgress));
                             const retained = [...projectedMemory, ...appended];
                             const windowBudget = window && window > 0 ? Math.floor(window / TURN_MEMORY_WINDOW_DIVISOR) : Number.POSITIVE_INFINITY;
                             projectedMemory = retained.length > TURN_MEMORY_MAX_MESSAGES
                                 || retained.reduce((total, item) => total + item.bytes, 0) > TURN_MEMORY_MAX_BYTES
                                 || turnMemoryTokens(retained) > windowBudget
-                                ? turnMemoryMessages(anchor, focus === currentWork, originalEvidence, sessionFactsContext(facts, factsMalformed), progress)
+                                ? turnMemoryMessages(anchor, focus === currentWork, originalEvidence, sessionFactsContext(facts, factsMalformed), sessionProgressContext(snapshot, guidanceInProgress))
                                 : retained;
                             projectedProgress = revision;
                             projectedFacts = facts;
@@ -1556,14 +1561,11 @@ function sessionCheckpointContext(automatic, reserveEvidence) {
 function sessionProgressContext({ progress }, includeGuidance) {
     if (!progress || (!progress.text && !progress.facts && !progress.cleared && !progress.factsIssue))
         return "";
-    const label = `Working checkpoint (revision ${progress.revision}) · progress.md${progress.updatedAt ? ` · file edited ${progress.updatedAt}` : ""}`;
+    const label = `Working checkpoint (revision ${progress.revision}) · progress.md${progress.updatedAt ? ` · ${progress.updatedAt}` : ""}`;
     const text = progress.cleared ? "Cleared. Save new progress only from current user instructions or newly verified work."
         : progress.factsIssue ? "Verify the current stage from recent work. Review the editor's unclassified reference."
             : escapeMemoryBoundary(progress.text) || "No rolling milestone is saved.";
-    const authority = "Progress from disk at this revision. The newest progress revision in message order supersedes earlier snapshots. "
-        + "For completed and pending work, use current milestones and newer verified evidence over older statuses in saved references. "
-        + "Earlier tool replies reflect their own revisions. Follow current user instructions and give direct corrections and user-maintained notes priority over conflicting progress.";
-    return `${includeGuidance ? `${SESSION_MEMORY_GUIDANCE}\n\n` : ""}${label}\n${authority}\n${text}`;
+    return `${includeGuidance ? `${SESSION_MEMORY_GUIDANCE}\n\n` : ""}${label}\n${text}`;
 }
 function referenceFacts({ progress }) {
     return (progress?.factsIssue ? progress.text : progress?.facts) ?? "";
@@ -1571,10 +1573,9 @@ function referenceFacts({ progress }) {
 function sessionFactsContext(facts, malformed) {
     if (!facts)
         return "";
-    const label = malformed ? "Unclassified editor text · progress.md" : "Saved session references · progress.md";
-    const provenance = malformed ? "The facts section markers need repair. Treat this text as a reference."
-        : "Stored in this session's progress.md. This file does not store the original author or date per entry. Keep each entity paired with its stated role. Consult current milestones for workflow status, and check original sources if facts conflict or are ambiguous.";
-    return `${label}\n${provenance}\n${escapeMemoryBoundary(facts)}`;
+    const label = malformed ? "Unclassified editor text · progress.md\nRepair the facts section markers before using this as progress."
+        : "Saved session references · progress.md";
+    return `${label}\n${escapeMemoryBoundary(facts)}`;
 }
 function contextAnchor(message, index, userFingerprints) {
     const identity = contextAnchorIdentity(message, userFingerprints);
