@@ -39,7 +39,10 @@ jobs:
       - name: Install desktop test dependencies and CJK fonts
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends --yes xvfb dbus-x11 fonts-noto-cjk fonts-noto-color-emoji libnss3 libgtk-3-0t64 libgbm1 libasound2t64 libxss1 libxtst6
+          sudo apt-get install --no-install-recommends --yes xvfb dbus-x11 fonts-noto-cjk libnss3 libgtk-3-0t64 libgbm1 libasound2t64 libxss1 libxtst6
+          # Like the reported Linux machine: no colour emoji font on the host.
+          sudo apt-get remove --yes fonts-noto-color-emoji || true
+          fc-list | grep -i -E 'emoji|color' || echo "no colour emoji font installed"
       - run: npm ci
       - run: npm run build
       - name: Child sessions in Electron at 1920x1080 with screenshots
@@ -48,6 +51,7 @@ jobs:
           PSPORE_DESKTOP_SHOTS: ${{ runner.temp }}/shots
         run: |
           mkdir -p "$PSPORE_DESKTOP_SHOTS"
+          if ! fc-list | grep -qi emoji; then export PSPORE_EXPECT_BUNDLED_EMOJI=1; fi
           xvfb-run -a -s "-screen 0 2048x1200x24" node test/desktop/child-sessions.mjs --compiled-dir dist
       - name: Real daemon child task screenshots
         if: matrix.attempt == 1
