@@ -332,6 +332,21 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
   } finally {
     win.webContents.debugger.detach();
   }
+  // A wheel scrolls smoothly over several frames; mark the place once it rests.
+  await waitFor(() => evaluate(`new Promise((resolve) => {
+    const transcript = document.querySelector('#transcript');
+    let last = transcript.scrollTop;
+    let still = 0;
+    const started = performance.now();
+    const tick = () => {
+      if (transcript.scrollTop === last) still += 1;
+      else { last = transcript.scrollTop; still = 0; }
+      if (still >= 8) resolve(true);
+      else if (performance.now() - started > 2000) resolve(false);
+      else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  })`), "wheel scroll at rest");
   await waitFor(() => evaluate(`(() => {
     const t = document.querySelector('#transcript');
     const bounds = t.getBoundingClientRect();

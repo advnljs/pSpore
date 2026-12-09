@@ -92,7 +92,7 @@ export function planWindowsModelShell(
     const requested = currentUserInput === undefined ? undefined : explicitlyRequestedWindowsInterpreter(currentUserInput);
     if (script) {
       // The file decides the interpreter; only PowerShell 7 is a choice the user can make for a .ps1.
-      return { interpreter: script.interpreter === "powershell" && requested === "pwsh" ? "pwsh" : script.interpreter, command: script.command };
+      return { interpreter: script.interpreter === "powershell" && requested === "pwsh" ? "pwsh" : script.interpreter, command: script.launch };
     }
     if (requested) return { interpreter: requested };
   }

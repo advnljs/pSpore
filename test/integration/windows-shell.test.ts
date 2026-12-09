@@ -221,9 +221,14 @@ describe("native Windows shell", { skip: process.platform !== "win32" }, () => {
     const plan = planWindowsModelShell({ interpreter: "host-shell", fallbackReason: reason, script: powershellScript, args: ["-JobPath", job] });
     assert.equal(plan.interpreter, "powershell");
     const refused = await service.run({ ...request, command: plan.command ?? "", interpreter: "powershell", envDelta: { PSExecutionPolicyPreference: "Restricted" } });
-    assert.notEqual(refused.exitCode, 0);
+    // PowerShell alone would finish this with exit code 0; the launcher makes it a named failure.
+    assert.equal(refused.exitCode, 1, refused.stderr);
     assert.doesNotMatch(refused.stdout, /job=/);
-    assert.match(refused.stderr, /running scripts is disabled|UnauthorizedAccess|PSSecurityException|禁止运行脚本/i);
+    assert.match(refused.stderr, /^Windows refused to run the script: .*(running scripts is disabled|禁止运行脚本)/im);
+    // A signature requirement is refused, and reported, the same way.
+    const viaTool = await service.run({ ...request, command: plan.command ?? "", interpreter: "powershell", envDelta: { PSExecutionPolicyPreference: "AllSigned" } });
+    assert.equal(viaTool.exitCode, 1, viaTool.stderr);
+    assert.match(viaTool.stderr, /^Windows refused to run the script: .*digitally signed/im);
   });
 
   test("runs ordinary read-only process queries in the Windows interpreters without a user interpreter request", async () => {
