@@ -2,6 +2,7 @@ import { formatTokens } from "../../ui/shared/presentation.js";
 import { formatElapsed } from "./indexing-view.js";
 import { revealPanel } from "./motion.js";
 import { t } from "./i18n.js";
+import { uiIcon } from "./icons.js";
 const SUCCESS_VISIBLE_MS = 8_000;
 /**
  * Pi refuses a manual compaction that has nothing to summarize. That is a
@@ -96,7 +97,10 @@ export class CompactionPanel {
                 step.dataset["state"] = done ? "done" : running && index === 1 ? "active" : "pending";
                 const badge = node("i", "compaction-step-index");
                 badge.setAttribute("aria-hidden", "true");
-                badge.textContent = done ? "✓" : String(index + 1);
+                if (done)
+                    badge.append(uiIcon("check"));
+                else
+                    badge.textContent = String(index + 1);
                 const text = node("span", "compaction-step-label");
                 text.textContent = label;
                 step.append(badge, text);

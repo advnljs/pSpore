@@ -15,6 +15,7 @@ import { formatElapsed, presentIndexing } from "./indexing-view.js";
 import { reconcileChildren } from "./dom-reconcile.js";
 import { conversationRows, conversationRowText, isToolMessage, toolCallSummary } from "./conversation.js";
 import { appendMarkdown, createMarkdownSurface } from "./markdown-view.js";
+import { uiIcon } from "./icons.js";
 import { createSessionSearch } from "./session-search.js";
 import { animateMessagesIn, animateTranscriptHero, crossfadeText, flipStatusChip, hideOverlayMotion, introChoreography, nudgeElement, popChips, pulseStatus, revealListItems, revealPanel, setReconnectingPulse, showOverlayMotion, toggleBannerMotion, tweenMetric, } from "./motion.js";
 import { canRestoreComposerTarget, CONNECTION_SETTLE_MS, DesktopStore } from "./store.js";
@@ -1650,7 +1651,7 @@ function createSessionRow(sessionId) {
     const name = element("strong", "session-name");
     const time = element("time", "session-time");
     const pinMark = element("span", "session-pin-mark");
-    pinMark.textContent = "📌";
+    pinMark.append(uiIcon("pin"));
     pinMark.title = t("已置顶");
     pinMark.hidden = true;
     const summary = element("small", "session-summary");
@@ -1700,7 +1701,13 @@ function updateSessionRow(row, session, connected, exists, canDeleteAgent) {
     pin.setAttribute("aria-pressed", String(session.pinned === true));
     remove.classList.toggle("armed", armed);
     remove.disabled = !connected;
-    remove.textContent = armed ? t("确认删除") : "✕";
+    if (armed) {
+        if (remove.textContent !== t("确认删除"))
+            remove.textContent = t("确认删除");
+    }
+    else if (!remove.querySelector(".ui-icon-close")) {
+        remove.replaceChildren(uiIcon("close"));
+    }
     const label = session.name ?? shortId(session.id);
     remove.title = armed ? t("确认删除会话 {label}（包括聊天记录）", { label }) : t("删除会话 {label}", { label });
     remove.setAttribute("aria-label", remove.title);
@@ -1786,8 +1793,8 @@ function createSessionActions(sessionId) {
     const rename = element("button", "session-action session-rename");
     const pin = element("button", "session-action session-pin");
     const remove = element("button", "session-action session-delete");
-    rename.textContent = "✎";
-    pin.textContent = "📌";
+    rename.append(uiIcon("pencil"));
+    pin.append(uiIcon("pin"));
     rename.type = pin.type = remove.type = "button";
     rename.title = t("重命名会话");
     rename.setAttribute("aria-label", rename.title);
@@ -2208,7 +2215,7 @@ function renderDispatch(row) {
         const open = element("button", "child-dispatch-card");
         open.type = "button";
         const mark = element("span", "child-dispatch-mark");
-        mark.textContent = "↳";
+        mark.append(uiIcon("child"));
         mark.setAttribute("aria-hidden", "true");
         const copy = element("span", "child-dispatch-copy");
         const label = element("small", "child-dispatch-label");
@@ -2281,7 +2288,7 @@ function cachedBrief(row) {
     label.textContent = t("父 Agent 派发");
     const back = element("button", "ghost-button parent-brief-back");
     back.type = "button";
-    back.textContent = t("← 回到父会话");
+    back.append(uiIcon("back"), t("回到父会话"));
     back.addEventListener("click", () => {
         const { kernel } = store.snapshot();
         const agent = kernel.agents[row.agentId];

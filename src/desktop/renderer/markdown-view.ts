@@ -18,6 +18,7 @@ import {
 import { blockKeysOf, commonBlockPrefix } from "../../ui/shared/markdown-stream.js";
 import { isLocalPathLink, isWindowsDrivePath, localTextParts } from "../../ui/shared/local-links.js";
 import { t } from "./i18n.js";
+import { uiIcon } from "./icons.js";
 
 const ALIGNMENT_CLASS: Record<Exclude<MarkdownAlignment, undefined>, string> = {
   left: "md-align-left",
@@ -186,7 +187,7 @@ function renderListItem(item: MarkdownListItem): HTMLElement {
     const box = element("span", `md-check${item.checked ? " checked" : ""}`);
     box.setAttribute("role", "img");
     box.setAttribute("aria-label", item.checked ? t("已完成") : t("未完成"));
-    box.textContent = item.checked ? "✓" : "";
+    if (item.checked) box.append(uiIcon("check"));
     entry.append(box);
   }
   const [first, ...rest] = item.blocks;

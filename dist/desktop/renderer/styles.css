@@ -1,3 +1,12 @@
+/* Twemoji (CC-BY 4.0) as a COLR vector font, shipped with the app so emoji
+   render where the host has no colour emoji font, as on many Linux installs.
+   It follows the system emoji fonts, which keep their place where present. */
+@font-face {
+  font-family: "pSpore Emoji";
+  src: url("../assets/fonts/twemoji.woff2") format("woff2");
+  unicode-range: U+00A9, U+00AE, U+200D, U+203C, U+2049, U+20E3, U+2122, U+2139, U+2194-21AA, U+231A-23FF, U+24C2, U+25AA-25FE, U+2600-27BF, U+2934-2935, U+2B05-2B55, U+3030, U+303D, U+3297-3299, U+FE0F, U+1F000-1FAFF, U+E0020-E007F;
+}
+
 /*
  * pSpore desktop — "Cobalt Paper" design system.
  * Daylight (default): cool white canvas, cobalt accent, navy ink.
@@ -42,8 +51,8 @@
   --radius-md: 10px;
   --radius-sm: 7px;
   --motion-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --font-sans: "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", system-ui, "Noto Color Emoji", "Segoe UI Emoji", "Apple Color Emoji", "Noto Sans Symbols 2", sans-serif;
-  --font-mono: "JetBrains Mono", "SFMono-Regular", "DejaVu Sans Mono", Consolas, "Noto Color Emoji", "Noto Sans Symbols 2", monospace;
+  --font-sans: "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", system-ui, "Noto Color Emoji", "Segoe UI Emoji", "Apple Color Emoji", "pSpore Emoji", "Noto Sans Symbols 2", sans-serif;
+  --font-mono: "JetBrains Mono", "SFMono-Regular", "DejaVu Sans Mono", Consolas, "Noto Color Emoji", "Segoe UI Emoji", "Apple Color Emoji", "pSpore Emoji", "Noto Sans Symbols 2", monospace;
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%235c6d88' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   font-family: var(--font-sans);
   font-synthesis: none;
@@ -316,6 +325,16 @@ kbd {
   background: color-mix(in srgb, var(--accent-ink) 14%, transparent);
   font: 600 11px/1 var(--font-mono);
 }
+kbd .ui-icon { width: 12px; height: 12px; vertical-align: -2px; }
+
+/* Interface marks (icons.ts) follow the text colour of their control. */
+.ui-icon { width: 1em; height: 1em; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vertical-align: -0.125em; }
+.session-action .ui-icon { width: 14px; height: 14px; vertical-align: middle; }
+.session-pin-mark .ui-icon { width: 12px; height: 12px; }
+.md-check .ui-icon { width: 11px; height: 11px; stroke-width: 2.6; }
+.compaction-step-index .ui-icon { width: 11px; height: 11px; stroke-width: 2.6; }
+.parent-brief-back { display: inline-flex; align-items: center; gap: 4px; }
+.parent-brief-back .ui-icon { width: 12px; height: 12px; }
 
 .connection-banner { display: none; align-items: center; justify-content: center; gap: 9px; min-height: 36px; padding: 8px 13px; border: 1px solid color-mix(in srgb, var(--honey) 38%, var(--border)); border-radius: var(--radius-md); background: var(--honey-soft); color: var(--honey); font-size: 13.5px; }
 .connection-banner.visible { display: flex; }
@@ -477,7 +496,7 @@ kbd {
   letter-spacing: 0.04em;
 }
 .session-row.arming .session-action:not(.session-delete) { display: none; }
-.session-pin-mark { flex: none; font-size: 10px; }
+.session-pin-mark { display: inline-flex; flex: none; color: var(--accent); }
 .session-row:has(.session-delete:not(:disabled)):is(:hover, :focus-within, .arming) .session-status-mark { display: none; }
 .session-row:has(.session-delete:not(:disabled)):is(:hover, :focus-within, .arming) .session-item { padding-right: 90px; }
 .session-row:has(.agent-row-options) .session-item { padding-right: 38px; }
@@ -1341,7 +1360,8 @@ mark.session-find-hit.current { background: color-mix(in srgb, var(--accent) 36%
 .child-dispatch-card:hover:not(:disabled),
 .child-dispatch-card:focus-visible { border-color: var(--honey); background: color-mix(in srgb, var(--surface-soft) 70%, var(--honey-soft)); }
 .child-dispatch-card:disabled { cursor: default; opacity: 0.72; }
-.child-dispatch-mark { color: var(--honey); font: 700 16px/1 var(--font-mono); }
+.child-dispatch-mark { display: inline-flex; color: var(--honey); }
+.child-dispatch-mark .ui-icon { width: 18px; height: 18px; }
 .child-dispatch-copy { display: grid; gap: 4px; min-width: 0; }
 .child-dispatch-label,
 .child-dispatch-note { color: var(--faint); font: 600 11px/1.2 var(--font-mono); letter-spacing: 0.08em; }

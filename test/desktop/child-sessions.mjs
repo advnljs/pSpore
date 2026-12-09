@@ -61,6 +61,7 @@ async function compileForFixture(scratch) {
     ["src/desktop/renderer/index.html", "desktop/renderer/index.html"],
     ["src/desktop/renderer/styles.css", "desktop/renderer/styles.css"],
     ["src/desktop/assets/pspore.svg", "desktop/assets/pspore.svg"],
+    ["src/desktop/assets/fonts/twemoji.woff2", "desktop/assets/fonts/twemoji.woff2"],
     ["node_modules/gsap/dist/gsap.min.js", "desktop/renderer/vendor/gsap.min.js"],
   ]) {
     const output = join(contents, target);
@@ -375,7 +376,46 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
         && record.nextElementSibling?.textContent.includes('alpha 检查完成'));
     })()`);
   }, "record kept between the steps and the final answer");
-  process.stdout.write("Desktop child sessions passed at 1920×1080: switching paints each conversation; task records open read-only and running tasks; briefs lead back to the parent; a record after a running group keeps the reader's place.\n");
+
+  // Emoji come from the bundled colour font where the host has none, and the
+  // interface marks are drawn as SVG rather than font glyphs.
+  const emoji = "✅ alpha 通过 · 🔍 beta 核对中 · 📁 3 个目录 · ⚠️ 1 项待确认 · 👩‍💻 子任务 · 🇨🇳 · 🎉";
+  running.push({ role: "user", text: "用 emoji 总结一下" }, { role: "assistant", text: emoji });
+  publish("idle");
+  const emojiKey = `message:${running.length - 1}`;
+  await waitFor(async () => {
+    await evaluate(toTail);
+    return evaluate(`(${get(`[data-virtual-key="${emojiKey}"] .message-body`)})?.textContent.includes("🎉") === true`);
+  }, "emoji message painted");
+  await evaluate("document.fonts.ready.then(() => true)");
+  const rowBox = await evaluate(`(() => { const b = document.querySelector('${row("Alpha 长会话")}').getBoundingClientRect(); return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }; })()`);
+  win.webContents.debugger.attach("1.3");
+  let fonts;
+  try {
+    await win.webContents.debugger.sendCommand("DOM.enable");
+    await win.webContents.debugger.sendCommand("CSS.enable");
+    const { root: documentNode } = await win.webContents.debugger.sendCommand("DOM.getDocument", { depth: 0 });
+    const { nodeId } = await win.webContents.debugger.sendCommand("DOM.querySelector", {
+      nodeId: documentNode.nodeId, selector: `[data-virtual-key="${emojiKey}"] .message-body p`,
+    });
+    ({ fonts } = await win.webContents.debugger.sendCommand("CSS.getPlatformFontsForNode", { nodeId }));
+    await win.webContents.debugger.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", ...rowBox });
+  } finally {
+    win.webContents.debugger.detach();
+  }
+  process.stdout.write(`Emoji message fonts: ${JSON.stringify(fonts)}\n`);
+  if (process.env.PSPORE_EXPECT_BUNDLED_EMOJI === "1") {
+    const bundled = fonts.find((font) => font.isCustomFont);
+    assert.ok(bundled && bundled.glyphCount >= 7, `emoji drawn with the bundled font: ${JSON.stringify(fonts)}`);
+  }
+  assert.equal(await evaluate(`(() => {
+    const actions = document.querySelector('${row("Alpha 长会话")}').closest('.session-row').querySelectorAll('.session-action .ui-icon');
+    return actions.length;
+  })()`), 3, "rename, pin and delete are SVG marks");
+  assert.equal(await evaluate(`document.querySelector('#send-button kbd .ui-icon') !== null`), true);
+  await waitFor(() => evaluate(`getComputedStyle(document.querySelector('${row("Alpha 长会话")}').closest('.session-row').querySelector('.session-rename')).opacity === "1"`), "row actions shown on hover");
+  await shoot("06-emoji-and-icons");
+  process.stdout.write("Desktop child sessions passed at 1920×1080: switching paints each conversation; task records open read-only and running tasks; briefs lead back to the parent; a record after a running group keeps the reader's place; emoji and interface marks render.\n");
 }
 
 async function waitFor(check, label, within = 8_000) {

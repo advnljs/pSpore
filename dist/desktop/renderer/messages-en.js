@@ -434,7 +434,7 @@ export const EN_MESSAGES = Object.freeze({
     "在独立会话中运行": "Running in its own session",
     "打开子任务「{label}」": "Open child task “{label}”",
     "父 Agent 派发": "From parent agent",
-    "← 回到父会话": "← Parent session",
+    "回到父会话": "Parent session",
     "父会话已不可用": "The parent session is no longer available",
 });
 //# sourceMappingURL=messages-en.js.map
