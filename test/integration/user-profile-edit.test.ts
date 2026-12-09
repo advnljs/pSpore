@@ -89,6 +89,7 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
     const blocked = await askToEdit("generic-memory", "请记住长期偏好：报告用纯文本。", "USER.md", approvedText, "no-approval");
     assert.equal(blocked.isError, true);
     assert.match(blocked.text, /memory_remember sessionFact.*user's own words.*future-session scope.*memory_remember crossSessionFact.*read MEMORY\.md.*runtime records the session source/);
+    assert.match(blocked.text, /memory_curate patch for local changes or replace for an explicit whole-entry correction/);
     assert.doesNotMatch(blocked.text, askAgain);
     assert.equal(await readFile(profile, "utf8"), initial);
 

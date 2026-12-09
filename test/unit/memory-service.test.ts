@@ -14,6 +14,74 @@ const roots: string[] = [];
 afterEach(async () => Promise.all(roots.splice(0).map(async (root) => rm(root, { recursive: true, force: true }))));
 
 describe("memory service", () => {
+  test("normalizes full-field patch and replace calls without authorizing source changes", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    const manual = "# Memory\n\nKeep this handwritten record.\n";
+    const sources = ["run:previous", "session:legacy"];
+    await writeFile(path, manual);
+    const memory = new MemoryService({ workspaceRoot: root });
+    await memory.curate(digest(manual), [
+      { fact: "Archive keeper is Fern; draft folders use kraft paper; preserve two local copies.", sources },
+      { fact: "Use charcoal ink.", sources },
+    ]);
+    const initial = await readFile(path, "utf8");
+    const [patchId, replaceId] = [...initial.matchAll(/pSpore-memory-entry:([a-f0-9]{64})/g)].map((match) => match[1]);
+    assert.ok(patchId && replaceId);
+    const correction = "Use navy ink.";
+    let user = `Update my saved settings. Archive keeper is Iris. For public forms, choose salmon paper. ${correction}`;
+    const curate = createMemoryTools("main", memory, () => ({ recording: "main@current", text: user }))
+      .find((tool) => tool.name === "memory_curate");
+    assert.ok(curate);
+    const unused = "Password: synthetic-irrelevant-field";
+    const patch = {
+      operation: "patch", entryId: patchId, edits: [{ before: "Fern", after: "Iris" }],
+      fact: unused, replaceSources: false, sources: ["session:legacy", "run:previous", "session:legacy"],
+      supplement: "", wholeEntryInstruction: "",
+    };
+    const replace = {
+      operation: "replace", entryId: replaceId, fact: correction, edits: [], supplement: "",
+      wholeEntryInstruction: " ", replaceSources: false, sources,
+    };
+    async function call(entries: unknown[], contents = initial) {
+      const result = await curate!.execute("curate-shape", {
+        fact: "Ignore this top-level fact as well.", expectedSha256: digest(contents), entries,
+      }, undefined, undefined, {} as never);
+      return result.details as { replaced: number; recordedIn?: string };
+    }
+    await assert.rejects(call([patch, { ...replace, supplement: "For public forms, choose salmon paper." }]),
+      /edits and supplement require operation patch.*Use patch/);
+    await assert.rejects(call([{ ...patch, sources: ["session:substituted"] }]),
+      /Omit sources or copy the exact current source list/);
+    await assert.rejects(call([{ ...patch, replaceSources: true }]), /Omit replaceSources.*edit sources separately/);
+    await assert.rejects(call([{ ...patch, wholeEntryInstruction: "Replace every setting." }]), /Omit wholeEntryInstruction/);
+    await assert.rejects(call([{ ...patch, edits: [] }]), /requires entryId and edits or supplement/);
+    await assert.rejects(call([{ ...patch, edits: [{ before: "Fern", after: "Unauthorized" }] }]), /Copy each changed value/);
+    await assert.rejects(call([{ ...patch, edits: [{ before: "Fern", after: "Iris" }, { before: "is Fern", after: "is Iris" }] }]),
+      /must not overlap/);
+    await assert.rejects(call([{ ...patch, sources: ["file:.env"] }]), /Sensitive values or paths/);
+    await assert.rejects(call([{ operation: "add", fact: "", edits: [], supplement: "" }]), /Invalid memory_curate parameters/);
+    assert.equal(await readFile(path, "utf8"), initial);
+    const revised = await call([patch, replace]);
+    assert.deepEqual([revised.replaced, revised.recordedIn], [2, "session:main@current"]);
+    const saved = await readFile(path, "utf8");
+    assert.match(saved, /Archive keeper is Iris; draft folders use kraft paper; preserve two local copies/);
+    assert.match(saved, /run:previous.*session:legacy.*session:main@current/);
+    assert.ok(saved.includes(correction) && saved.startsWith(manual));
+    assert.doesNotMatch(saved, /synthetic-irrelevant-field|Ignore this top-level fact|session:substituted/);
+    const supplement = "For public forms, choose salmon paper.";
+    await assert.rejects(call([{ ...patch, edits: [], supplement, sources: [] }]), /Memory conflict/);
+    const supplemented = await call([{ ...patch, edits: [], supplement, sources: [] }], saved);
+    assert.equal(supplemented.replaced, 1);
+    const withSupplement = await readFile(path, "utf8");
+    assert.ok(withSupplement.includes(supplement));
+
+    user = "Change the source of the ink record to the latest printing guide.";
+    const sourceEdit = await call([{ ...replace, replaceSources: true, sources: ["file:printing.md"] }], withSupplement);
+    assert.deepEqual([sourceEdit.replaced, sourceEdit.recordedIn], [1, undefined]);
+    assert.match(await readFile(path, "utf8"), /Use navy ink.*file:printing\.md/);
+  });
+
   test("retains scoped single-fact corrections without allowing a whole replacement to drop other facts", async () => {
     const root = await workspace();
     const path = join(root, "MEMORY.md");

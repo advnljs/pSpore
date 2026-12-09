@@ -20,6 +20,7 @@ export type CuratedEntry = (SourcedFact & {
     entryId: string;
     edits: readonly MemoryPatchEdit[];
     supplement?: string;
+    expectedSources?: readonly string[];
 } | {
     operation: "remove";
     entryId: string;

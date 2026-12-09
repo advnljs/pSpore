@@ -2039,7 +2039,7 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.match(systemPrompt, /past tasks as history unless current evidence applies/);
     assert.match(tools.get("memory_append") ?? "", /sourced observation as history/);
     assert.match(tools.get("memory_remember") ?? "", /only sessionFact or crossSessionFact.*Session is the default scope.*No read or hash needed/);
-    assert.match(tools.get("memory_curate") ?? "", /Batch adds require user-stated future-session scope.*standing preference.*complete current user's original wording.*Patch local changes/);
+    assert.match(tools.get("memory_curate") ?? "", /Batch adds require user-stated future-session scope.*standing preference.*complete current user's original wording.*Patch with exact edits.before/);
     const checkpoint = tools.get("session_checkpoint") ?? "";
     assert.match(checkpoint, /Checkpoint multi-stage work/);
     assert.match(checkpoint, /Skip routine checkpoints/);

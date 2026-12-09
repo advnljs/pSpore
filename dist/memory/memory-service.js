@@ -136,8 +136,24 @@ async function curateEntries(current, entries, singleAddition, recordedIn, verif
     }
     const findTarget = (id) => ENTRY_ID.test(id) && markerCounts.get(id) === 1
         ? existing.managed.find((item) => item.id === id) : undefined;
+    const requireTarget = (id) => {
+        const target = findTarget(id);
+        if (!target)
+            throw new Error("Memory conflict: the target marker does not identify one editable entry. Read MEMORY.md again.");
+        return target;
+    };
     const patches = entries.filter((entry) => entry.operation === "patch");
     if (patches.length) {
+        for (const { entryId, expectedSources } of patches) {
+            const target = requireTarget(entryId);
+            if (expectedSources === undefined)
+                continue;
+            const listed = validateMemorySources(expectedSources);
+            const saved = new Set(target.sources);
+            if (listed.length !== saved.size || !listed.every((source) => saved.has(source))) {
+                throw new Error("Patch preserves the saved sources. Omit sources or copy the exact current source list from MEMORY.md. To change sources, use replace with the unchanged fact and replaceSources.");
+            }
+        }
         const fragments = patches.flatMap(({ edits }) => edits.map(({ after }) => after));
         const supplements = patches.flatMap(({ supplement }) => supplement === undefined ? [] : [supplement]);
         if (fragments.length + supplements.length > MAX_MEMORY_PATCH_PARTS) {
@@ -179,10 +195,7 @@ async function curateEntries(current, entries, singleAddition, recordedIn, verif
             throw new Error("Unknown memory curation operation");
         }
         const id = entry.entryId;
-        const target = findTarget(id);
-        if (!target) {
-            throw new Error("Memory conflict: the target marker does not identify one editable entry. Read MEMORY.md again.");
-        }
+        const target = requireTarget(id);
         if (edits.has(id))
             throw new Error("Each memory entry can be targeted only once per update");
         if (entry.operation === "remove") {

@@ -107,7 +107,7 @@ export function createMemoryTools(sessionId, memory, recordingSession, workingMe
             "Curate durable cross-session facts with entries and the expectedSha256 from reading MEMORY.md. Use memory_remember for one new fact.",
             "Batch adds require user-stated future-session scope or a standing preference.",
             "Add or replace with the complete current user's original wording. Use the pSpore-memory-entry hash as entryId for changes.",
-            "Patch local changes with exact edits.before and user wording in edits.after. Put narrower scoped facts in supplement. Omit action requests. wholeEntryInstruction quotes the separate request to replace the entire entry.",
+            "Patch with exact edits.before, user wording in edits.after or a scoped supplement. A patch ignores fact and keeps existing sources. wholeEntryInstruction quotes a separate request to replace the entire entry.",
             "The runtime records the session. Optional file:workspace/path.md or run:ID sources are declarations. On replace, merge sources by default or set replaceSources.",
         ].join(" "),
         parameters: curateParameters,
@@ -157,13 +157,18 @@ function parseCurateEntries(entries, recordedIn) {
         if (operation === "patch") {
             if (entryId === undefined || (!edits?.length && !supplement))
                 throw invalid("patch requires entryId and edits or supplement");
-            if (fact !== undefined || supplied !== undefined || replaceSources !== undefined || wholeEntryInstruction !== undefined) {
-                throw invalid("patch preserves the existing sources and uses only edits or supplement for the changed text");
+            if (replaceSources) {
+                throw invalid("patch preserves sources. Omit replaceSources for a local change, or use replace with the unchanged fact to edit sources separately.");
             }
-            return { operation, entryId, edits: edits ?? [], ...(supplement === undefined ? {} : { supplement }) };
+            if (wholeEntryInstruction !== undefined) {
+                throw invalid("Omit wholeEntryInstruction for a patch. Use replace for an explicit whole-entry replacement.");
+            }
+            return { operation, entryId, edits: edits ?? [], ...(supplement === undefined ? {} : { supplement }),
+                ...(supplied === undefined ? {} : { expectedSources: supplied }) };
         }
-        if (edits !== undefined || supplement !== undefined)
-            throw invalid("edits and supplement require operation patch");
+        if (edits !== undefined || supplement !== undefined) {
+            throw invalid("edits and supplement require operation patch. Use patch for local changes, or omit those fields for another operation.");
+        }
         if (operation === "remove") {
             if (entryId === undefined)
                 throw invalid("remove requires entryId");
@@ -203,16 +208,20 @@ function prepareCurateParameters(input) {
     else if (Value.Check(factParameters, input)) {
         return input;
     }
-    throw new Error("Invalid memory_curate parameters. Use memory_remember with crossSessionFact for a user-authorized cross-session fact. For entry changes, read MEMORY.md and use its exact expectedSha256 with 1 to 50 entry objects.");
+    throw new Error("Invalid memory_curate parameters. For entry changes, read MEMORY.md and use its exact expectedSha256 with 1 to 50 entry objects. A patch uses entryId and exact edits.before and edits.after or a nonempty supplement. Use memory_remember with crossSessionFact for a new global fact.");
 }
 function projectCurateEntry(entry) {
     if (!isRecord(entry))
         return entry;
     const projected = { ...entry };
-    for (const key of ["edits", "supplement", "wholeEntryInstruction"]) {
-        if (projected[key] === null)
+    for (const key of ["supplement", "wholeEntryInstruction"]) {
+        const value = projected[key];
+        if (value === null || (typeof value === "string" && !value.trim()))
             delete projected[key];
     }
+    const edits = projected["edits"];
+    if (edits === null || (Array.isArray(edits) && !edits.length))
+        delete projected["edits"];
     const operation = projected["operation"];
     if (operation === undefined || operation === "add") {
         delete projected["entryId"];
@@ -224,10 +233,12 @@ function projectCurateEntry(entry) {
         delete projected["replaceSources"];
     }
     else if (operation === "patch") {
-        for (const key of ["fact", "sources", "replaceSources"]) {
-            if (projected[key] === null)
-                delete projected[key];
-        }
+        delete projected["fact"];
+        const sources = projected["sources"];
+        if (sources === null || (Array.isArray(sources) && !sources.length))
+            delete projected["sources"];
+        if (projected["replaceSources"] === null || projected["replaceSources"] === false)
+            delete projected["replaceSources"];
     }
     return projected;
 }
