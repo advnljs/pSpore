@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
@@ -45,6 +45,91 @@ describe("memory tokenizer and BM25", () => {
 });
 
 describe("pinned context loader", () => {
+  test("refreshes only configured MEMORY, preserving static files and the aggregate budget", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pspore-refresh-memory-"));
+    roots.push(root);
+    const agents = join(root, "AGENTS.md");
+    const memory = join(root, "MEMORY.md");
+    await writeFile(agents, "Keep this static workspace convention.");
+    const snapshot = await new PinnedContextLoader({
+      workspaceRoot: root, pinnedFiles: ["AGENTS.md", "MEMORY.md"], maxPinnedTokens: 35,
+    }).load();
+    const refresh = snapshot.refreshMemory;
+    assert.ok(refresh);
+    const missing = await refresh();
+    const fixed = snapshot.files[0];
+    assert.deepEqual(missing.files, [fixed]);
+    await writeFile(agents, "Edited convention that must wait for a new session.");
+    const encoded = (text: string) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]);
+    await writeFile(memory, encoded("Use the red folder.\r\npassword = fake-fixture-secret\r\n"));
+    const first = await refresh();
+    assert.equal(first.files[0], fixed);
+    assert.equal(first.files[1]?.content, "Use the red folder.\r\n");
+    assert.equal((await refresh()).files, first.files, "unchanged pin returns the same snapshot");
+
+    const before = await stat(memory);
+    await writeFile(memory, encoded("Use the tan folder.\r\npassword = fake-fixture-secret\r\n"));
+    await utimes(memory, before.atimeMs / 1000, before.mtimeMs / 1000);
+    assert.equal((await stat(memory)).size, before.size);
+    assert.equal((await refresh()).files[1]?.content, "Use the tan folder.\r\n");
+
+    await writeFile(memory, "extra memory ".repeat(21));
+    const over = await refresh();
+    assert.match(over.warning ?? "", /budget/);
+    assert.deepEqual(over.files, [fixed]);
+    await writeFile(memory, Buffer.from([0xff, 0xfe, 0x41]));
+    const invalid = await refresh();
+    assert.match(invalid.warning ?? "", /Unicode/);
+    assert.deepEqual(invalid.files, [fixed]);
+    await writeFile(memory, "");
+    assert.equal((await refresh()).files[1]?.content, "");
+    await rm(memory);
+    const deleted = await refresh();
+    assert.equal(deleted.warning, undefined);
+    assert.deepEqual(deleted.files, [fixed]);
+  });
+
+  test("does not keep stale hard-link aliases or follow a changed pinned scope", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pspore-refresh-alias-"));
+    const outside = await mkdtemp(join(tmpdir(), "pspore-refresh-outside-"));
+    roots.push(root, outside);
+    const memory = join(root, "MEMORY.md");
+    const alias = join(root, "memory-alias.md");
+    const agents = join(root, "AGENTS.md");
+    const outsider = join(outside, "outside.md");
+    await writeFile(memory, "Original curated fact.");
+    await link(memory, alias);
+    await writeFile(agents, "Static policy.");
+    await writeFile(outsider, "Outside information.");
+    const direct = await new PinnedContextLoader({
+      workspaceRoot: root, pinnedFiles: ["AGENTS.md", "memory-alias.md", "MEMORY.md"], maxPinnedTokens: 100,
+    }).load();
+    const aliasOnly = await new PinnedContextLoader({
+      workspaceRoot: root, pinnedFiles: ["memory-alias.md"], maxPinnedTokens: 100,
+    }).load();
+    assert.ok(direct.refreshMemory && aliasOnly.refreshMemory);
+    assert.equal((await direct.refreshMemory()).files, direct.files);
+    assert.equal((await aliasOnly.refreshMemory()).files, aliasOnly.files);
+    const temp = join(root, "edited.md");
+    await writeFile(temp, "Updated curated fact.");
+    await rename(temp, memory);
+    assert.deepEqual((await direct.refreshMemory()).files.map((file) => file.content), ["Static policy.", "Updated curated fact."]);
+    const stale = await aliasOnly.refreshMemory();
+    assert.match(stale.warning ?? "", /no longer points to MEMORY/);
+    assert.deepEqual(stale.files, []);
+
+    await rm(memory);
+    await symlink(outsider, memory);
+    const escaped = await direct.refreshMemory();
+    assert.match(escaped.warning ?? "", /escapes workspace/);
+    assert.deepEqual(escaped.files.map((file) => file.content), ["Static policy."]);
+    await rm(memory);
+    await link(agents, memory);
+    const collision = await direct.refreshMemory();
+    assert.match(collision.warning ?? "", /overlaps another fixed context/);
+    assert.deepEqual(collision.files.map((file) => file.content), ["Static policy."]);
+  });
+
   test("uses stable order, reports missing files, and rejects traversal/symlink escape", async () => {
     const root = await mkdtemp(join(tmpdir(), "pspore-context-"));
     roots.push(root);
@@ -127,6 +212,8 @@ describe("pinned context loader", () => {
       .validateMemoryUpdate(Buffer.from(handwritten), Buffer.from(first)), /token budget/);
     const provenanceOnlyEdit = first.replace("session:original", "session:updated-provenance");
     await writeFile(path, provenanceOnlyEdit);
+    assert.ok(before.refreshMemory);
+    assert.equal((await before.refreshMemory()).files, before.files);
     const after = await loader.load();
     assert.equal(after.prefixSha256, before.prefixSha256);
     assert.notEqual(after.diagnostics[0]?.sha256, before.diagnostics[0]?.sha256);

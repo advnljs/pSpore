@@ -9,7 +9,7 @@ import type {
   AgentRuntimePort,
   AgentSessionSpec,
   ArticleDraftView,
-  PinnedContextFile,
+  PinnedContextFiles,
   RootSessionMetadata,
   RuntimeEvent,
   SessionId,
@@ -46,7 +46,7 @@ export interface AgentApplicationOptions {
   notifications: Pick<NotificationService, "list">;
   sessionCatalog: SessionCatalog;
   sessionTemplate: Omit<AgentSessionSpec, "sessionId">;
-  loadContextFiles?: () => Promise<readonly PinnedContextFile[]>;
+  loadContextFiles?: () => Promise<PinnedContextFiles>;
   modelConfigured: boolean;
   /**
    * The fixed tools every session is given. Supplied as a list rather than read
@@ -922,7 +922,11 @@ export class AgentApplication implements AgentSessionHost {
 
   async #sessionSpec(sessionId: SessionId): Promise<AgentSessionSpec> {
     const spec = { sessionId, ...this.#sessionTemplate };
-    if (this.#loadContextFiles) spec.contextFiles = await this.#loadContextFiles();
+    if (this.#loadContextFiles) {
+      const { files, refreshMemory } = await this.#loadContextFiles();
+      spec.contextFiles = files;
+      if (refreshMemory) spec.refreshPinnedMemory = refreshMemory;
+    }
     return spec;
   }
 

@@ -805,8 +805,12 @@ export class AgentApplication {
     }
     async #sessionSpec(sessionId) {
         const spec = { sessionId, ...this.#sessionTemplate };
-        if (this.#loadContextFiles)
-            spec.contextFiles = await this.#loadContextFiles();
+        if (this.#loadContextFiles) {
+            const { files, refreshMemory } = await this.#loadContextFiles();
+            spec.contextFiles = files;
+            if (refreshMemory)
+                spec.refreshPinnedMemory = refreshMemory;
+        }
         return spec;
     }
     get #runtime() {

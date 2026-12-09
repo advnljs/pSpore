@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { decodeUnicodeText } from "../documents/plain-text.js";
-import { localPathKey } from "../platform/local-filesystem.js";
+import { localPathKey, readOnlyOpenFlags } from "../platform/local-filesystem.js";
 import { renderCuratedMemory } from "./curated-memory.js";
 import { GLOBAL_MEMORY_FILE, memoryFileKind, memoryPathMatcher, USER_MEMORY_FILE } from "./memory-paths.js";
 import { filterMemoryText } from "./memory-privacy.js";
@@ -34,7 +35,10 @@ export class PinnedContextLoader {
     async #load(preview) {
         const workspace = await realpath(this.#options.workspaceRoot);
         const ordered = orderPinnedFiles(this.#options.pinnedFiles);
-        const files = [];
+        const loaded = [];
+        const primary = ordered.find((file) => localPathKey(join(workspace, file)) === localPathKey(join(workspace, GLOBAL_MEMORY_FILE)));
+        let primaryPosition = 0;
+        let primaryPath;
         const diagnostics = [];
         const seen = new Set();
         const classifyMemory = await memoryPathMatcher(this.#options);
@@ -43,31 +47,22 @@ export class PinnedContextLoader {
         for (const configured of ordered) {
             validateConfiguredPath(configured);
             const candidate = join(workspace, configured);
-            let canonical;
-            try {
-                canonical = await realpath(candidate);
+            if (configured === primary)
+                primaryPosition = loaded.length;
+            const pin = await checkPinnedPath(workspace, configured);
+            if (!pin) {
+                if (preview && memoryFileKind({ workspaceRoot: workspace }, candidate) === "curated")
+                    memoryTokens ??= 0;
+                diagnostics.push({ path: candidate, status: "missing", estimatedTokens: 0 });
+                continue;
             }
-            catch (error) {
-                if (isNodeError(error) && error.code === "ENOENT") {
-                    if (preview && memoryFileKind({ workspaceRoot: workspace }, candidate) === "curated")
-                        memoryTokens ??= 0;
-                    diagnostics.push({ path: candidate, status: "missing", estimatedTokens: 0 });
-                    continue;
-                }
-                throw error;
-            }
-            if (!isWithin(workspace, canonical))
-                throw new Error(`Pinned context escapes workspace: ${configured}`);
-            const workspaceRelative = relative(workspace, canonical).split(sep).join("/");
-            if (SENSITIVE_NAMES.test(workspaceRelative))
-                throw new Error(`Sensitive path cannot be pinned: ${configured}`);
+            const { path: canonical, metadata } = pin;
+            if (configured === primary)
+                primaryPath = canonical;
             const fileKey = localPathKey(canonical);
             if (seen.has(fileKey))
                 continue;
             seen.add(fileKey);
-            const metadata = await stat(canonical);
-            if (!metadata.isFile())
-                throw new Error(`Pinned context is not a regular file: ${configured}`);
             const kind = classifyMemory(candidate, canonical, metadata);
             const isMemory = kind === "curated";
             const maxFileBytes = this.#options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
@@ -83,7 +78,7 @@ export class PinnedContextLoader {
                 memoryTokens = fileTokens;
             estimatedTokens += fileTokens;
             diagnostics.push({ path: canonical, status: "loaded", estimatedTokens: fileTokens, sha256 });
-            files.push({ path: canonical, content });
+            loaded.push({ file: { path: canonical, content }, configured, metadata, tokens: fileTokens, digest: sha256, managed: isMemory });
         }
         const maxPinnedTokens = this.#options.maxPinnedTokens;
         if (preview) {
@@ -100,11 +95,133 @@ export class PinnedContextLoader {
                 .join(", ");
             throw new Error(`Pinned context estimate ${estimatedTokens} exceeds maxPinnedTokens ${this.#options.maxPinnedTokens}; ${breakdown}`);
         }
+        const files = loaded.map((item) => item.file);
         const prefixSha256 = createHash("sha256")
             .update(files.map((file) => `${file.path}\0${file.content}`).join("\0"))
             .digest("hex");
-        return { files, diagnostics, estimatedTokens, prefixSha256 };
+        const refreshMemory = preview === undefined
+            ? this.#memoryRefresh(workspace, loaded, files, primary, primaryPosition, primaryPath) : undefined;
+        return { files, diagnostics, estimatedTokens, prefixSha256, ...(refreshMemory ? { refreshMemory } : {}) };
     }
+    #memoryRefresh(workspace, loaded, files, primary, primaryPosition, primaryPath) {
+        const managed = loaded.filter((item) => item.managed);
+        if (primary === undefined && managed.length === 0)
+            return undefined;
+        const other = loaded.filter((item) => !item.managed);
+        const staticFiles = managed.length ? other.map((item) => item.file) : files;
+        const staticTokens = other.reduce((sum, item) => sum + item.tokens, 0);
+        const slot = managed[0] ? loaded.indexOf(managed[0]) : primaryPosition;
+        const candidates = primary ? [primary] : managed.map((item) => item.configured);
+        let active = files;
+        let currentPath = primaryPath ?? managed[0]?.file.path;
+        let digest = managed.every((item) => item.digest === managed[0]?.digest) ? managed[0]?.digest : undefined;
+        return async () => {
+            try {
+                if (localPathKey(await realpath(this.#options.workspaceRoot)) !== localPathKey(workspace)) {
+                    throw new Error("the workspace path changed after the session opened");
+                }
+                const memory = await readManagedMemory(workspace, candidates, primary !== undefined, other, this.#options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES);
+                if (memory) {
+                    const nextDigest = createHash("sha256").update(memory.bytes).digest("hex");
+                    if (digest !== nextDigest || currentPath !== memory.path) {
+                        const { content, budgetTokens } = memorySnapshot(memory.bytes);
+                        if (staticTokens + budgetTokens > this.#options.maxPinnedTokens) {
+                            throw new Error("the updated MEMORY.md exceeds the remaining pinned context budget");
+                        }
+                        const existing = active.filter((file) => !staticFiles.includes(file));
+                        if (currentPath !== memory.path || existing.length === 0 || existing.some((file) => file.content !== content)) {
+                            active = staticFiles.toSpliced(slot, 0, { path: memory.path, content });
+                        }
+                        digest = nextDigest;
+                        currentPath = memory.path;
+                    }
+                    return { files: active };
+                }
+                active = staticFiles;
+                digest = undefined;
+                currentPath = undefined;
+                return { files: active };
+            }
+            catch (error) {
+                active = staticFiles;
+                digest = undefined;
+                currentPath = undefined;
+                return { files: active, warning: `Pinned MEMORY.md was omitted: ${error instanceof Error ? error.message : String(error)}` };
+            }
+        };
+    }
+}
+async function checkPinnedPath(workspace, configured) {
+    let path;
+    try {
+        path = await realpath(join(workspace, configured));
+    }
+    catch (error) {
+        if (isNodeError(error) && error.code === "ENOENT")
+            return undefined;
+        throw error;
+    }
+    if (!isWithin(workspace, path))
+        throw new Error(`Pinned context escapes workspace: ${configured}`);
+    const workspaceRelative = relative(workspace, path).split(sep).join("/");
+    if (SENSITIVE_NAMES.test(workspaceRelative))
+        throw new Error(`Sensitive path cannot be pinned: ${configured}`);
+    const metadata = await stat(path);
+    if (!metadata.isFile())
+        throw new Error(`Pinned context is not a regular file: ${configured}`);
+    return { path, metadata };
+}
+async function readManagedMemory(workspace, candidates, primary, other, maxBytes) {
+    const root = primary ? undefined : await checkPinnedPath(workspace, GLOBAL_MEMORY_FILE);
+    if (!primary && !root)
+        return undefined;
+    for (const configured of candidates) {
+        const pin = await checkPinnedPath(workspace, configured);
+        if (!pin || (root && !samePinnedFile(root, pin)))
+            continue;
+        if (other.some(({ file, metadata }) => samePinnedFile(pin, { path: file.path, metadata }))) {
+            throw new Error("the updated MEMORY.md overlaps another fixed context file");
+        }
+        if (pin.metadata.size > maxBytes)
+            throw new Error(`MEMORY.md exceeds ${maxBytes} bytes`);
+        const nonblocking = process.platform === "win32" ? 0 : constants.O_NONBLOCK;
+        const handle = await open(pin.path, readOnlyOpenFlags("no-follow") | nonblocking);
+        try {
+            const before = await handle.stat();
+            if (!sameRevision(pin.metadata, before))
+                throw new Error("MEMORY.md changed while it was being opened");
+            const data = Buffer.alloc(before.size + 1);
+            let length = 0;
+            while (length < data.length) {
+                const { bytesRead } = await handle.read(data, length, data.length - length, length);
+                if (!bytesRead)
+                    break;
+                length += bytesRead;
+            }
+            const confirmed = await checkPinnedPath(workspace, configured);
+            const confirmedRoot = root ? await checkPinnedPath(workspace, GLOBAL_MEMORY_FILE) : undefined;
+            if (length !== before.size || !sameRevision(before, await handle.stat())
+                || confirmed?.path !== pin.path || !sameRevision(before, confirmed.metadata)
+                || (root && (!confirmedRoot || !samePinnedFile(confirmedRoot, pin)))) {
+                throw new Error("MEMORY.md changed while it was being read");
+            }
+            return { path: pin.path, bytes: data.subarray(0, length) };
+        }
+        finally {
+            await handle.close();
+        }
+    }
+    if (root)
+        throw new Error("The configured pinned alias no longer points to MEMORY.md");
+    return undefined;
+}
+function samePinnedFile(a, b) {
+    return localPathKey(a.path) === localPathKey(b.path)
+        || (a.metadata.ino !== 0 && a.metadata.ino === b.metadata.ino && a.metadata.dev === b.metadata.dev);
+}
+function sameRevision(a, b) {
+    return b.isFile() && a.dev === b.dev && a.ino === b.ino && a.size === b.size
+        && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
 }
 export function orderPinnedFiles(files) {
     const unique = [...new Set(files)];

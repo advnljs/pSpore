@@ -338,7 +338,7 @@ export class PsporeDaemon {
           },
         });
       };
-      const loadContextFiles = async () => (await pinnedContext.load()).files;
+      const loadContextFiles = () => pinnedContext.load();
       // Keep startup validation even when there is no session to restore.
       await loadContextFiles();
       const currentWorkspaceId = workspaceId(paths.workspace);

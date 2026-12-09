@@ -1,4 +1,4 @@
-import type { PinnedContextFile } from "../domain/runtime.js";
+import type { PinnedContextFiles } from "../domain/runtime.js";
 export { GLOBAL_MEMORY_FILE } from "./memory-paths.js";
 export interface PinnedFileDiagnostic {
     path: string;
@@ -6,8 +6,7 @@ export interface PinnedFileDiagnostic {
     estimatedTokens: number;
     sha256?: string;
 }
-export interface PinnedContextSnapshot {
-    files: readonly PinnedContextFile[];
+export interface PinnedContextSnapshot extends PinnedContextFiles {
     diagnostics: readonly PinnedFileDiagnostic[];
     estimatedTokens: number;
     prefixSha256: string;

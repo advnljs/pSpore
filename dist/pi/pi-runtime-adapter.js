@@ -83,6 +83,7 @@ export class PiRuntimeAdapter {
     #sessions = new Map();
     #workingMemoryEstimate = new WeakMap();
     #interruptedByManager = new WeakMap();
+    #refreshPinnedAtWorkStart = new WeakMap();
     constructor(options, modelRuntime) {
         this.#agentDir = options.agentDir;
         this.#sessionRoot = options.sessionRoot;
@@ -178,6 +179,8 @@ export class PiRuntimeAdapter {
                 acknowledge();
             }
             await this.#compactAtConfiguredThreshold(record);
+            if (!record.abortRequested)
+                await this.#refreshPinnedAtWorkStart.get(record.runtime.session)?.();
             if (record.abortRequested) {
                 rejectAccepted(new Error("Prompt cancelled during context compaction"));
                 return;
@@ -213,6 +216,9 @@ export class PiRuntimeAdapter {
                 if (record.abortRequested)
                     break;
                 if (resumeTask) {
+                    await this.#refreshPinnedAtWorkStart.get(record.runtime.session)?.();
+                    if (record.abortRequested)
+                        break;
                     await record.runtime.session.sendCustomMessage({
                         customType: CONTEXT_RESUME_MESSAGE,
                         content: "",
@@ -241,6 +247,9 @@ export class PiRuntimeAdapter {
                     }
                     record.startingPrompt = nextInput;
                     await this.#restoreQueue(record, queue);
+                    if (record.abortRequested)
+                        break;
+                    await this.#refreshPinnedAtWorkStart.get(session)?.();
                     if (record.abortRequested)
                         break;
                     await session.prompt(nextInput.text, {
@@ -723,7 +732,7 @@ export class PiRuntimeAdapter {
                 return record?.runtime.session.sessionManager === sessionManager ? record.userInput : undefined;
             };
             const policyExtension = this.#policyExtension(spec, currentUserInput);
-            const contextFiles = spec.contextFiles ? [...spec.contextFiles] : [];
+            const contextFiles = spec.contextFiles ?? [];
             const skillPaths = [...await this.#createSkillPaths(spec.sessionId)].sort();
             const resolvedSkills = [...await this.#createSkills(spec.sessionId)];
             const extensionFactories = [this.#transcriptExtension(spec, sessionManager, workingMemory, evidence, canInspectInterrupted)];
@@ -765,6 +774,11 @@ export class PiRuntimeAdapter {
                         : {}),
                 },
             });
+            const refresh = spec.authorization === undefined ? spec.refreshPinnedMemory : undefined;
+            let activeFiles = contextFiles;
+            let agentsFiles = contextFiles.map(({ path, content }) => ({ path, content }));
+            if (refresh)
+                services.resourceLoader.getAgentsFiles = () => ({ agentsFiles });
             const model = this.#resolveModel(spec.model, this.#modelRuntime);
             if (spec.model && !model) {
                 throw new Error(`Configured model is unavailable: ${spec.model.provider}/${spec.model.model}`);
@@ -802,6 +816,21 @@ export class PiRuntimeAdapter {
                 ...(customTools.length > 0 ? { customTools } : {}),
                 ...(enabledTools.length > 0 ? { tools: enabledTools } : { noTools: "all" }),
             });
+            if (refresh) {
+                let lastWarning;
+                this.#refreshPinnedAtWorkStart.set(result.session, async () => {
+                    const { files, warning } = await refresh();
+                    if (warning && warning !== lastWarning)
+                        this.#onWarning(warning);
+                    lastWarning = warning;
+                    if (files === activeFiles)
+                        return;
+                    activeFiles = files;
+                    agentsFiles = files.map(({ path, content }) => ({ path, content }));
+                    // Rebuild the base prompt from the same enabled tools and resource loader.
+                    result.session.setActiveToolsByName(result.session.getActiveToolNames());
+                });
+            }
             return { ...result, services, diagnostics: services.diagnostics };
         };
     }

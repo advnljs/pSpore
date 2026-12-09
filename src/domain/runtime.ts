@@ -15,6 +15,11 @@ export interface PinnedContextFile {
   content: string;
 }
 
+export interface PinnedContextFiles {
+  files: readonly PinnedContextFile[];
+  refreshMemory?: () => Promise<{ files: readonly PinnedContextFile[]; warning?: string }>;
+}
+
 export interface AgentSessionSpec {
   sessionId: SessionId;
   workspaceId: string;
@@ -23,6 +28,7 @@ export interface AgentSessionSpec {
   thinking?: ThinkingLevel;
   systemPrompt?: string;
   contextFiles?: readonly PinnedContextFile[];
+  refreshPinnedMemory?: PinnedContextFiles["refreshMemory"];
   enabledTools?: readonly string[];
   authorization?: {
     agentPath: readonly string[];

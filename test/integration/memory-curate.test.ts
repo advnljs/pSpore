@@ -21,6 +21,77 @@ import { createPsporeModelRuntime } from "../../src/settings/managed-model-crede
 import { applyCoworkActivityEvent, type CoworkActivity } from "../../src/ui/shared/activity.js";
 import { articleApi, finishCompletion, finishTool, textChunk, waitFor } from "../fixtures/article-api.js";
 
+test("opened sessions refresh global memory only when a new Pi work loop starts", { timeout: 20_000 }, async () => {
+  const home = await mkdtemp(join(tmpdir(), "pspore-refresh-wire-"));
+  const api = await articleApi();
+  let daemon: PsporeDaemon | undefined;
+  let client: ProtocolClient | undefined;
+  try {
+    const paths = await api.configure(home);
+    const memory = join(paths.workspace, "MEMORY.md");
+    const rules = join(paths.workspace, "AGENTS.md");
+    const register = join(paths.workspace, "register.txt");
+    await writeFile(memory, "Use the RIVER-FIXTURE handoff.");
+    await writeFile(rules, "Keep PINNED-RULE-OLD.");
+    await writeFile(register, "The shipment is verified.");
+    const running = await PsporeDaemon.start({ home });
+    daemon = running;
+    const protocol = new ProtocolClient({ clientId: "global-memory-refresh", socketPath: paths.socket });
+    client = protocol;
+    await protocol.connect();
+    const [a, b] = await Promise.all([
+      protocol.command<SessionView>("session.create", { title: "Exhibit A" }),
+      protocol.command<SessionView>("session.create", { title: "Exhibit B" }),
+    ]);
+    const system = () => (api.requests.at(-1)?.["messages"] as { role: string; content: string }[])
+      .filter(({ role }) => role === "system").map(({ content }) => content).join("\n");
+    const end = (response: ServerResponse, text: string) => {
+      textChunk(response, text);
+      finishCompletion(response);
+    };
+    const settle = (sessionId: string) => waitFor(() => running.kernel.snapshot().sessions[sessionId]?.status === "idle", "work settled");
+    await protocol.command("session.prompt", { text: "Check the current handoff." }, { sessionId: a.sessionId });
+    const working = await api.next();
+    const first = system();
+    assert.match(first, /RIVER-FIXTURE/);
+    await writeFile(memory, "Use the HILL-FIXTURE handoff.");
+    await writeFile(rules, "Keep PINNED-RULE-NEW.");
+    await protocol.command("session.prompt", { mode: "follow_up", text: "Supply the follow-up note." }, { sessionId: a.sessionId });
+    callTool(working, "refresh-read", "read", { path: register });
+    const afterRead = await api.next();
+    assert.equal(system(), first);
+    end(afterRead, "The register is verified.");
+    const followUp = await api.next();
+    assert.match(JSON.stringify(api.requests.at(-1)), /Supply the follow-up note/);
+    assert.equal(system(), first);
+    end(followUp, "The follow-up note is filed.");
+    await settle(a.sessionId);
+
+    for (const { sessionId } of [a, b]) {
+      await protocol.command("session.prompt", { text: "Start a separate handoff check." }, { sessionId });
+      const next = await api.next();
+      assert.match(system(), /HILL-FIXTURE/);
+      assert.match(system(), /PINNED-RULE-OLD/);
+      assert.doesNotMatch(system(), /RIVER-FIXTURE|PINNED-RULE-NEW/);
+      end(next, "The new handoff is ready.");
+      await settle(sessionId);
+    }
+    await rm(memory);
+    await protocol.command("session.prompt", { text: "Read the remaining workspace directions." }, { sessionId: a.sessionId });
+    const afterRemoval = await api.next();
+    assert.match(system(), /PINNED-RULE-OLD/);
+    assert.doesNotMatch(system(), /\/MEMORY\.md">|HILL-FIXTURE/);
+    end(afterRemoval, "The existing directions remain.");
+    await settle(a.sessionId);
+    assert.deepEqual(api.errors, []);
+  } finally {
+    await client?.close();
+    await api.close();
+    await daemon?.stop();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("Pi curates operation-specific entries from model arguments and new sessions inherit the current memory", { timeout: 20_000 }, async () => {
   const home = await mkdtemp(join(tmpdir(), "pspore-curate-wire-"));
   const api = await articleApi();
