@@ -3174,10 +3174,10 @@ function missingElement(selector: string): never {
   throw new Error(`Missing desktop element ${selector}`);
 }
 
-function normalizedRole(role: string): "user" | "assistant" | "tool" {
+function normalizedRole(role: string): "user" | "assistant" | "tool" | "runtime" {
   const normalized = role.toLowerCase();
   if (normalized.includes("tool")) return "tool";
-  return normalized === "user" ? "user" : "assistant";
+  return normalized === "user" || normalized === "runtime" ? normalized : "assistant";
 }
 
 function safeStatus(value: string): string {

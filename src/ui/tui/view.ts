@@ -450,8 +450,9 @@ function renderMessage(message: RuntimeMessage, width: number, color: boolean): 
   const normalizedRole = message.role.toLowerCase();
   if (normalizedRole.includes("tool")) return [];
   const agent = normalizedRole.includes("assistant");
-  const role = agent ? "pSpore" : "you";
-  const tone = agent ? "agent" : "lichen";
+  const runtime = normalizedRole === "runtime";
+  const role = runtime ? "runtime" : agent ? "pSpore" : "you";
+  const tone = runtime ? "rust" : agent ? "agent" : "lichen";
   // A fixed speaker gutter keeps every message body on the same left edge.
   const prefix = paint(role.padEnd(ROLE_GUTTER), tone, color);
   const continuation = " ".repeat(Math.min(ROLE_GUTTER, width));

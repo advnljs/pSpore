@@ -3065,7 +3065,7 @@ function normalizedRole(role) {
     const normalized = role.toLowerCase();
     if (normalized.includes("tool"))
         return "tool";
-    return normalized === "user" ? "user" : "assistant";
+    return normalized === "user" || normalized === "runtime" ? normalized : "assistant";
 }
 function safeStatus(value) {
     const allowed = new Set(["ready", "active", "succeeded", "running", "connecting", "starting", "failed", "degraded", "blocked"]);

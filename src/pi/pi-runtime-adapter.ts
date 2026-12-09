@@ -72,6 +72,7 @@ import { toolInputText } from "../ui/shared/activity.js";
 import { filterCompactionOutput } from "./compaction-privacy.js";
 import { boundToolResult, estimateTextTokens, withoutDuplicateToolPreview } from "./context-budget.js";
 import { installCurationRetryPause } from "./curation-retry-pause.js";
+import { ReadStall } from "./read-stall.js";
 
 type Clock = () => Date;
 type IdFactory = () => string;
@@ -154,6 +155,8 @@ interface SessionRecord {
   interruptedReviewCommand?: string;
   userInput: string | undefined;
   activeUser: ActiveUserSource | undefined;
+  readStall?: ReadStall;
+  stoppedReadStall?: true;
   activePromptIds: string[];
   abortedPromptIds: Set<string>;
   respondedToPrompts: boolean;
@@ -201,6 +204,8 @@ type ActiveUserSource = { entryId: string; commandId: string };
 const ACTIVE_REQUEST_BYTES = 1_200;
 const ACTIVE_REQUEST_TOKENS = 300;
 const CONTEXT_RESUME_MESSAGE = "pspore-context-resume";
+const READ_STALL_NOTICE = "pspore-read-stall-notice";
+const READ_STALL_STOP = "pSpore stopped this unfinished request after repeated reads produced no new information. Previously saved work was left in place. Send a narrower request or point to an earlier reply to continue.";
 const TOOL_BATCH_BOUNDARY = "pspore-tool-batch-boundary";
 const TOOL_BATCH_BOUNDARY_TEXT = "Completed tool batch.";
 const WORKING_MEMORY_ENTRY = "pspore-session-working-memory";
@@ -390,8 +395,18 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         }
         while (!record.abortRequested) {
           if (record.contextOverflow) throw new Error(record.contextOverflow);
-          const resumeTask = record.compactionPending;
-          await this.#compactAtConfiguredThreshold(record);
+          const stopped = record.stoppedReadStall === true;
+          const resumeTask = record.compactionPending && !stopped;
+          if (stopped) {
+            delete record.stoppedReadStall;
+            record.runtime.session.sessionManager.appendCustomMessageEntry(READ_STALL_NOTICE, READ_STALL_STOP, true);
+            await this.#syncSession(record);
+            if (record.abortRequested) break;
+            record.lastError = READ_STALL_STOP;
+            this.#emitPromptEnd(record, "runtime.error", { message: READ_STALL_STOP });
+          } else {
+            await this.#compactAtConfiguredThreshold(record);
+          }
           if (record.abortRequested) break;
           await this.#restoreHeldQueue(record);
           record.compactionPending = false;
@@ -425,6 +440,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
               break;
             }
             record.startingPrompt = nextInput;
+            record.lastError = undefined;
             await this.#restoreQueue(record, queue);
             if (record.abortRequested) break;
             await this.#refreshPinnedAtWorkStart.get(session)?.();
@@ -579,6 +595,8 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     record.abortRequested = true;
     record.userInput = undefined;
     record.activeUser = undefined;
+    delete record.readStall;
+    delete record.stoppedReadStall;
     for (const id of record.activePromptIds) record.abortedPromptIds.add(id);
     if (record.startingPrompt?.commandId !== undefined) record.abortedPromptIds.add(record.startingPrompt.commandId);
     if (record.compaction?.status === "running") record.compactionStopRequested = true;
@@ -792,9 +810,14 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   }
 
   #branchEntries(record: SessionRecord): readonly BranchMessageEntry[] {
-    return record.runtime.session.sessionManager
-      .getBranch()
-      .filter((entry) => entry.type === "message") as unknown as readonly BranchMessageEntry[];
+    const messages: BranchMessageEntry[] = [];
+    for (const entry of record.runtime.session.sessionManager.getBranch()) {
+      if (entry.type === "message") messages.push(entry);
+      else if (entry.type === "custom_message" && entry.customType === READ_STALL_NOTICE && typeof entry.content === "string") {
+        messages.push({ type: "message", id: entry.id, message: { role: "runtime", content: entry.content } });
+      }
+    }
+    return messages;
   }
 
   #firstUserText(record: SessionRecord, entries: readonly BranchMessageEntry[]): string | undefined {
@@ -987,7 +1010,13 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       }).map((tool): ToolDefinition => ({
         ...tool,
         execute: async (...args) => {
+          const record = this.#sessions.get(spec.sessionId);
+          const active = record?.activeUser;
+          const observe = this.#autoCompaction?.enabled && active && record?.runtime.session.sessionManager === sessionManager;
           const result = await tool.execute(...args);
+          if (observe && record.activeUser === active && !record.abortRequested) {
+            (record.readStall ??= new ReadStall()).observe(tool.name, args[1], result);
+          }
           return { ...result, content: await boundToolResult(result.content, join(this.#sessionRoot, "artifacts", "tool-results")) };
         },
       }));
@@ -1047,6 +1076,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         let compactingHistoryFloor: string | undefined;
         let carryCheckpoint = false;
         let compactingUser: ActiveUserSource | undefined;
+        let compactingReadStall: ReadStall | undefined;
         let continuationUser: ActiveUserSource | undefined;
         let queriedEvidence: ContextAnchor | undefined;
         let progressWrite: { revision: string; verified: boolean } | undefined;
@@ -1298,16 +1328,32 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
               const firstRetained = work.findIndex((message) => message.role === "assistant" || message.role === "toolResult");
               work.splice(firstRetained < 0 ? work.length : firstRetained, 0, restored);
             }
+            if (active && record?.activeUser === active && !record.abortRequested && record.readStall?.offerRecovery()) {
+              const browseHistory = reservedEvidence && !automatic.cleared && !snapshot.progressClearRevision
+                && !snapshot.readIssues.length && (!continued || restored || activeWork)
+                && record.runtime.session.getActiveToolNames().includes(SESSION_CHECKPOINT_TOOL_NAME);
+              const hint = "Repeated reads after compaction returned the same material. Continue from completed work. "
+                + (browseHistory ? "Use session_checkpoint recall without a query to browse earlier replies, then open the relevant assistant source by ref. " : "")
+                + "Use the available evidence to complete the request, or state what is missing and ask for the specific source.";
+              const source = restored ?? activeWork;
+              const activeIndex = source ? work.lastIndexOf(source) : -1;
+              work.splice(Math.max(0, activeIndex), 0, { role: "custom", customType: "pspore-read-stall-recovery",
+                content: hint, display: false, timestamp: work[0]?.timestamp ?? this.#clock().getTime() });
+            }
             return { messages: work };
           });
           pi.on("session_before_compact", async ({ preparation, branchEntries, willRetry }) => {
             compactingUser = undefined;
+            compactingReadStall = undefined;
             const record = boundRecord();
             const user = record?.activeUser;
             if (user && record?.activeTask && !record.abortRequested && (record.compactionPending || willRetry)
               && user.commandId === record.activePromptIds.at(-1) && record.userInput !== undefined) {
               const source = findOriginalUser(branchEntries, user, record.userInput);
-              if (source) compactingUser = user;
+              if (source) {
+                compactingUser = user;
+                compactingReadStall = record.readStall;
+              }
             }
             const canRecall = await canRecallEvidence();
             const snapshot = await loadWorkingMemory(memory);
@@ -1417,6 +1463,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             record.compactionSyncError = toError(error);
           }
           if (record.compactionSyncError) continuationUser = undefined;
+          else if (record.activeUser === compactingUser && record.readStall === compactingReadStall) compactingReadStall?.completedCompaction();
           if (memory) await refreshWorkingMemoryEstimate(memory);
         });
         pi.on("agent_settled", async () => {
@@ -1562,6 +1609,8 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     record.startingPrompt = undefined;
     record.userInput = undefined;
     record.activeUser = undefined;
+    delete record.readStall;
+    delete record.stoppedReadStall;
     record.activePromptIds = [];
     record.abortedPromptIds.clear();
     record.respondedToPrompts = false;
@@ -1570,7 +1619,9 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       if (await previousStop?.(turn, signal)) return true;
       if (signal?.aborted || record.abortRequested || !this.#autoCompaction?.enabled) return false;
       if (turn.toolResults.length === 0 && session.pendingMessageCount === 0) return false;
-      if (!this.#needsThresholdCompaction(record) || !hasCompactionCut(session, session.messages.at(-1)?.role === "toolResult")) return false;
+      const stalled = turn.toolResults.length > 0 && record.readStall?.shouldStop() && !session.getSteeringMessages().length;
+      if (!stalled && (!this.#needsThresholdCompaction(record) || !hasCompactionCut(session, session.messages.at(-1)?.role === "toolResult"))) return false;
+      if (stalled) record.stoppedReadStall = true;
       record.compactionPending = true;
       // Pi drains queues at agent_end, so hold them outside the SDK until the
       // context has been compacted. New user messages join this same queue.
@@ -2019,6 +2070,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     const commandId = identity?.commandId;
     record.userInput = identity?.userInput;
     record.activeUser = undefined;
+    delete record.readStall;
     record.startingPrompt = undefined;
     if (record.respondedToPrompts || record.activePromptIds.some((id) => record.abortedPromptIds.has(id))) {
       record.activePromptIds = [];
@@ -2049,6 +2101,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     record.startingPrompt = undefined;
     record.userInput = undefined;
     record.activeUser = undefined;
+    delete record.readStall;
     record.respondedToPrompts = false;
   }
 
@@ -2252,6 +2305,7 @@ function insertSessionNotes(messages: ContextMessage[], notes: ReturnType<typeof
 }
 
 function filterCompactionMessage(message: ContextMessage, sessionFactCalls: ReadonlySet<string>): ContextMessage | undefined {
+  if (message.role === "custom" && message.customType === READ_STALL_NOTICE) return undefined;
   if (message.role === "toolResult") {
     const sessionFact = message.toolName === MEMORY_REMEMBER_TOOL_NAME && sessionFactCalls.has(message.toolCallId);
     return isSessionMemoryReceipt(message) || sessionFact ? undefined : filterCompactionOutput(message);
@@ -2607,7 +2661,7 @@ function withResolvedSkills(base: LoadSkillsResult, resolved: readonly SessionSk
 
 function isCompactionControl(message: unknown): boolean {
   const { role, customType } = asRecord(message);
-  return role === "custom" && (customType === CONTEXT_RESUME_MESSAGE || customType === TOOL_BATCH_BOUNDARY);
+  return role === "custom" && (customType === CONTEXT_RESUME_MESSAGE || customType === TOOL_BATCH_BOUNDARY || customType === READ_STALL_NOTICE);
 }
 
 function hasCompactionCut(session: AgentSession, needsBoundary: boolean): boolean {
