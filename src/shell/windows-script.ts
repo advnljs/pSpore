@@ -3,15 +3,26 @@ import { win32 } from "node:path";
 /**
  * A local PowerShell or batch script the agent runs for one task step that
  * needs a Windows capability the bundled Node does not have, such as Office
- * or WPS automation. The interpreter follows the file extension, and the
- * command built here is exactly what approval shows and the host executes.
+ * or WPS automation. The interpreter follows the file extension. Approval
+ * shows the invocation; the host runs it inside a launcher that only turns a
+ * Windows refusal into a failed exit.
  */
 export interface WindowsScriptCall {
   readonly path: string;
   readonly args: readonly string[];
   readonly interpreter: "powershell" | "cmd";
+  /** The script and its arguments, as approval shows them. */
   readonly command: string;
+  /** What the host runs. */
+  readonly launch: string;
 }
+
+/**
+ * PowerShell reports a script that execution policy (or a signature check)
+ * blocks as an error but still finishes with exit code 0. Say who refused and
+ * fail, so a refusal is never read as the script's own result.
+ */
+export const WINDOWS_SCRIPT_REFUSED = "Windows refused to run the script:";
 
 export const MAX_WINDOWS_SCRIPT_ARGS = 64;
 export const MAX_WINDOWS_SCRIPT_ARG_CHARS = 4_096;
@@ -44,7 +55,10 @@ export function windowsScriptCall(input: Readonly<Record<string, unknown>>): Win
   const command = interpreter === "powershell"
     ? ["&", powershellLiteral(path), ...args.map(value => POWERSHELL_PARAMETER.test(value) ? value : powershellLiteral(value))].join(" ")
     : [path, ...args].map(value => `"${value}"`).join(" ");
-  return { path, args, interpreter, command };
+  const launch = interpreter === "powershell"
+    ? `try { ${command} } catch [System.Management.Automation.PSSecurityException] { [Console]::Error.WriteLine('${WINDOWS_SCRIPT_REFUSED} ' + $_.Exception.Message); exit 1 }`
+    : command;
+  return { path, args, interpreter, command, launch };
 }
 
 function scriptArguments(value: unknown): string[] {

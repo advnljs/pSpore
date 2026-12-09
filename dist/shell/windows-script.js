@@ -1,4 +1,10 @@
 import { win32 } from "node:path";
+/**
+ * PowerShell reports a script that execution policy (or a signature check)
+ * blocks as an error but still finishes with exit code 0. Say who refused and
+ * fail, so a refusal is never read as the script's own result.
+ */
+export const WINDOWS_SCRIPT_REFUSED = "Windows refused to run the script:";
 export const MAX_WINDOWS_SCRIPT_ARGS = 64;
 export const MAX_WINDOWS_SCRIPT_ARG_CHARS = 4_096;
 /** A bare `-Name` (or `-Name:`) argument binds a PowerShell parameter; everything else is a literal string. */
@@ -32,7 +38,10 @@ export function windowsScriptCall(input) {
     const command = interpreter === "powershell"
         ? ["&", powershellLiteral(path), ...args.map(value => POWERSHELL_PARAMETER.test(value) ? value : powershellLiteral(value))].join(" ")
         : [path, ...args].map(value => `"${value}"`).join(" ");
-    return { path, args, interpreter, command };
+    const launch = interpreter === "powershell"
+        ? `try { ${command} } catch [System.Management.Automation.PSSecurityException] { [Console]::Error.WriteLine('${WINDOWS_SCRIPT_REFUSED} ' + $_.Exception.Message); exit 1 }`
+        : command;
+    return { path, args, interpreter, command, launch };
 }
 function scriptArguments(value) {
     if (value === undefined)

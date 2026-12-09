@@ -172,6 +172,22 @@ async function exerciseWheelReading(target, messages, publish, wait, capture) {
         webContents.debugger.detach();
     }
     await wait(`!${atTail}`);
+    // A wheel scrolls smoothly over several frames; mark the reading position only
+    // once it has come to rest, or the rest of the animation reads as a jump.
+    await wait(`new Promise((resolve) => {
+    const transcript = document.querySelector('#transcript');
+    let last = transcript.scrollTop;
+    let still = 0;
+    const started = performance.now();
+    const tick = () => {
+      if (transcript.scrollTop === last) still += 1;
+      else { last = transcript.scrollTop; still = 0; }
+      if (still >= 8) resolve(true);
+      else if (performance.now() - started > 2000) resolve(false);
+      else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  })`);
     const markReader = `(() => {
     const transcript = document.querySelector('#transcript');
     const bounds = transcript.getBoundingClientRect();

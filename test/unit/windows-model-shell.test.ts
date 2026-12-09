@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { explicitlyRequestedWindowsInterpreter, planWindowsModelShell, windowsModelShell } from "../../src/shell/windows-model-shell.js";
+import { windowsScriptCall } from "../../src/shell/windows-script.js";
 
 const fallback = (command: string) => ({ interpreter: "host-shell", fallbackReason: "The user wants PowerShell for this.", command });
 
@@ -145,12 +146,16 @@ test("runs an existing local script for a step Node cannot do, in the interprete
   const script = (path: string, args: readonly string[] = [], extra: Record<string, unknown> = {}) => ({
     interpreter: "host-shell", fallbackReason: "Embedding a ZIP part in a DOCX needs WPS COM automation.", script: path, args, ...extra,
   });
-  assert.deepEqual(planWindowsModelShell(script(String.raw`C:\作业 (1)\pack-ole.ps1`, ["-JobPath", job, "-Volume:", "3", "O'Brien’s"])), {
+  const packed = script(String.raw`C:\作业 (1)\pack-ole.ps1`, ["-JobPath", job, "-Volume:", "3", "O'Brien’s"]);
+  const invocation = String.raw`& 'C:\作业 (1)\pack-ole.ps1' -JobPath 'C:\作业 (1)\job.json' -Volume: '3' 'O''Brien’’s'`;
+  // Approval shows the invocation; the host runs it so that a Windows refusal fails.
+  assert.equal(windowsScriptCall(packed)?.command, invocation);
+  assert.deepEqual(planWindowsModelShell(packed), {
     interpreter: "powershell",
-    command: String.raw`& 'C:\作业 (1)\pack-ole.ps1' -JobPath 'C:\作业 (1)\job.json' -Volume: '3' 'O''Brien’’s'`,
+    command: `try { ${invocation} } catch [System.Management.Automation.PSSecurityException] { [Console]::Error.WriteLine('Windows refused to run the script: ' + $_.Exception.Message); exit 1 }`,
   });
   // Values that only look like options stay literal strings.
-  assert.equal(planWindowsModelShell(script(String.raw`C:\jobs\a.ps1`, ["-5", "--force", "-Path=x", "-a b"])).command,
+  assert.equal(windowsScriptCall(script(String.raw`C:\jobs\a.ps1`, ["-5", "--force", "-Path=x", "-a b"]))?.command,
     String.raw`& 'C:\jobs\a.ps1' '-5' '--force' '-Path=x' '-a b'`);
   assert.deepEqual(planWindowsModelShell(script(String.raw`c:\jobs\..\jobs\Merge Parts.BAT`, [job, "a&b|c^d", ""])), {
     interpreter: "cmd",
