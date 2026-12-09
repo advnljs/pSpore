@@ -1141,8 +1141,9 @@ async function submitAgentCompose(): Promise<void> {
     await dispatchAcrossReconnect({ action: "agent.spawn", objective, parentId });
     input.value = "";
     dialog.close();
+    // Refresh quietly so the confirmation stays the visible notice.
+    await refreshSideData(false);
     store.setNotice(t("已在「{name}」下启动子 Agent", { name: elements.agentComposeParent.dataset["name"] ?? parentId }));
-    await refreshSideData();
   } catch (failure) {
     error.textContent = commandErrorMessage(failure);
     error.hidden = false;
