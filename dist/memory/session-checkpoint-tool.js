@@ -23,7 +23,8 @@ export function createSessionCheckpointTool(memory, evidence) {
         description: [
             "Checkpoint multi-stage work within this session, including facts for later in the task. Skip routine checkpoints. Omit credentials.",
             "read returns milestones, facts and revision. append saves one evidenced fact that stays true as work advances.",
-            "replace updates rolling progress (stage, done, pending, next steps). replace_facts edits saved facts. Empty text clears that part.",
+            "replace keeps a short current stage and next steps. replace_facts edits saved facts. Empty text clears that part.",
+            "Both parts and formatting share 3,000 UTF-16 units, 4,000 UTF-8 bytes and 850 estimated tokens. Capacity counts ASCII as 1 unit and other code points as 4 (4 units per token).",
             "For replacements reuse a known current revision from the checkpoint or write result. Use new only when progress is absent. Read when unknown or on conflict. To clear both, use clear with the current saved revision and omit text.",
             "recall verifies history by query or ref, or browses with neither. Page by integer offset. Use recall when context does not support a requested exact value or relationship. Report missing evidence.",
         ].join(" "),
@@ -40,22 +41,22 @@ export function createSessionCheckpointTool(memory, evidence) {
             if (!memory)
                 throw new Error("This session has no persistent checkpoint");
             if (params.action === "read") {
-                const { text, facts, ...metadata } = await memory.readProgress();
-                return { content: [{ type: "text", text: JSON.stringify({ ...metadata, text, ...(facts ? { facts } : {}) }) }], details: metadata };
+                const { text, facts, capacity, ...metadata } = await memory.readProgress(true);
+                return { content: [{ type: "text", text: JSON.stringify({ ...metadata, text, ...(facts ? { facts } : {}), capacity }) }], details: metadata };
             }
             if (params.action === "append") {
-                const { added, revision, updatedAt } = await memory.appendProgress(params.text, signal);
+                const { added, revision, updatedAt, capacity } = await memory.appendProgress(params.text, signal);
                 const details = { added, revision, ...(updatedAt ? { updatedAt } : {}) };
-                return { content: [{ type: "text", text: JSON.stringify(details) }], details };
+                return { content: [{ type: "text", text: JSON.stringify({ ...details, capacity }) }], details };
             }
             const updated = params.action === "clear"
                 ? await memory.clearProgress(params.revision, signal)
                 : params.action === "replace_facts"
                     ? await memory.replaceProgressFacts(params.revision, params.text, signal)
                     : await memory.replaceProgress(params.revision, params.text, signal);
-            const { revision: savedRevision, updatedAt } = updated;
+            const { revision: savedRevision, updatedAt, capacity } = updated;
             const details = { revision: savedRevision, ...(updatedAt ? { updatedAt } : {}) };
-            return { content: [{ type: "text", text: JSON.stringify(details) }], details };
+            return { content: [{ type: "text", text: JSON.stringify({ ...details, capacity }) }], details };
         },
     });
 }
@@ -71,8 +72,9 @@ function parseIntent(input) {
         const text = "text" in input ? input.text : undefined;
         if (typeof text !== "string")
             throw new Error("Append requires one confirmed fact as text.");
-        if (text.length > SESSION_PROGRESS_MAX_CHARS)
-            throw new Error("Session progress is too long; shorten it and try again.");
+        if (text.length > SESSION_PROGRESS_MAX_CHARS) {
+            throw new Error(`Session progress is too long for ${input.action} (${text.length}/${SESSION_PROGRESS_MAX_CHARS} UTF-16). Shorten the submitted text.`);
+        }
         return { action: "append", text };
     }
     if (input.action === "clear") {
@@ -91,8 +93,9 @@ function parseIntent(input) {
         if (typeof revision !== "string" || !REVISION.test(revision) || typeof text !== "string") {
             throw new Error("Replace requires the current revision and text as strings. Read progress to get its revision.");
         }
-        if (text.length > SESSION_PROGRESS_MAX_CHARS)
-            throw new Error("Session progress is too long; shorten it and try again.");
+        if (text.length > SESSION_PROGRESS_MAX_CHARS) {
+            throw new Error(`Session progress is too long for ${input.action} (${text.length}/${SESSION_PROGRESS_MAX_CHARS} UTF-16). Shorten the submitted text.`);
+        }
         if (text === "" && Object.keys(input).some((key) => key !== "action" && key !== "revision" && key !== "text")) {
             throw new Error("To clear progress, send only action, the current revision and empty text.");
         }

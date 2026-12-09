@@ -6,8 +6,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { PsporeDaemon } from "../../src/daemon/daemon.js";
+import { createSessionCheckpointTool } from "../../src/memory/session-checkpoint-tool.js";
+import { PiRuntimeAdapter } from "../../src/pi/pi-runtime-adapter.js";
 import { ProtocolClient } from "../../src/protocol/client.js";
 import { SessionWorkingMemory } from "../../src/sessions/working-memory.js";
+import { createPsporeModelRuntime } from "../../src/settings/managed-model-credentials.js";
 import { atomicWriteJson } from "../../src/storage/atomic.js";
 import { loadConfig } from "../../src/storage/home.js";
 import { articleApi, finishCompletion, finishTool, textChunk, waitFor } from "../fixtures/article-api.js";
@@ -287,6 +290,107 @@ test("progress updates extend complete model requests with bounded, revocable st
     await client?.close();
     await api.close();
     await daemon?.stop();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+
+test("provider sees operation-specific capacity for mixed-script progress before making another write", { timeout: 20_000 }, async () => {
+  const home = await mkdtemp(join(tmpdir(), "pspore-progress-capacity-"));
+  const api = await articleApi();
+  let adapter: PiRuntimeAdapter | undefined;
+  try {
+    const paths = await api.configure(home);
+    adapter = await PiRuntimeAdapter.create({
+      agentDir: paths.agentDir, sessionRoot: paths.sessions,
+      modelRuntime: await createPsporeModelRuntime(paths.agentDir, paths.credentials),
+      createTools: (_id, _models, _user, context) => [createSessionCheckpointTool(context.workingMemory, context.evidence)],
+    });
+    const { sessionFile } = await adapter.create({
+      sessionId: "capacity", workspaceId: "fixture", cwd: paths.workspace,
+      model: { provider: "custom-openai", model: "article-fixture" }, thinking: "off",
+    });
+    assert.ok(sessionFile);
+    const memory = await SessionWorkingMemory.forTranscript(sessionFile, paths.sessions);
+    const progressPath = join(memory.directory, "progress.md");
+    const requests = () => api.requests.at(-1)?.["messages"] as WireMessage[];
+    let index = 0;
+    const send = async (input: Record<string, unknown>) => {
+      const before = api.requests.length;
+      const id = `capacity-${++index}`;
+      await adapter!.prompt("capacity", "Update or inspect the current workshop checkpoint.", id, "user");
+      const response = await api.next();
+      const first = requests();
+      assert.match(JSON.stringify(api.requests.at(-1)?.["tools"]), /3,000 UTF-16.*4,000 UTF-8.*850 estimated/);
+      response.write(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created: 0, model: "article-fixture",
+        choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id, type: "function",
+          function: { name: "session_checkpoint", arguments: JSON.stringify(input) } }] }, finish_reason: null }] })}\n\n`);
+      finishTool(response);
+      const next = await api.next();
+      const wire = requests();
+      const result = wire.find((message) => message.role === "tool" && message.tool_call_id === id);
+      assert.ok(result);
+      textChunk(next, "Checkpoint reviewed.");
+      finishCompletion(next);
+      await adapter!.waitForIdle("capacity");
+      assert.equal(api.requests.length - before, 2);
+      return { first, wire, result: wireText(result) };
+    };
+
+    const milestone = "Working stage\n" + "調査".repeat(275);
+    await send({ action: "replace", revision: "new", text: milestone });
+    const pathText = await readFile(progressPath, "utf8");
+    const legacy = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(pathText.replaceAll("\n", "\r\n"), "utf16le")]);
+    await writeFile(progressPath, legacy);
+
+    const fact = "Local fixture " + "e\u0301".repeat(178);
+    const saved = await send({ action: "append", text: fact });
+    assert.match(saved.result, /"added":true/);
+    assert.match(saved.result, /"capacity":/);
+    const filled = await readFile(progressPath);
+    assert.equal(filled.subarray(0, 2).toString("hex"), "fffe");
+    assert.match(filled.subarray(2).toString("utf16le"), /Working stage\r\n.*\r\n<!-- pSpore-session-facts/s);
+
+    const reading = await send({ action: "read" });
+    const fromRead = JSON.parse(reading.result) as { revision: string; capacity: Record<string, { utf16: number; bytes: number; units: number }> };
+    const { capacity, revision } = fromRead;
+    const available = capacity["append"]!;
+    assert.ok(available.units > 4 && available.units < 350);
+    assert.ok(capacity["replace"]!.units > available.units && capacity["replace_facts"]!.units > available.units);
+    assert.match(reading.first.map(wireText).join("\n"),
+      new RegExp(`Write room.*append ${available.utf16}/${available.units}`));
+
+    const oneBeyond = "🛰".repeat(Math.floor(available.units / 4) + 1);
+    const rejected = await send({ action: "append", text: oneBeyond });
+    assert.match(rejected.result, /too long for append.*3400 estimate units.*existing milestones, facts and storage markers/);
+    assert.ok(rejected.result.includes(revision));
+    assert.deepEqual(await readFile(progressPath), filled);
+    const fitted = "🛰".repeat(Math.floor(available.units / 4));
+    const accepted = await send({ action: "append", text: fitted });
+    assert.match(accepted.result, /"added":true/);
+
+    const beforeMilestoneEdit = await memory.readProgress();
+    const shortened = "Working stage\n" + "調査".repeat(180);
+    await send({ action: "replace", revision: beforeMilestoneEdit.revision, text: shortened });
+    const afterMilestoneEdit = await memory.readProgress();
+    assert.equal(afterMilestoneEdit.text, shortened);
+    assert.equal(afterMilestoneEdit.facts, beforeMilestoneEdit.facts);
+    const correction = "- Use the confirmed amber clamp.";
+    await send({ action: "replace_facts", revision: afterMilestoneEdit.revision, text: correction });
+    const fresh = await memory.readProgress();
+    assert.equal(fresh.text, shortened);
+    assert.equal(fresh.facts, correction);
+    const stale = await send({ action: "clear", revision });
+    assert.match(stale.result, /progress changed/);
+    assert.equal((await memory.readProgress()).facts, correction);
+    const cleared = await send({ action: "clear", revision: fresh.revision });
+    assert.match(cleared.wire.map(wireText).join("\n"), /Cleared\. Save new progress/);
+    assert.equal((await memory.readProgress()).cleared, true);
+    assert.equal((await readFile(progressPath)).subarray(2).toString("utf16le"), "");
+    assert.deepEqual(api.errors, []);
+  } finally {
+    await adapter?.disposeAll();
+    await api.close();
     await rm(home, { recursive: true, force: true });
   }
 });

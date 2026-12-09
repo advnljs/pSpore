@@ -1,14 +1,23 @@
 export declare const SESSION_PROGRESS_MAX_CHARS = 3000;
+declare const PROGRESS_SIZE_LIMIT: {
+    utf16: number;
+    bytes: number;
+    units: number;
+};
 declare const PROGRESS_CLEAR = ".progress-clear";
 type SavedCheckpoint = {
     digest: string;
     revisionHash?: string;
 };
+type ProgressAction = "append" | "replace" | "replace_facts";
+type ProgressSize = typeof PROGRESS_SIZE_LIMIT;
+type ProgressCapacity = Record<ProgressAction, ProgressSize>;
 export interface SessionProgress {
     revision: string;
     text: string;
     facts?: string;
     factsIssue?: "malformed";
+    capacity?: ProgressCapacity;
     cleared?: true;
     updatedAt?: string;
 }
@@ -34,7 +43,7 @@ export declare class SessionWorkingMemory {
     static forTranscript(sessionFile: string, sessionsRoot: string): Promise<SessionWorkingMemory>;
     initializeNotes(): Promise<void>;
     load(): Promise<WorkingMemorySnapshot>;
-    readProgress(): Promise<SessionProgress>;
+    readProgress(includeCapacity?: boolean): Promise<SessionProgress>;
     replaceProgress(expectedRevision: string, text: string, signal?: AbortSignal): Promise<SessionProgress>;
     clearProgress(expectedRevision: string, signal?: AbortSignal): Promise<SessionProgress>;
     replaceProgressFacts(expectedRevision: string, text: string, signal?: AbortSignal): Promise<SessionProgress>;

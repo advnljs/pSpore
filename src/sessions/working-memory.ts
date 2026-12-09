@@ -23,6 +23,8 @@ const CHECKPOINT_BUDGET = { bytes: 6_000, tokens: 1_500 };
 const EVIDENCE_BUDGET = { bytes: 1_300, tokens: 320 };
 const NOTES_BUDGET = { bytes: 2_400, tokens: 600 };
 const PROGRESS_BUDGET = { bytes: 4_000, tokens: 850 };
+const PROGRESS_SIZE_LIMIT = { utf16: SESSION_PROGRESS_MAX_CHARS, bytes: PROGRESS_BUDGET.bytes, units: PROGRESS_BUDGET.tokens * 4 };
+const PROGRESS_CAPACITY_THRESHOLD = 0.75;
 const MEMORY_TRUNCATION = "\n\n[Working memory truncated]\n\n";
 type Budget = typeof CHECKPOINT_BUDGET;
 const CHECKPOINT_HEADER = /^<!-- pSpore checkpoint: ([a-zA-Z0-9_.%-]+) -->(?:\n|$)/;
@@ -31,11 +33,16 @@ type MemoryFile = { decoded: ReturnType<typeof decodeUnicodeText>; updatedAt: st
 type SavedCheckpoint = { digest: string; revisionHash?: string };
 const progressWrites = new Map<string, Promise<void>>();
 
+type ProgressAction = "append" | "replace" | "replace_facts";
+type ProgressSize = typeof PROGRESS_SIZE_LIMIT;
+type ProgressCapacity = Record<ProgressAction, ProgressSize>;
+
 export interface SessionProgress {
   revision: string;
   text: string;
   facts?: string;
   factsIssue?: "malformed";
+  capacity?: ProgressCapacity;
   cleared?: true;
   updatedAt?: string;
 }
@@ -103,7 +110,7 @@ export class SessionWorkingMemory {
     if (checkpoint.status === "rejected" || (checkpointFile && !checkpointFile.decoded)) readIssues.push(CHECKPOINT);
     if (notes.status === "rejected" || (notesFile && !notesFile.decoded)) readIssues.push(NOTES);
     if (progress.status === "rejected" || (progressFile && !progressFile.decoded)) readIssues.push(PROGRESS);
-    const current = progressFile?.decoded ? viewProgress(progressFile) : undefined;
+    const current = progressFile?.decoded ? viewProgress(progressFile, true) : undefined;
     // Read the marker after progress. A tool replacing an empty progress file
     // saves the marker before making the replacement visible.
     let progressClearRevision: string | undefined;
@@ -133,22 +140,21 @@ export class SessionWorkingMemory {
     };
   }
 
-  async readProgress(): Promise<SessionProgress> {
-    return viewProgress(await this.#directoryReady(false) ? await this.#read(PROGRESS) : undefined);
+  async readProgress(includeCapacity = false): Promise<SessionProgress> {
+    return viewProgress(await this.#directoryReady(false) ? await this.#read(PROGRESS) : undefined, includeCapacity);
   }
 
   async replaceProgress(expectedRevision: string, text: string, signal?: AbortSignal): Promise<SessionProgress> {
     signal?.throwIfAborted();
-    const trimmed = validateProgressInput(text);
+    const trimmed = validateProgressInput(text, "replace");
     const { progress } = await this.#updateProgress((file, current) => {
       assertProgressRevision(expectedRevision, current.revision);
       const original = file?.decoded?.text ?? "";
       const section = writableFactSection(original);
       const milestones = section ? original.slice(0, section.start) + original.slice(section.end) : original;
       if (section && normalizeMemory(milestones).trim() === trimmed) return original;
-      const written = trimmed ? withExistingNewlines(`${trimmed}\n${section ? "\n" : ""}`, file) : "";
-      const content = written + (section ? original.slice(section.start, section.end) : "");
-      if (section) validateProgressText(content);
+      const content = writeProgressMilestones(file, original, section, trimmed);
+      if (section) validateProgressText(content, "replace", current.revision);
       return content;
     }, signal, Boolean(trimmed));
     return progress;
@@ -166,7 +172,7 @@ export class SessionWorkingMemory {
 
   async replaceProgressFacts(expectedRevision: string, text: string, signal?: AbortSignal): Promise<SessionProgress> {
     signal?.throwIfAborted();
-    const facts = validateProgressInput(text);
+    const facts = validateProgressInput(text, "replace_facts");
     if (facts.includes(MEMORY_REDACTION) || facts.includes(MEMORY_TRUNCATION.trim())) {
       throw new Error("Use the actual facts without redaction or truncation placeholders.");
     }
@@ -176,7 +182,7 @@ export class SessionWorkingMemory {
       const section = writableFactSection(original);
       if (!facts && !section) return undefined;
       const content = writeFactSection(original, section, facts);
-      validateProgressText(content);
+      validateProgressText(content, "replace_facts", current.revision);
       return content;
     }, signal);
     return progress;
@@ -184,19 +190,19 @@ export class SessionWorkingMemory {
 
   async appendProgress(text: string, signal?: AbortSignal): Promise<SessionProgress & { added: boolean }> {
     signal?.throwIfAborted();
-    const fact = progressFact(validateProgressInput(text));
+    const fact = progressFact(validateProgressInput(text, "append"));
     if (fact.includes(MEMORY_REDACTION)) throw new Error("Append requires the actual fact without redaction placeholders.");
     if (!fact || /^[。.!！?？]+$/u.test(fact) || fact.includes("\n")) {
       throw new Error("Append requires one confirmed fact on a single line.");
     }
-    const { progress, changed } = await this.#updateProgress((file) => {
+    const { progress, changed } = await this.#updateProgress((file, current) => {
       const original = file?.decoded?.text ?? "";
       if (file && !normalizeMemory(original).trim()) throw new Error("Session progress was cleared. Use read and replace with the latest revision to start fresh.");
       const section = writableFactSection(original);
       const facts = normalizeMemory(section?.facts ?? "");
       if (facts.split("\n").some((line) => progressFact(line) === fact)) return undefined;
       const content = appendFactSection(original, section, fact);
-      validateProgressText(content);
+      validateProgressText(content, "append", current.revision);
       return content;
     }, signal, true);
     return { ...progress, added: changed };
@@ -211,7 +217,7 @@ export class SessionWorkingMemory {
       signal?.throwIfAborted();
       if (!await this.#directoryReady(true)) throw new Error("Session working memory directory is unavailable");
       const file = await this.#read(PROGRESS);
-      const current = viewProgress(file);
+      const current = viewProgress(file, true);
       const content = change(file, current);
       // Recover a legacy or interrupted clear before overwriting its empty file.
       if (current.cleared) await this.#rememberProgressClear(current.revision);
@@ -222,7 +228,7 @@ export class SessionWorkingMemory {
         signal?.throwIfAborted();
       });
       const saved = await this.#read(PROGRESS);
-      const progress = viewProgress(saved);
+      const progress = viewProgress(saved, true);
       if (saved?.decoded?.text !== content) {
         throw new Error(`Session progress changed (revision ${progress.revision}); read it before writing again`);
       }
@@ -365,18 +371,24 @@ export function boundEvidenceContext(excerpts: string): string {
   return boundMemory(excerpts, EVIDENCE_BUDGET);
 }
 
-function viewProgress(file: MemoryFile | undefined): SessionProgress {
+function viewProgress(file: MemoryFile | undefined, includeCapacity: boolean): SessionProgress {
   if (!file) return { revision: "new", text: "" };
   const decoded = file.decoded;
   if (!decoded) throw new Error("Session progress is not valid Unicode text");
   // Keep old progress revisions stable so existing clear markers still match after an upgrade.
   const legacyBom = decoded.encoding === "utf-8" && decoded.bom ? "\uFEFF" : "";
   const revision = createHash("sha256").update(`${file.generation}\0`).update(legacyBom + decoded.text).digest("hex");
+  const normalized = normalizeMemory(decoded.text);
+  const trimmed = normalized.trim();
+  const sections = inspectProgressSections(decoded.text);
+  const capacity = includeCapacity && trimmed && sections !== "malformed"
+    && nearProgressLimit(progressSize(decoded.text, trimmed)) && filterMemoryText(normalized) === normalized
+    ? progressCapacity(file, decoded.text, sections) : undefined;
   const metadata = {
     revision, updatedAt: file.updatedAt,
-    ...(!normalizeMemory(decoded.text).trim() ? { cleared: true as const } : {}),
+    ...(!trimmed ? { cleared: true as const } : {}),
+    ...(capacity ? { capacity } : {}),
   };
-  const sections = inspectProgressSections(decoded.text);
   if (!sections || sections === "malformed") {
     return { ...metadata, text: boundMemory(decoded.text, PROGRESS_BUDGET),
       ...(sections === "malformed" ? { factsIssue: sections } : {}) };
@@ -404,9 +416,9 @@ function writableFactSection(original: string): FactSection | undefined {
   return section;
 }
 
-function validateProgressInput(text: string): string {
+function validateProgressInput(text: string, action: ProgressAction): string {
   if (inspectProgressSections(text)) throw new Error("Supply progress or fact text without storage markers.");
-  return validateProgressText(text);
+  return validateProgressText(text, action);
 }
 
 function remainingBudget(budget: Budget, used: string): Budget {
@@ -419,13 +431,60 @@ function assertProgressRevision(expected: string, current: string): void {
   if (expected !== current) throw new Error(`Session progress changed (revision ${current}); read it before replacing it`);
 }
 
-function validateProgressText(text: string): string {
+function writeProgressMilestones(file: MemoryFile | undefined, original: string, section: FactSection | undefined, text: string): string {
+  const written = text ? withExistingNewlines(`${text}\n${section ? "\n" : ""}`, file) : "";
+  return written + (section ? original.slice(section.start, section.end) : "");
+}
+
+function progressSize(text: string, normalized = normalizeMemory(text).trim()): ProgressSize {
+  let units = 0;
+  for (const character of normalized) units += character.charCodeAt(0) <= 127 ? 1 : 4;
+  return { utf16: text.length, bytes: Buffer.byteLength(normalized), units };
+}
+
+function nearProgressLimit(size: ProgressSize): boolean {
+  return size.utf16 >= PROGRESS_SIZE_LIMIT.utf16 * PROGRESS_CAPACITY_THRESHOLD
+    || size.bytes >= PROGRESS_SIZE_LIMIT.bytes * PROGRESS_CAPACITY_THRESHOLD
+    || size.units >= PROGRESS_SIZE_LIMIT.units * PROGRESS_CAPACITY_THRESHOLD;
+}
+
+function progressCapacity(file: MemoryFile, original: string, section: FactSection | undefined): ProgressCapacity {
+  // A nonwhitespace ASCII placeholder keeps the same formatting and trim
+  // boundaries as a nonempty input. Subtract its own size from each result.
+  const allowance = (withPlaceholder: string) => {
+    const used = progressSize(withPlaceholder);
+    return {
+      utf16: Math.max(0, PROGRESS_SIZE_LIMIT.utf16 - used.utf16 + 1),
+      bytes: Math.max(0, PROGRESS_SIZE_LIMIT.bytes - used.bytes + 1),
+      units: Math.max(0, PROGRESS_SIZE_LIMIT.units - used.units + 1),
+    };
+  };
+  return {
+    append: allowance(appendFactSection(original, section, "x")),
+    replace: section ? allowance(writeProgressMilestones(file, original, section, "x")) : { ...PROGRESS_SIZE_LIMIT },
+    replace_facts: allowance(writeFactSection(original, section, "x")),
+  };
+}
+
+function validateProgressText(text: string, action: ProgressAction, preservedRevision?: string): string {
   const normalized = normalizeMemory(text);
   if (filterMemoryText(normalized) !== normalized) throw new Error("Session progress contains credential-like content");
   const trimmed = normalized.trim();
-  const characters = [...trimmed];
-  if (text.length > SESSION_PROGRESS_MAX_CHARS || boundedLength(characters, PROGRESS_BUDGET, 1) !== characters.length) {
-    throw new Error("Session progress is too long; shorten the checkpoint and try again");
+  const size = progressSize(text, trimmed);
+  const limits = [
+    ["UTF-16", size.utf16, PROGRESS_SIZE_LIMIT.utf16],
+    ["UTF-8 bytes", size.bytes, PROGRESS_SIZE_LIMIT.bytes],
+    ["estimate units", size.units, PROGRESS_SIZE_LIMIT.units],
+  ] as const;
+  const excess = limits.filter(([, actual, limit]) => actual > limit)
+    .map(([unit, actual, limit]) => `${actual}/${limit} ${unit}`);
+  if (excess.length) {
+    const preserved = action === "append" ? "existing milestones, facts and storage markers"
+      : action === "replace" ? "saved facts and storage markers" : "saved milestones and storage markers";
+    const target = action === "replace" ? "milestones" : action === "append" ? "new fact" : "replacement facts";
+    const context = preservedRevision
+      ? ` Shared budget includes ${preserved}. Saved revision at this check ${preservedRevision}.` : "";
+    throw new Error(`Session progress is too long for ${action} (${excess.join(", ")}).${context} Shorten the ${target}.`);
   }
   return trimmed;
 }

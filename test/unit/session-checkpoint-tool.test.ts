@@ -29,7 +29,9 @@ test("session checkpoint serializes competing edits and rejects stale revisions 
   const absent = await call({ action: "recall", query: "inspect", ref: "source-1" });
   assert.deepEqual(JSON.parse(absent.content[0]?.type === "text" ? absent.content[0].text : "{}"),
     { historical: true, status: "unavailable", hint: "Use recall without query or ref to browse this session's sources. Open a returned ref or try a more specific query." });
-  assert.deepEqual((await call({ action: "read" })).details, { revision: "new" });
+  const empty = await call({ action: "read" });
+  assert.deepEqual(empty.details, { revision: "new" });
+  assert.deepEqual(JSON.parse(empty.content[0]?.type === "text" ? empty.content[0].text : "{}"), { revision: "new", text: "" });
   await assert.rejects(access(memory.directory), { code: "ENOENT" });
   await assert.rejects(call({ action: "replace", text: "Goal: inspect evidence" }), /revision and text/);
   await assert.rejects(call({ action: "replace", revision: "new", text: "password: example-fixture-value" }), /credential-like/);
@@ -44,6 +46,10 @@ test("session checkpoint serializes competing edits and rejects stale revisions 
   assert.equal(competing.filter(({ status }) => status === "fulfilled").length, 1);
   assert.equal(competing.filter(({ status }) => status === "rejected").length, 1);
   const original = await memory.readProgress();
+  const smallRead = await call({ action: "read" });
+  assert.deepEqual(JSON.parse(smallRead.content[0]?.type === "text" ? smallRead.content[0].text : "{}"), {
+    revision: original.revision, updatedAt: original.updatedAt, text: original.text,
+  });
   assert.match(original.revision, /^[a-f0-9]{64}$/);
   assert.equal((await memory.replaceProgress(original.revision, original.text)).revision, original.revision);
 
@@ -235,6 +241,28 @@ test("a credential block crossing the fact markers stays hidden from both views"
   assert.equal((await memory.load()).progress?.text, "Visible progress remains.");
   await assert.rejects(memory.appendProgress("Do not copy the sensitive block."), /credential-like/);
   assert.equal(await readFile(path, "utf8"), edited);
+});
+
+test("a legacy checkpoint beyond the write budget remains readable and permits an intentional replacement", async (t) => {
+  const { memory } = await workingMemory(t);
+  await memory.initializeNotes();
+  const path = join(memory.directory, "progress.md");
+  const edited = "Keep the original direction.\r\n" + "More measurements pending.\r\n".repeat(190) + "Finish the authorized review.";
+  await writeFile(path, edited);
+  const current = await memory.readProgress(true);
+  assert.match(current.text, /Keep the original direction.*Finish the authorized review/s);
+  assert.equal(current.capacity?.append.utf16, 0);
+  assert.equal(current.capacity?.replace.utf16, 3_000);
+  await assert.rejects(memory.appendProgress("Add a fresh fact."), /too long for append.*saved revision/i);
+  assert.equal(await readFile(path, "utf8"), edited);
+
+  const replaced = await memory.replaceProgress(current.revision, "Keep the original direction.\nFinish the authorized review.");
+  assert.match(replaced.text, /Keep the original direction/);
+  assert.match(await readFile(path, "utf8"), /direction\.\r\nFinish/);
+  await writeFile(path, `${replaced.text}\nPassword: fixture-private-capacity-value`);
+  const filtered = await memory.readProgress(true);
+  assert.doesNotMatch(filtered.text, /fixture-private-capacity-value/);
+  assert.equal(filtered.capacity, undefined, "raw hidden text contributes no measured length to the result");
 });
 
 test("session checkpoint follows read and write policy with a session-specific target", async (t) => {

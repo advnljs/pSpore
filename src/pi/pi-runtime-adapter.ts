@@ -1815,7 +1815,11 @@ function sessionProgressContext({ progress }: WorkingMemorySnapshot, includeGuid
   const text = progress.cleared ? "Cleared. Save new progress only from current user instructions or newly verified work."
     : progress.factsIssue ? "Verify the current stage from recent work. Review the editor's unclassified reference."
       : escapeMemoryBoundary(progress.text) || "No rolling milestone is saved.";
-  return `${includeGuidance ? `${SESSION_MEMORY_GUIDANCE}\n\n` : ""}${label}\n${text}`;
+  const formatCapacity = ({ utf16, units }: { utf16: number; units: number }) => `${utf16}/${units}`;
+  const capacity = progress.capacity;
+  const room = capacity ? "\nWrite room (UTF-16/estimate units). "
+    + `append ${formatCapacity(capacity.append)}, replace ${formatCapacity(capacity.replace)}, replace_facts ${formatCapacity(capacity.replace_facts)}.` : "";
+  return `${includeGuidance ? `${SESSION_MEMORY_GUIDANCE}\n\n` : ""}${label}\n${text}${room}`;
 }
 
 function referenceFacts({ progress }: WorkingMemorySnapshot): string {
