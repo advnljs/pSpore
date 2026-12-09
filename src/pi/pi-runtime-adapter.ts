@@ -1240,30 +1240,44 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             }
 
             const continued = continuationUser;
+            const compaction = currentCompaction;
             let restored: ContextMessage | undefined;
-            if (continued && currentCompaction && record?.activeTask && record.activeUser === continued && !record.abortRequested
-              && reservedEvidence && evidence && !automatic.cleared && !snapshot.readIssues.length
+            let retainedStart: ContextMessage | undefined;
+            const continuing = continued && compaction && record?.activeTask && record.activeUser === continued && !record.abortRequested
               && !record.heldQueue.steering.length && !record.livePrompts.steering.length
-              && continued.commandId === record.activePromptIds.at(-1) && query !== undefined) {
+              && continued.commandId === record.activePromptIds.at(-1) && query !== undefined;
+            const rebuildingProgress = projectedProgress === undefined ? snapshot.progress : undefined;
+            const canRestore = reservedEvidence && evidence && !automatic.cleared && !snapshot.readIssues.length;
+            if (continuing && (rebuildingProgress || canRestore)) {
               const branch = sessionManager.getBranch();
               const source = findOriginalUser(branch, continued, query);
-              const { firstKeptEntryId } = currentCompaction;
-              const retainedFrom = branch.findIndex((entry) => entry.id === firstKeptEntryId);
-              const clearIndex = progressClearBoundaryIndex(branch, markerPrefix, snapshot.progressClearRevision);
-              const editedAt = lastManualMemoryEdit(snapshot, automatic, memoryTimestamp(snapshot.notesUpdatedAt), () => branch);
-              if (source && source.index < retainedFrom && clearIndex !== undefined && source.index > clearIndex
-                && memoryTimestamp(source.entry.timestamp) > editedAt) {
-                restored = continuationRequest(source.entry, query, evidence, window);
+              const retainedFrom = branch.findIndex((entry) => entry.id === compaction.firstKeptEntryId);
+              if (source && retainedFrom >= 0 && source.index >= retainedFrom && rebuildingProgress) {
+                // Rebuilding the saved state must not turn it into a later user
+                // message. Pi can clone the retained message when entering work.
+                const native = messages.findLast((message) => message.role === "user");
+                const savedBefore = write ? hasCheckpointWrite(branch, rebuildingProgress.revision, source.index)
+                  : memoryTimestamp(rebuildingProgress.updatedAt) < memoryTimestamp(source.entry.timestamp);
+                if (native && asRecord(native)["psporeUserSource"] === true && native.timestamp === source.entry.message.timestamp
+                  && visibleMessageText(native.content) === query && savedBefore) {
+                  retainedStart = native;
+                }
+              } else if (source && source.index < retainedFrom && canRestore) {
+                const clearIndex = progressClearBoundaryIndex(branch, markerPrefix, snapshot.progressClearRevision);
+                const editedAt = lastManualMemoryEdit(snapshot, automatic, memoryTimestamp(snapshot.notesUpdatedAt), () => branch);
+                if (clearIndex !== undefined && source.index > clearIndex && memoryTimestamp(source.entry.timestamp) > editedAt) {
+                  restored = continuationRequest(source.entry, query, evidence, window);
+                }
               }
             }
             // Start a recovered turn with its existing status, then the verified
             // user input, then any surviving record of work on that input.
             const recoveredStart = restored && projectedMemory.length === 0
               ? messages.find((message) => message.role === "assistant" || message.role === "toolResult") : undefined;
-            const focus = recoveredStart ?? messages.at(-1);
+            const focus = retainedStart ?? recoveredStart ?? messages.at(-1);
             if (focus && (newEvidence?.text || projectedProgress !== revision || projectedFacts !== facts)) {
               const anchor = contextAnchor(focus, messages.lastIndexOf(focus), userFingerprints);
-              const before = focus === currentWork || focus === recoveredStart;
+              const before = focus === currentWork || focus === recoveredStart || focus === retainedStart;
               const newFacts = facts === projectedFacts ? "" : facts.slice(projectedFacts ? projectedFacts.length + 1 : 0);
               const guidanceInProgress = !checkpoint && !notes;
               // Without a checkpoint or notes, the first retained progress
@@ -2496,9 +2510,9 @@ function isSessionMemoryReceipt(message: MemoryReceipt): boolean {
     || (message.toolName === MEMORY_REMEMBER_TOOL_NAME && asRecord(message.details)["scope"] === "session");
 }
 
-function hasCheckpointWrite(branch: readonly SessionEntry[], revision: string): boolean {
+function hasCheckpointWrite(branch: readonly SessionEntry[], revision: string, end = branch.length): boolean {
   const results = new Map<string, MemoryReceipt>();
-  for (let index = branch.length - 1; index >= 0; index -= 1) {
+  for (let index = end - 1; index >= 0; index -= 1) {
     const entry = branch[index];
     if (entry?.type !== "message") continue;
     const message = entry.message;
