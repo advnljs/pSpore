@@ -80,7 +80,9 @@ describe("memory service", () => {
     const initial = "# Memory\n\n- Keep this handwritten entry.\n";
     await writeFile(path, initial);
     const memory = new MemoryService({ workspaceRoot: root });
-    const curate = createMemoryTools("actual-session", memory).find((tool) => tool.name === "memory_curate");
+    const curate = createMemoryTools("actual-session", memory, () => ({
+      recording: "actual-session@entry", text: "Use amber headings. Use gray headings.",
+    })).find((tool) => tool.name === "memory_curate");
     assert.ok(curate);
     const invoke = async (input: unknown) => {
       const result = await curate.execute("add-test", input, undefined, undefined, {} as never);
@@ -95,7 +97,7 @@ describe("memory service", () => {
     const id = current.match(/pSpore-memory-entry:([a-f0-9]{64})/)?.[1];
     assert.ok(id);
     assert.ok(current.startsWith(initial));
-    assert.match(current, /sources: `session:actual-session`/);
+    assert.match(current, /sources: `session:actual-session@entry`/);
     assert.equal(current.split(fact).length, 2);
 
     const foreign = "Do not save this separate sentence.";
@@ -116,7 +118,7 @@ describe("memory service", () => {
     const root = await workspace();
     const path = join(root, "MEMORY.md");
     const memory = new MemoryService({ workspaceRoot: root });
-    let recording: string | undefined;
+    let recording: { recording: string; text: string } | undefined;
     const tools = createMemoryTools("main", memory, () => recording);
     const remember = tools.find((tool) => tool.name === "memory_remember");
     const curate = tools.find((tool) => tool.name === "memory_curate");
@@ -126,8 +128,8 @@ describe("memory service", () => {
       return result.details as { added: number; recordedIn?: string };
     };
     const fact = "File planning reports in the approved archive.";
-    await assert.rejects(call({ fact }), /persistent session recording source/);
-    recording = "actual-session@user-entry";
+    await assert.rejects(call({ fact }), /current user's direct request/);
+    recording = { recording: "actual-session@user-entry", text: fact };
     await assert.rejects(call({}), /Supply only one field/);
     await assert.rejects(call({ fact, sources: ["session:invented"] }), /Supply only one field/);
     await assert.rejects(call({ fact, expectedSha256: digest("") }), /Supply only one field/);
@@ -288,7 +290,7 @@ describe("memory service", () => {
     const old = await readFile(path, "utf8");
     const entryId = old.match(/pSpore-memory-entry:([a-f0-9]{64})/)?.[1];
     assert.ok(entryId);
-    let recording = "actual-transcript@act1";
+    let recording = { recording: "actual-transcript@act1", text: "Use the navy cover." };
     const curate = createMemoryTools("main", memory, () => recording).find((tool) => tool.name === "memory_curate");
     assert.ok(curate);
     const invoke = (input: unknown) => curate.execute("source-test", input, undefined, undefined, {} as never);
@@ -297,7 +299,7 @@ describe("memory service", () => {
     const updated = await readFile(path, "utf8");
     assert.match(updated, /file:guide\.md.*session:actual-transcript@act1.*session:historical/);
     assert.doesNotMatch(updated, /session:invented/);
-    recording = "actual-transcript@act2";
+    recording = { recording: "actual-transcript@act2", text: "Replace the citation with the verified review." };
     await invoke({ expectedSha256: digest(updated), entries });
     assert.equal(await readFile(path, "utf8"), updated);
     await assert.rejects(invoke({ expectedSha256: digest(updated), entries: [
@@ -305,8 +307,8 @@ describe("memory service", () => {
     ] }), /Sensitive/);
     await invoke({ expectedSha256: digest(updated), entries: [{ ...entries[0], sources: ["run:verified-review"], replaceSources: true }] });
     const current = await readFile(path, "utf8");
-    assert.match(current, /run:verified-review.*session:actual-transcript@act2/);
-    assert.doesNotMatch(current, /act1|historical|file:guide\.md/);
+    assert.match(current, /run:verified-review/);
+    assert.doesNotMatch(current, /act[12]|historical|file:guide\.md/);
   });
 
   test("corrects and removes one managed entry after a hand edit while preserving other Markdown and provenance", async () => {
@@ -503,7 +505,9 @@ describe("memory service", () => {
     const file = join(root, "MEMORY.md");
     const initial = "# Memory\n";
     await writeFile(file, initial);
-    const curate = createMemoryTools("main", new MemoryService({ workspaceRoot: root }))
+    const curate = createMemoryTools("main", new MemoryService({ workspaceRoot: root }), () => ({
+      recording: "main@user-entry", text: "Use the alpha profile. Keep reports in plain text. Use the beta profile.",
+    }))
       .find((tool) => tool.name === "memory_curate");
     assert.ok(curate);
     const call = async (params: unknown) => curate.execute("curate-test", params, undefined, undefined, {} as never);
@@ -518,9 +522,9 @@ describe("memory service", () => {
     const untrustedKey = "demo-untrusted-extra-key";
     await assert.rejects(call({ expectedSha256, entries: [{ ...fact, [untrustedKey]: true }] }),
       (error: Error) => malformed.test(error.message) && !error.message.includes(untrustedKey));
-    await assert.rejects(call({ expectedSha256, entries: [{ fact: fact.fact }] }), /add requires fact and sources/);
+    await assert.rejects(call({ expectedSha256, entries: [{}] }), /add requires fact/);
     await assert.rejects(call({ expectedSha256, entries: [{ ...fact, operation: "replace" }] }), /replace requires entryId/);
-    await assert.rejects(call({ expectedSha256, entries: [{ operation: "replace", entryId, fact: fact.fact }] }), /replace requires fact and sources/);
+    await assert.rejects(call({ expectedSha256, entries: [{ operation: "replace", entryId }] }), /replace requires fact/);
     await assert.rejects(call({ expectedSha256, entries: [fact, { ...fact, operation: "remove" }] }), /entries\[1\].*remove requires entryId/);
     await assert.rejects(call({ expectedSha256, entries: [fact, { ...fact, operation: "remove", entryId }] }), /target marker does not identify/);
     assert.equal(await readFile(file, "utf8"), initial);
@@ -535,8 +539,9 @@ describe("memory service", () => {
     await call({ expectedSha256: digest(added), entries: [{ operation: "add", entryId: marker,
       replaceSources: true, fact: "Keep reports in plain text.", sources: ["session:additional"] }] });
     const both = await readFile(file, "utf8");
-    assert.match(both, /Use the alpha profile.*session:original/);
-    assert.match(both, /Keep reports in plain text.*session:additional/);
+    assert.match(both, /Use the alpha profile.*session:main@user-entry/);
+    assert.match(both, /Keep reports in plain text.*session:main@user-entry/);
+    assert.doesNotMatch(both, /session:original|session:additional/);
     const replacement = { fact: "Use the beta profile.", sources: ["run:correction"] };
     await call({
       expectedSha256: digest(both),

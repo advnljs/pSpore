@@ -34,7 +34,8 @@ export declare class MemoryService {
         id: string;
         sha256: string;
     }>;
-    curate(expectedSha256: string, entries: readonly CuratedEntry[], recordedIn?: string): Promise<{
+    curate(expectedSha256: string, entries: readonly CuratedEntry[], recordedIn?: string, verifyFact?: (fact: string) => string, signal?: AbortSignal): Promise<{
+        recordedIn?: string;
         path: string;
         previousSha256: string;
         sha256: string;
@@ -42,7 +43,8 @@ export declare class MemoryService {
         replaced: number;
         removed: number;
     }>;
-    rememberFact(fact: string, sessionId: string, signal?: AbortSignal): Promise<{
+    rememberFact(fact: string, sessionId: string, signal?: AbortSignal, verifyFact?: (fact: string) => string): Promise<{
+        recordedIn?: string;
         path: string;
         previousSha256: string;
         sha256: string;

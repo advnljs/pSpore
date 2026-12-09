@@ -62,18 +62,19 @@ export class MemoryService {
             return { path, id, sha256: sha256(line) };
         });
     }
-    async curate(expectedSha256, entries, recordedIn) {
+    async curate(expectedSha256, entries, recordedIn, verifyFact, signal) {
         if (!ENTRY_ID.test(expectedSha256))
             throw new Error("Read MEMORY.md and use its exact SHA-256");
-        return this.#writeCurated(entries, expectedSha256, undefined, recordedIn);
+        return this.#writeCurated(entries, expectedSha256, signal, recordedIn, verifyFact);
     }
-    async rememberFact(fact, sessionId, signal) {
+    async rememberFact(fact, sessionId, signal, verifyFact) {
         validateSourceId(sessionId, "sessionId");
         if (splitMemoryLines(fact).length > 1)
             throw new Error("Supply one concise fact on a single line.");
-        return this.#writeCurated([{ fact, sources: [`session:${sessionId}`] }], undefined, signal);
+        const confirmed = verifyFact ? verifyFact(validateCuratedFact(fact, true)) : fact;
+        return this.#writeCurated([{ fact: confirmed, sources: [`session:${sessionId}`] }], undefined, signal);
     }
-    #writeCurated(entries, expectedSha256, signal, recordedIn) {
+    #writeCurated(entries, expectedSha256, signal, recordedIn, verifyFact) {
         return this.#serialize(async () => {
             signal?.throwIfAborted();
             if (entries.length === 0 || entries.length > 50)
@@ -89,7 +90,7 @@ export class MemoryService {
             const decoded = decodeUnicodeText(current);
             if (!decoded)
                 throw new Error("MEMORY.md must be valid Unicode text");
-            const update = curateEntries(decoded.text, entries, expectedSha256 === undefined, recordedIn);
+            const update = curateEntries(decoded.text, entries, expectedSha256 === undefined, recordedIn, verifyFact);
             const content = encodeUnicodeText(update.content, decoded);
             if (!content.equals(current)) {
                 await this.#pinnedContext.validateMemoryUpdate(current, content);
@@ -108,7 +109,8 @@ export class MemoryService {
                     signal?.throwIfAborted();
                 });
             }
-            return { path, previousSha256, sha256: sha256(content), added: update.added, replaced: update.replaced, removed: update.removed };
+            return { path, previousSha256, sha256: sha256(content), added: update.added, replaced: update.replaced, removed: update.removed,
+                ...(verifyFact && recordedIn && (update.added || update.replacedFact) ? { recordedIn } : {}) };
         });
     }
     #serialize(operation) {
@@ -117,7 +119,7 @@ export class MemoryService {
         return result;
     }
 }
-function curateEntries(current, entries, singleAddition, recordedIn) {
+function curateEntries(current, entries, singleAddition, recordedIn, verifyFact) {
     const proposed = singleAddition ? entries[0] : undefined;
     const exactFact = proposed && "fact" in proposed ? proposed.fact.trim() : undefined;
     const existing = inspectMemory(current, exactFact);
@@ -132,9 +134,12 @@ function curateEntries(current, entries, singleAddition, recordedIn) {
     const changedFacts = [];
     let replaced = 0;
     let removed = 0;
+    let replacedFact = false;
     for (const entry of entries) {
         if (entry.operation === undefined || entry.operation === "add") {
-            additions.push({ fact: validateCuratedFact(entry.fact, singleAddition), sources: validateMemorySources(entry.sources) });
+            const proposed = validateCuratedFact(entry.fact, singleAddition);
+            const fact = verifyFact ? validateCuratedFact(verifyFact(proposed)) : proposed;
+            additions.push({ fact, sources: validateMemorySources(entry.sources) });
             continue;
         }
         if (entry.operation !== "replace" && entry.operation !== "remove")
@@ -151,14 +156,18 @@ function curateEntries(current, entries, singleAddition, recordedIn) {
             removed += 1;
         }
         else {
-            const fact = validateCuratedFact(entry.fact);
-            const incoming = validateMemorySources(entry.sources);
-            if (recordedIn && !entry.replaceSources && entry.fact.trim() === target.fact.trim() &&
+            const proposed = validateCuratedFact(entry.fact);
+            const fact = verifyFact && proposed !== target.fact ? validateCuratedFact(verifyFact(proposed)) : proposed;
+            const changed = fact !== target.fact;
+            const supplied = validateMemorySources(entry.sources);
+            const incoming = verifyFact && !changed ? supplied.filter((source) => source !== recordedIn) : supplied;
+            const unchanged = verifyFact ? !changed : entry.fact.trim() === target.fact.trim();
+            if (recordedIn && !entry.replaceSources && unchanged &&
                 incoming.every((source) => source === recordedIn || target.sources.includes(source))) {
                 edits.set(id, { target, content: current.slice(target.start, target.end) });
                 continue;
             }
-            const references = entry.replaceSources ? incoming : [...new Set([...target.sources, ...incoming])];
+            const references = entry.replaceSources && incoming.length ? incoming : [...new Set([...target.sources, ...incoming])];
             if (references.length > 20) {
                 throw new Error("Memory source limit reached. Use replaceSources with up to 20 confirmed references to replace the source list.");
             }
@@ -167,6 +176,8 @@ function curateEntries(current, entries, singleAddition, recordedIn) {
             edits.set(id, { target, content });
             if (current.slice(target.start, target.end) !== content)
                 replaced += 1;
+            if (changed)
+                replacedFact = true;
             if (normalizeFactForDedup(fact) !== normalizeFactForDedup(target.fact))
                 changedFacts.push(fact);
         }
@@ -208,7 +219,7 @@ function curateEntries(current, entries, singleAddition, recordedIn) {
         const heading = updated.insertionPoint === undefined ? `## Entries${eol}${eol}` : "";
         content = prefix + spacing + heading + additionsText.join(eol) + eol + (suffix ? eol + suffix : "");
     }
-    return { content, added: additionsText.length, replaced, removed };
+    return { content, added: additionsText.length, replaced, removed, replacedFact };
 }
 function formatEntry(fact, sources, id, eol) {
     return `- ${fact} _(sources: ${sources.map((source) => `\`${source}\``).join(", ")})_${eol}  <!-- pSpore-memory-entry:${id} -->`;

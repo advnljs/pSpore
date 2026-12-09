@@ -4,6 +4,7 @@ import { defineTool } from "../pi/define-tool.js";
 import { ENTRY_ID_PATTERN, SOURCE_REFERENCE_PATTERN, validateMemorySources } from "./memory-service.js";
 import { MEMORY_REMEMBER_TOOL_NAME, REMEMBER_FACT_MAX_LENGTH, REMEMBER_INPUT_ERROR, rememberIntent } from "./remember-intent.js";
 import { sessionFactAppendResult } from "./session-checkpoint-tool.js";
+import { verifyUserFact } from "./user-fact-source.js";
 const appendParameters = Type.Object({
     fact: Type.String({ minLength: 1, maxLength: 2_000 }),
     runId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
@@ -23,7 +24,7 @@ const rememberParameters = Type.Object({
     sessionFact: Type.Optional(Type.String({ minLength: 1, maxLength: REMEMBER_FACT_MAX_LENGTH,
         description: "Use for this task or later work in its project when scope is unstated." })),
     crossSessionFact: Type.Optional(Type.String({ minLength: 1, maxLength: REMEMBER_FACT_MAX_LENGTH,
-        description: "Use for explicit future-session scope or a user-stated standing preference." })),
+        description: "Copy the complete current user's own wording in their language, for explicit future-session scope or a standing preference." })),
 }, { additionalProperties: false, minProperties: 1, maxProperties: 1 });
 const curateParameters = Type.Object({
     fact: Type.Optional(Type.String({ minLength: 1, maxLength: REMEMBER_FACT_MAX_LENGTH, deprecated: true,
@@ -34,14 +35,14 @@ const curateParameters = Type.Object({
 export function createMemoryTools(sessionId, memory, recordingSession, workingMemory) {
     const requireRecording = () => {
         const recording = recordingSession?.();
-        if (recordingSession && !recording)
-            throw new Error("Global memory needs a persistent session recording source.");
+        if (!recording)
+            throw new Error("Global memory needs the current user's direct request. Ask them to state the exact fact and its future-session scope.");
         return recording;
     };
     const saveFact = async (fact, signal) => {
         const recording = requireRecording();
-        const result = await memory.rememberFact(fact, recording ?? sessionId, signal);
-        return curationResult(result, recording ? `session:${recording}` : undefined);
+        const result = await memory.rememberFact(fact, recording.recording, signal, (value) => verifyUserFact(recording, value));
+        return curationResult(result, `session:${recording.recording}`);
     };
     const append = defineTool({
         name: "memory_append",
@@ -86,7 +87,7 @@ export function createMemoryTools(sessionId, memory, recordingSession, workingMe
         description: [
             "Correct, remove or batch-edit durable cross-session facts with entries and the exact expectedSha256 from reading MEMORY.md. Use memory_remember for one new fact.",
             "Batch adds require user-stated future-session scope or a standing preference.",
-            "Default add takes fact. Replace also takes entryId, the pSpore-memory-entry hash. Remove takes entryId only.",
+            "Add or replace with the complete current user's original wording. Replace and remove take the pSpore-memory-entry hash as entryId.",
             "The runtime records the session. Optional file:workspace/path.md or run:ID sources are declarations. On replace, merge sources by default or set replaceSources.",
         ].join(" "),
         parameters: curateParameters,
@@ -97,10 +98,10 @@ export function createMemoryTools(sessionId, memory, recordingSession, workingMe
             const prepared = prepareCurateParameters(params);
             if ("fact" in prepared)
                 return saveFact(prepared.fact, signal);
-            const recording = prepared.entries.some((entry) => entry.operation !== "remove") ? requireRecording() : undefined;
-            const recordedIn = recording ? `session:${recording}` : undefined;
-            const result = await memory.curate(prepared.expectedSha256, parseCurateEntries(prepared.entries, recordedIn), recordedIn);
-            return curationResult(result, recordedIn);
+            const recording = requireRecording();
+            const recordedIn = `session:${recording.recording}`;
+            const result = await memory.curate(prepared.expectedSha256, parseCurateEntries(prepared.entries, recordedIn), recordedIn, (value) => verifyUserFact(recording, value), signal);
+            return curationResult(result);
         },
     });
     return [append, remember, curate];
@@ -118,10 +119,10 @@ function parseCurateEntries(entries, recordedIn) {
                 throw invalid("remove requires entryId");
             return { operation, entryId };
         }
-        const declarations = supplied && recordedIn ? validateMemorySources(supplied) : supplied;
-        const sources = recordedIn ? [recordedIn, ...(declarations ?? []).filter((source) => !source.startsWith("session:"))] : declarations;
-        if (fact === undefined || sources === undefined)
-            throw invalid(`${operation} requires fact and sources`);
+        const declarations = supplied ? validateMemorySources(supplied) : [];
+        const sources = [recordedIn, ...declarations.filter((source) => !source.startsWith("session:"))];
+        if (fact === undefined)
+            throw invalid(`${operation} requires fact`);
         if (operation === "add")
             return { operation, fact, sources };
         if (entryId === undefined)

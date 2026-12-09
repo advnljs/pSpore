@@ -147,14 +147,16 @@ describe("daemon vertical slice", () => {
     assert.equal(runtime.contextFiles.get("main")?.at(-1)?.content, initial);
 
     assert.ok(curate);
-    await curate.execute("curate-memory", {
+    const fact = "Save reports as plain text.";
+    await assert.rejects(curate.execute("curate-memory", {
       expectedSha256: createHash("sha256").update(initial).digest("hex"),
-      entries: [{ fact: "Save reports as plain text.", sources: ["session:main"] }],
-    }, undefined, undefined, {} as never);
-    const curated = await readFile(memoryPath, "utf8");
-    assert.match(curated, /Save reports as plain text\./);
-    assert.match(curated, /pSpore-memory-entry:/);
-    const projected = `${initial.trimEnd()}\n\n## Entries\n\n- Save reports as plain text.\n`;
+      entries: [{ fact, sources: ["session:main"] }],
+    }, undefined, undefined, {} as never), /current user's direct request/);
+    assert.equal(await readFile(memoryPath, "utf8"), initial);
+    const projected = `${initial.trimEnd()}\n\n## Entries\n\n- ${fact}\n`;
+    const entryId = createHash("sha256").update(fact).digest("hex");
+    const stored = `${projected.trimEnd()} _(sources: \`session:legacy-session\`)_\n  <!-- pSpore-memory-entry:${entryId} -->\n`;
+    await writeFile(memoryPath, stored);
     const second = await client.command<SessionView>("session.create", { title: "Session B" });
     assert.equal(runtime.contextFiles.get(second.sessionId)?.at(-1)?.content, projected);
     assert.deepEqual(second.messages, []);

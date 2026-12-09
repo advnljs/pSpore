@@ -94,8 +94,9 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
 
     if (policy === "default") {
       const global = join(paths.workspace, "MEMORY.md");
-      const preference = "Use plain text in weekly summaries.";
-      const correction = "Use Markdown in weekly summaries.";
+      const preference = "以后所有会话的每周摘要都用纯文本，请记住。";
+      const correction = "更正之前的长期偏好：以后每周摘要用 Markdown。";
+      const paraphrases = { add: "Use plain text in weekly summaries.", replace: "Use Markdown in weekly summaries." };
       const curateAfterRejection = (id: string, operation: "add" | "replace", fact: string) => async (response: ServerResponse) => {
         const request = api.requests.at(-1);
         assert.match(JSON.stringify(request), /user's own words.*future-session scope.*standing preference/);
@@ -109,18 +110,33 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
         const entryId = memoryText.match(/pSpore-memory-entry:([a-f0-9]{64})/)?.[1];
         if (operation === "replace") assert.ok(entryId && memoryText.includes(preference));
 
-        callTool(afterRead, id, "memory_curate", {
-          expectedSha256, entries: [{ operation, fact, ...(operation === "replace" ? { entryId } : {}) }],
+        const before = await readFile(global, "utf8");
+        const target = { operation, ...(operation === "replace" ? { entryId } : {}) };
+        callTool(afterRead, `${id}-paraphrase`, "memory_curate", {
+          expectedSha256, entries: [{ ...target, fact: paraphrases[operation] }],
         });
+        const afterRefusal = await api.next();
+        assert.match(lastToolText(api.requests.at(-1)), /current user's own words and original language/);
+        assert.equal(await readFile(global, "utf8"), before);
+        callTool(afterRefusal, id, "memory_curate", { expectedSha256, entries: [{ ...target, fact }] });
         const afterCurate = await api.next();
         const result = JSON.parse(lastToolText(api.requests.at(-1))) as { added: number; replaced: number };
         assert.deepEqual([result.added, result.replaced], operation === "add" ? [1, 0] : [0, 1]);
+        if (operation === "add") {
+          const saved = await readFile(global, "utf8");
+          callTool(afterCurate, `${id}-repeat`, "memory_remember", { fact });
+          const afterRepeat = await api.next();
+          const repeat = JSON.parse(lastToolText(api.requests.at(-1))) as { added: number; recordedIn?: string };
+          assert.deepEqual([repeat.added, repeat.recordedIn], [0, undefined]);
+          assert.equal(await readFile(global, "utf8"), saved);
+          return afterRepeat;
+        }
         return afterCurate;
       };
-      await askToEdit("curate-fallback", "以后所有会话的每周摘要都用纯文本，请记住。", "USER.md",
+      await askToEdit("curate-fallback", preference, "USER.md",
         approvedText, "no-approval", curateAfterRejection("save-preference", "add", preference));
       assert.ok((await readFile(global, "utf8")).includes(preference));
-      await askToEdit("correct-curate-fallback", "更正之前的长期偏好：以后每周摘要用 Markdown。", "USER.md",
+      await askToEdit("correct-curate-fallback", correction, "USER.md",
         approvedText, "no-approval", curateAfterRejection("correct-preference", "replace", correction));
       const savedMemory = await readFile(global, "utf8");
       assert.equal(savedMemory.split(correction).length, 2);

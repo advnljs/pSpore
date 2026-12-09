@@ -1849,20 +1849,22 @@ export class PiRuntimeAdapter {
     }
 }
 function currentRecordingSession(session, userInput) {
-    if (!session.getSessionFile() || !session.isPersisted())
+    if (userInput === undefined || !session.getSessionFile() || !session.isPersisted())
         return undefined;
     let entry = session.getLeafEntry();
-    for (let hops = 0; userInput !== undefined && entry && hops < 64; hops++) {
+    while (entry) {
         if (entry.type === "message" && entry.message.role === "user") {
             const message = entry.message;
             if ("psporeUserSource" in message && message.psporeUserSource === true && visibleMessageText(message.content) === userInput) {
-                return recordingSessionId(session.getSessionId(), entry.id);
+                const recording = recordingSessionId(session.getSessionId(), entry.id);
+                if (recording?.endsWith(`@${entry.id}`))
+                    return { recording, text: userInput };
             }
             break;
         }
         entry = entry.parentId ? session.getEntry(entry.parentId) : undefined;
     }
-    return recordingSessionId(session.getSessionId());
+    return undefined;
 }
 function sessionCheckpointContext(automatic, reserveEvidence) {
     const automaticLabel = automatic.fileSource ? "Session checkpoint (checkpoint.md)" : "Automatic checkpoint (model summary)";

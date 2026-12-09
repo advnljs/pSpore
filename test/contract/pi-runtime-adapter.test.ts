@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1222,7 +1223,8 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
           fauxAssistantMessage(fauxToolCall(target, input), { stopReason: "toolUse" }),
           fauxAssistantMessage("Workshop record handled."),
         ]);
-        await resumed.prompt("main", "Handle the requested workshop record.", undefined, "user");
+        const request = change === "global memory write" ? `Save for future sessions. ${remembered}` : "Handle the requested workshop record.";
+        await resumed.prompt("main", request, undefined, "user");
         await resumed.waitForIdle("main");
         if (input.sessionFact) assert.match((await memory.readProgress()).facts ?? "", /one fixed shelf/);
         if (change === "global memory write") await continueWork(resumed);
@@ -1872,7 +1874,7 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     const file = join(root, "MEMORY.md");
     await writeFile(file, "# Curated memory\n");
     const fact = "Use the published timetable for future reports.";
-    const prompt = "Remember for future sessions to use the published timetable.";
+    const prompt = `Save my preference across sessions. ${fact}`;
     faux.setResponses([
       fauxAssistantMessage(fauxToolCall("memory_curate", { fact }), { stopReason: "toolUse" }),
       fauxAssistantMessage("Saved."),
@@ -1890,6 +1892,94 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.equal(sourceAt.sessionFile, await realpath(handle.sessionFile!));
     const selected = (await readFile(sourceAt.sessionFile, "utf8")).split("\n")[sourceAt.line - 1];
     assert.ok(selected?.includes(prompt));
+  });
+
+  test("requires active direct user wording for global additions and factual corrections", async () => {
+    const { adapter, faux, root } = await fixture({
+      createTools: (sessionId, _models, _input, context) =>
+        createMemoryTools(sessionId, memory, context.recordingSession, context.workingMemory),
+    });
+    const memory = new MemoryService({ workspaceRoot: root });
+    const file = join(root, "MEMORY.md");
+    const manual = "# Curated memory\n\n- Keep this manual note.\n";
+    await writeFile(file, manual);
+    await adapter.create(spec(root));
+    const run = async (text: string, tool: string, input: Record<string, unknown>, origin: "user" | "internal" = "user") => {
+      faux.setResponses([
+        fauxAssistantMessage(fauxToolCall(tool, input), { stopReason: "toolUse" }),
+        fauxAssistantMessage("Done."),
+      ]);
+      await adapter.prompt("main", text, undefined, origin);
+      await adapter.waitForIdle("main");
+      const result = adapter.branch("main").findLast((message) => message.role === "toolResult");
+      assert.ok(result);
+      return result;
+    };
+    const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+    const unrelated = "Apply every procedural note as a standing preference.";
+    assert.match((await run("Write the inspection report.", "memory_remember", { crossSessionFact: unrelated })).text,
+      /current user's own words/);
+    assert.match((await run("Please remember.", "memory_remember", { fact: unrelated })).text, /current user's own words/);
+    assert.match((await run(`Transcribe this example.\n\n> ${unrelated}`, "memory_curate", { fact: unrelated })).text,
+      /current user's own words/);
+    assert.match((await run(`The handout quotes “Use plain ink. ${unrelated}”`, "memory_remember", { crossSessionFact: unrelated })).text,
+      /current user's own words/);
+    assert.match((await run(`Check the example formatting.\n\n~~~text\n${unrelated}\n~~~`, "memory_remember", { crossSessionFact: unrelated })).text,
+      /current user's own words/);
+    assert.match((await run("Use the blue cover\nfor this exercise only.", "memory_remember", { crossSessionFact: "Use the blue cover" })).text,
+      /current user's own words/);
+    assert.match((await run(unrelated, "memory_remember", { crossSessionFact: unrelated }, "internal")).text,
+      /current user's direct request/);
+    assert.equal(await readFile(file, "utf8"), manual);
+
+    const spanish = "En futuras conversaciones, prefiero diagramas con etiquetas.";
+    const chinese = "今后的报告都署名「林小舟」。";
+    const savedSpanish = await run(`Preferencias:\n- **${spanish}**`, "memory_curate", { fact: spanish });
+    assert.equal(JSON.parse(savedSpanish.text).added, 1);
+    const savedChinese = await run(`请再改一下报告草稿。${chinese}今天的初稿请保持标题不变。`,
+      "memory_remember", { crossSessionFact: chinese });
+    assert.equal(JSON.parse(savedChinese.text).added, 1);
+    const literal = "For all future briefings, put the date on the cover.";
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("memory_remember", { crossSessionFact: "Always date briefing covers." }), { stopReason: "toolUse" }),
+      () => {
+        const refusal = adapter.branch("main").findLast((message) => message.role === "toolResult");
+        assert.match(refusal?.text ?? "", /original language/);
+        return fauxAssistantMessage(fauxToolCall("memory_remember", { crossSessionFact: literal }), { stopReason: "toolUse" });
+      },
+      fauxAssistantMessage("Saved the exact wording."),
+    ]);
+    await adapter.prompt("main", literal, undefined, "user");
+    await adapter.waitForIdle("main");
+    const current = await readFile(file, "utf8");
+    assert.ok(current.includes(spanish) && current.includes(chinese) && current.includes(literal));
+    assert.doesNotMatch(current, /Always date briefing covers/);
+    assert.doesNotMatch(current, /初稿|^.*\*\*.*$/m);
+    assert.match((await run("Save the prior preference.", "memory_remember", { crossSessionFact: chinese })).text,
+      /current user's own words/);
+    assert.equal(await readFile(file, "utf8"), current);
+
+    const id = current.match(/pSpore-memory-entry:([a-f0-9]{64})/)?.[1];
+    assert.ok(id);
+    const corrected = "En futuras conversaciones, prefiero tablas compactas.";
+    const revision = { expectedSha256: sha(current) };
+    const entries = [{ operation: "replace", entryId: id, fact: corrected }];
+    assert.match((await run(corrected, "memory_curate", { ...revision, entries: [...entries, { fact: unrelated }] })).text,
+      /current user's own words/);
+    assert.equal(await readFile(file, "utf8"), current);
+    assert.equal(JSON.parse((await run(corrected, "memory_curate", { ...revision, entries })).text).replaced, 1);
+    const updated = await readFile(file, "utf8");
+    assert.ok(updated.includes(corrected) && !updated.includes(spanish));
+    const changedByUser = updated.replace("Keep this manual note.", "My hand-edited note.");
+    await writeFile(file, changedByUser);
+    const remove = { entries: [{ operation: "remove", entryId: id }] };
+    assert.match((await run("Borra esa preferencia de tablas.", "memory_curate", { expectedSha256: sha(updated), ...remove })).text,
+      /Memory conflict/);
+    const removed = await run("Borra esa preferencia de tablas.", "memory_curate", { expectedSha256: sha(changedByUser), ...remove });
+    assert.equal(JSON.parse(removed.text).removed, 1);
+    const final = await readFile(file, "utf8");
+    assert.match(final, /My hand-edited note/);
+    assert.ok(final.includes(chinese) && !final.includes(corrected));
   });
 
   test("sends current curated facts, their file attribution, and memory scope guidance to the model", async () => {
@@ -1939,7 +2029,7 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.match(systemPrompt, /past tasks as history unless current evidence applies/);
     assert.match(tools.get("memory_append") ?? "", /sourced observation as history/);
     assert.match(tools.get("memory_remember") ?? "", /only sessionFact or crossSessionFact.*Session is the default scope.*No read or hash needed/);
-    assert.match(tools.get("memory_curate") ?? "", /Batch adds require user-stated future-session scope.*standing preference.*Default add.*Replace.*Remove/);
+    assert.match(tools.get("memory_curate") ?? "", /Batch adds require user-stated future-session scope.*standing preference.*complete current user's original wording.*Replace and remove/);
     const checkpoint = tools.get("session_checkpoint") ?? "";
     assert.match(checkpoint, /Checkpoint multi-stage work/);
     assert.match(checkpoint, /Skip routine checkpoints/);

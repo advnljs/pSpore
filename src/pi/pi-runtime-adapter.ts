@@ -58,6 +58,7 @@ import type { AutoCompactionConfig } from "../config/config.js";
 import { filterMemoryText } from "../memory/memory-privacy.js";
 import { MEMORY_REMEMBER_TOOL_NAME, rememberIntent } from "../memory/remember-intent.js";
 import { SESSION_CHECKPOINT_TOOL_NAME } from "../memory/session-checkpoint-tool.js";
+import type { UserFactSource } from "../memory/user-fact-source.js";
 import { authorizeEditPath } from "../platform/edit-path.js";
 import type { SessionSkill } from "../plugins/types.js";
 import { compactionMemoryText, mergeCompactionMemory } from "../sessions/compaction-memory.js";
@@ -89,7 +90,7 @@ type LivePromptQueue = Record<QueueMode, (QueuedPrompt & { message: object })[]>
 
 export interface PiSessionToolContext {
   currentUserCommand: () => string | undefined;
-  recordingSession: () => string | undefined;
+  recordingSession: () => UserFactSource | undefined;
   authorization: AgentSessionSpec["authorization"];
   workingMemory: SessionWorkingMemory | undefined;
   evidence: SessionEvidence | undefined;
@@ -2038,20 +2039,21 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   }
 }
 
-function currentRecordingSession(session: SessionManager, userInput: string | undefined): string | undefined {
-  if (!session.getSessionFile() || !session.isPersisted()) return undefined;
+function currentRecordingSession(session: SessionManager, userInput: string | undefined): UserFactSource | undefined {
+  if (userInput === undefined || !session.getSessionFile() || !session.isPersisted()) return undefined;
   let entry = session.getLeafEntry();
-  for (let hops = 0; userInput !== undefined && entry && hops < 64; hops++) {
+  while (entry) {
     if (entry.type === "message" && entry.message.role === "user") {
       const message = entry.message;
       if ("psporeUserSource" in message && message.psporeUserSource === true && visibleMessageText(message.content) === userInput) {
-        return recordingSessionId(session.getSessionId(), entry.id);
+        const recording = recordingSessionId(session.getSessionId(), entry.id);
+        if (recording?.endsWith(`@${entry.id}`)) return { recording, text: userInput };
       }
       break;
     }
     entry = entry.parentId ? session.getEntry(entry.parentId) : undefined;
   }
-  return recordingSessionId(session.getSessionId());
+  return undefined;
 }
 
 function sessionCheckpointContext(automatic: ActiveCheckpoint, reserveEvidence: boolean): string {

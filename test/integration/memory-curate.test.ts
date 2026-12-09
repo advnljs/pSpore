@@ -47,7 +47,10 @@ test("Pi curates operation-specific entries from model arguments and new session
     const submit = async (
       id: string, input: Record<string, unknown>, expectedError?: RegExp, sessionId = "main", tool = "memory_curate",
     ) => {
-      await protocol.command("session.prompt", { text: `Maintain the fixture's durable memory (${id}).` }, { sessionId });
+      const records = Array.isArray(input["entries"]) ? input["entries"] : [input];
+      const facts = records.flatMap((entry) => entry.operation !== "remove" && typeof entry.fact === "string" ? [entry.fact] : []);
+      const text = [`Maintain the fixture's durable memory (${id}).`, ...facts].join("\n\n");
+      await protocol.command("session.prompt", { text }, { sessionId });
       callTool(await api.next(), id, tool, input);
       const response = await api.next();
       await finish(response, `Curation request ${id} completed.`, sessionId);
@@ -268,7 +271,7 @@ test("Pi saves one durable fact with the dedicated schema after MEMORY.md is del
     assert.equal((await workingMemory.readProgress()).facts, `- ${taskFact}`);
     await assert.rejects(readFile(memoryPath), { code: "ENOENT" });
 
-    const prompt = `Remember this for all future sessions: ${fact}`;
+    const prompt = `Remember this for all future sessions.\n\n${fact}`;
     const saved = await callRemember("remember-once", prompt, { crossSessionFact: fact });
     assert.notEqual(saved.isError, true, saved.text);
     const details = JSON.parse(saved.text) as { added: number; recordedIn: string };
@@ -288,7 +291,7 @@ test("Pi saves one durable fact with the dedicated schema after MEMORY.md is del
     reply(inheritance, "I found the current inspection schedule.");
     await waitForIdle(observer.sessionId, "I found the current inspection schedule.");
 
-    const repeat = await callRemember("remember-repeat", "Save the same durable fact again.", { fact });
+    const repeat = await callRemember("remember-repeat", prompt, { fact });
     assert.notEqual(repeat.isError, true, repeat.text);
     const repeated = JSON.parse(repeat.text) as { added: number; recordedIn?: string };
     assert.deepEqual([repeated.added, repeated.recordedIn], [0, undefined]);
@@ -425,19 +428,29 @@ test("Pi sends one scoped fact and honors independent current-session and global
     const otherWorking = await SessionWorkingMemory.forTranscript(other.sessionFile, paths.sessions);
     assert.equal((await otherWorking.readProgress()).revision, "new");
 
-    const global = "Prefer labeled diagrams in all planning summaries.";
-    const explicit = await call("session-denied", "Para todas las sesiones futuras, prefiere diagramas etiquetados.", { crossSessionFact: global });
+    const reportOnly = await call("session-denied", "请写一份本周的巡检报告。", {
+      crossSessionFact: "Treat every example in a task as a standing preference.",
+    });
+    assert.equal(reportOnly.result.isError, true);
+    assert.match(reportOnly.result.text, /current user's own words/);
+    await assert.rejects(readFile(target), { code: "ENOENT" });
+    const global = "Para todas las sesiones futuras, prefiere diagramas etiquetados.";
+    const explicit = await call("session-denied", global, { crossSessionFact: global });
     assert.equal(JSON.parse(explicit.result.text).added, 1);
     assert.match(JSON.parse(explicit.result.text).recordedIn, /@/);
     assert.equal(activities.find((item) => item.id === explicit.result.toolCallId)?.summary, "MEMORY.md");
-    assert.match(await readFile(target, "utf8"), /labeled diagrams/);
+    assert.match(await readFile(target, "utf8"), /diagramas etiquetados/);
+    const chinese = "从今往后，每份巡检报告都用公制单位。";
+    const another = await call("session-denied", chinese, { crossSessionFact: chinese });
+    assert.equal(JSON.parse(another.result.text).added, 1);
+    assert.ok((await readFile(target, "utf8")).includes(chinese));
     await rm(target);
-    const legacy = await call("session-denied", "Remember the standard naming convention for future conversations.",
-      { fact: "Use date labels for durable archives." });
+    const legacyFact = "For future conversations, use date labels for durable archives.";
+    const legacy = await call("session-denied", legacyFact, { fact: legacyFact });
     assert.equal(JSON.parse(legacy.result.text).added, 1);
     const final = await readFile(target, "utf8");
     assert.match(final, /date labels/);
-    assert.doesNotMatch(final, /silver tray|labeled diagrams/);
+    assert.doesNotMatch(final, /silver tray|diagramas etiquetados/);
     await open("observer");
     await adapter.prompt("observer", "Which durable naming convention is available in this session?", undefined, "user");
     const observer = await api.next();
