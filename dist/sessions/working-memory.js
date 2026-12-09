@@ -21,6 +21,7 @@ const PROGRESS_CAPACITY_THRESHOLD = 0.75;
 const MEMORY_TRUNCATION = "\n\n[Working memory truncated]\n\n";
 const CHECKPOINT_HEADER = /^<!-- pSpore checkpoint: ([a-zA-Z0-9_.%-]+) -->(?:\n|$)/;
 const PROGRESS_CLEAR = ".progress-clear";
+const INTERRUPTED_REQUESTS = ".interrupted-requests.json";
 const progressWrites = new Map();
 export class SessionWorkingMemory {
     directory;
@@ -49,6 +50,23 @@ export class SessionWorkingMemory {
             const current = await lstat(path);
             if (!current.isFile() || current.nlink !== 1)
                 throw new Error("Session notes are not a regular private file");
+        });
+    }
+    async readInterruptedRequests() {
+        if (!await this.#directoryReady(false))
+            return undefined;
+        const file = await this.#read(INTERRUPTED_REQUESTS);
+        if (file && !file.decoded)
+            throw new Error("Interrupted requests file is not readable");
+        return file?.decoded ? { text: file.decoded.text, revision: `${file.generation}:${file.digest}` } : undefined;
+    }
+    async writeInterruptedRequests(content, expectedRevision) {
+        if (!await this.#directoryReady(true))
+            throw new Error("Session directory is unavailable");
+        await atomicWriteFile(join(this.directory, INTERRUPTED_REQUESTS), content, 0o600, async () => {
+            const current = await this.readInterruptedRequests();
+            if ((current?.revision ?? null) !== expectedRevision)
+                throw new Error("Interrupted requests changed on disk. Refresh and retry.");
         });
     }
     async load() {
@@ -263,6 +281,7 @@ export class SessionWorkingMemory {
         await rm(join(this.directory, NOTES), { force: true });
         await rm(join(this.directory, PROGRESS), { force: true });
         await rm(join(this.directory, PROGRESS_CLEAR), { force: true });
+        await rm(join(this.directory, INTERRUPTED_REQUESTS), { force: true });
         await rmdir(this.directory).catch((error) => {
             if (errorCode(error) !== "ENOTEMPTY" && errorCode(error) !== "EEXIST")
                 onMissing(error);

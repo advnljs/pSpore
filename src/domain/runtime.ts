@@ -86,6 +86,15 @@ export interface RuntimeQueueSnapshot {
   followUp: readonly string[];
 }
 
+/** A received request whose execution was not confirmed before the daemon stopped. */
+export interface InterruptedRequest {
+  id: string;
+  mode: "prompt" | "steering" | "followUp";
+  receivedAt: string;
+  preview?: string;
+  omitted?: "sensitive" | "too-long" | "restricted";
+}
+
 /** Snapshot-backed so reconnecting clients can recover an in-flight compaction. */
 export interface RuntimeCompaction {
   id: string;
@@ -133,6 +142,7 @@ export interface SessionMetadata {
   queue: RuntimeQueueSnapshot;
   /** Changes on every queue mutation, including removal of identical text. */
   queueRevision?: number;
+  interruptedRequestCount?: number;
   compaction?: RuntimeCompaction;
   usage: RuntimeUsage;
   rootSession?: RootSessionMetadata;
@@ -145,6 +155,8 @@ export interface SessionMetadata {
  * fetched on demand with the `session.transcript` command.
  */
 export interface SessionView extends SessionMetadata {
+  /** Requested only for the inspected session; omitted from broadcasts. */
+  interruptedRequests?: readonly InterruptedRequest[];
   /** Index of `messages[0]` within the full transcript. */
   messageOffset: number;
   messages: readonly RuntimeMessage[];
@@ -260,7 +272,10 @@ export interface AgentRuntimePort {
   promoteFollowUp(sessionId: SessionId, index: number): Promise<Accepted>;
   cancelQueued(sessionId: SessionId, mode: "steering" | "followUp", index: number, revision: number): Promise<Accepted>;
   cancelPrompt(sessionId: SessionId, commandId: string, reason: string): Promise<PromptCancellation>;
-  abort(sessionId: SessionId, reason: string): Promise<void>;
+  abort(sessionId: SessionId, reason: string, withdrawUnstarted?: boolean): Promise<void>;
+  isAdmittingPrompt?(sessionId: SessionId): boolean;
+  interruptedRequests?(sessionId: SessionId): Promise<readonly InterruptedRequest[]>;
+  dismissInterruptedRequest?(sessionId: SessionId, id: string): Promise<boolean>;
   compact(sessionId: SessionId, instructions?: string): Promise<void>;
   /** Session state without its transcript: never grows with the conversation. */
   snapshot(sessionId: SessionId): SessionMetadata;

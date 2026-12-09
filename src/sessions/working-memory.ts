@@ -29,6 +29,7 @@ const MEMORY_TRUNCATION = "\n\n[Working memory truncated]\n\n";
 type Budget = typeof CHECKPOINT_BUDGET;
 const CHECKPOINT_HEADER = /^<!-- pSpore checkpoint: ([a-zA-Z0-9_.%-]+) -->(?:\n|$)/;
 const PROGRESS_CLEAR = ".progress-clear";
+const INTERRUPTED_REQUESTS = ".interrupted-requests.json";
 type MemoryFile = { decoded: ReturnType<typeof decodeUnicodeText>; updatedAt: string; generation: string; digest: string };
 type SavedCheckpoint = { digest: string; revisionHash?: string };
 const progressWrites = new Map<string, Promise<void>>();
@@ -88,6 +89,21 @@ export class SessionWorkingMemory {
       if (errorCode(error) !== "EEXIST") throw error;
       const current = await lstat(path);
       if (!current.isFile() || current.nlink !== 1) throw new Error("Session notes are not a regular private file");
+    });
+  }
+
+  async readInterruptedRequests(): Promise<{ text: string; revision: string } | undefined> {
+    if (!await this.#directoryReady(false)) return undefined;
+    const file = await this.#read(INTERRUPTED_REQUESTS);
+    if (file && !file.decoded) throw new Error("Interrupted requests file is not readable");
+    return file?.decoded ? { text: file.decoded.text, revision: `${file.generation}:${file.digest}` } : undefined;
+  }
+
+  async writeInterruptedRequests(content: string, expectedRevision: string | null): Promise<void> {
+    if (!await this.#directoryReady(true)) throw new Error("Session directory is unavailable");
+    await atomicWriteFile(join(this.directory, INTERRUPTED_REQUESTS), content, 0o600, async () => {
+      const current = await this.readInterruptedRequests();
+      if ((current?.revision ?? null) !== expectedRevision) throw new Error("Interrupted requests changed on disk. Refresh and retry.");
     });
   }
 
@@ -289,6 +305,7 @@ export class SessionWorkingMemory {
     await rm(join(this.directory, NOTES), { force: true });
     await rm(join(this.directory, PROGRESS), { force: true });
     await rm(join(this.directory, PROGRESS_CLEAR), { force: true });
+    await rm(join(this.directory, INTERRUPTED_REQUESTS), { force: true });
     await rmdir(this.directory).catch((error: unknown) => {
       if (errorCode(error) !== "ENOTEMPTY" && errorCode(error) !== "EEXIST") onMissing(error);
     });

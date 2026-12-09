@@ -203,9 +203,27 @@ export class AgentApplication implements AgentSessionHost {
         exactPayload(command.payload, [], command.type);
         return this.#kernel.snapshot();
       case "session.snapshot": {
-        exactPayload(command.payload, [], command.type);
+        const payload = exactPayload(command.payload, ["interruptedOnly"], command.type);
+        const interruptedOnly = payload["interruptedOnly"];
+        if (interruptedOnly !== undefined && typeof interruptedOnly !== "boolean") throw new Error("payload.interruptedOnly must be boolean");
         const sessionId = requiredSessionId(command);
-        return this.#sessions.has(sessionId) ? this.#view(sessionId) : null;
+        if (!this.#sessions.has(sessionId)) return null;
+        const requests = await this.#runtime.interruptedRequests?.(sessionId) ?? [];
+        if (!this.#sessions.has(sessionId)) return null;
+        const view = interruptedOnly ? undefined : this.#view(sessionId);
+        return interruptedOnly ? { interruptedRequests: requests }
+          : requests.length ? { ...view, interruptedRequests: requests } : view;
+      }
+      case "session.interrupted.dismiss": {
+        const payload = exactPayload(command.payload, ["id"], command.type);
+        const id = nonEmptyString(payload["id"], "payload.id");
+        const sessionId = requiredSessionId(command);
+        return this.#serializeSession(sessionId, async () => {
+          this.#assertRootSession(sessionId);
+          const dismissed = await this.#runtime.dismissInterruptedRequest?.(sessionId, id) ?? false;
+          if (dismissed) await this.#publishSnapshot(this.#view(sessionId));
+          return { dismissed };
+        });
       }
       case "session.transcript": {
         // Broadcasts carry only a bounded tail, so scrolling back through a long
@@ -356,13 +374,14 @@ export class AgentApplication implements AgentSessionHost {
         // A manual compaction holds this session's lock while the model writes
         // the summary. Stop has to reach it now, not after the summary it is
         // meant to cancel; the serialized abort below then finds nothing left.
-        if (this.#sessions.has(sessionId) && this.#runtime.snapshot(sessionId).compaction?.status === "running") {
-          await this.#runtime.abort(sessionId, reason);
+        if (this.#sessions.has(sessionId) && (this.#runtime.snapshot(sessionId).compaction?.status === "running"
+          || this.#runtime.isAdmittingPrompt?.(sessionId))) {
+          await this.#runtime.abort(sessionId, reason, true);
         }
         return this.#serializeSession(sessionId, async () => {
           this.#assertSession(sessionId);
           await this.#stopDependents(sessionId, reason);
-          await this.#runtime.abort(sessionId, reason);
+          await this.#runtime.abort(sessionId, reason, true);
           return { aborted: true };
         });
       }

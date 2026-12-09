@@ -19,6 +19,28 @@ async function workingMemory(t: TestContext) {
   return { root, forSession, memory: await forSession("main") };
 }
 
+test("interrupted review is a session read and its tool result contains no recovered text", async (t) => {
+  const { root, memory } = await workingMemory(t);
+  assert.doesNotMatch(JSON.stringify(createSessionCheckpointTool(memory).parameters), /interrupted/);
+  let reviewed = false;
+  const tool = createSessionCheckpointTool(memory, undefined, async () => {
+    reviewed = true;
+    return true;
+  });
+  const result = await tool.execute("review", { action: "interrupted" }, undefined, undefined, {} as never);
+  assert.equal(reviewed, true);
+  assert.deepEqual(result.details, {});
+  assert.match(JSON.stringify(result.content), /temporary context/);
+  await assert.rejects(tool.execute("review", { action: "interrupted", text: "Unexpected arguments." }, undefined, undefined, {} as never),
+    /takes only action/);
+  const policy = await PolicyEngine.create({ cwd: root, workspaceRoot: root, mode: "deny", rules: [
+    { capability: "memory.read", effect: "allow", target: "session:root" },
+  ] });
+  const action = { toolCallId: "review", toolName: tool.name, input: { action: "interrupted" } };
+  assert.equal((await policy.evaluate({ sessionId: "root", ...action })).decision, "allow");
+  assert.equal((await policy.evaluate({ sessionId: "other", ...action })).decision, "deny");
+});
+
 test("session checkpoint serializes competing edits and rejects stale revisions after a correction or clear", async (t) => {
   const { memory, forSession } = await workingMemory(t);
   const tool = createSessionCheckpointTool(memory);

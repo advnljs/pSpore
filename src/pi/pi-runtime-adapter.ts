@@ -34,6 +34,7 @@ import type {
   AgentSessionSpec,
   ModelRef,
   ResumeSessionSpec,
+  InterruptedRequest,
   PromptCancellation,
   ArticleDraftView,
   RuntimeEvent,
@@ -61,6 +62,7 @@ import { authorizeEditPath } from "../platform/edit-path.js";
 import type { SessionSkill } from "../plugins/types.js";
 import { compactionMemoryText, mergeCompactionMemory } from "../sessions/compaction-memory.js";
 import { summaryFromCompaction } from "../sessions/compaction-metadata.js";
+import { InterruptedRequests, type InterruptedBranch } from "../sessions/interrupted-requests.js";
 import { isDirectUserSource, type PromptEvidence, sanitizeEvidenceText, SessionEvidence, visibleEvidence, visibleMessageText } from "../sessions/session-evidence.js";
 import { recordingSessionId } from "../sessions/memory-source.js";
 import { ensureSessionAppendBoundary, resolveSessionFile } from "../sessions/session-file.js";
@@ -73,7 +75,14 @@ type Clock = () => Date;
 type IdFactory = () => string;
 type QueueMode = "steering" | "followUp";
 // This input is attached to live messages out of band, before Pi expands them.
-type PromptIdentity = { commandId: string | undefined; userInput: string | undefined };
+type PromptIdentity = {
+  commandId: string | undefined;
+  userInput: string | undefined;
+  receiptId?: string;
+  onPersisted?: () => void;
+  onPersistenceFailed?: (error: Error) => void;
+  beganUserMessage?: boolean;
+};
 type QueuedPrompt = PromptIdentity & { text: string };
 type PromptQueue = Record<QueueMode, QueuedPrompt[]>;
 type LivePromptQueue = Record<QueueMode, (QueuedPrompt & { message: object })[]>;
@@ -84,6 +93,7 @@ export interface PiSessionToolContext {
   authorization: AgentSessionSpec["authorization"];
   workingMemory: SessionWorkingMemory | undefined;
   evidence: SessionEvidence | undefined;
+  inspectInterrupted?: () => Promise<boolean>;
 }
 
 export interface PiRuntimeAdapterOptions {
@@ -121,6 +131,9 @@ interface SessionRecord {
   listeners: Set<(event: RuntimeEvent) => void>;
   unsubscribe?: () => void;
   activeTask: Promise<void> | undefined;
+  acceptingQueuedInput: boolean;
+  admissionsInFlight: number;
+  abortRevision: number;
   queue: {
     steering: readonly string[];
     followUp: readonly string[];
@@ -133,6 +146,10 @@ interface SessionRecord {
   livePrompts: LivePromptQueue;
   queuedPrompts: WeakMap<object, PromptIdentity>;
   startingPrompt: PromptIdentity | undefined;
+  persistingPrompts: WeakMap<object, PromptIdentity>;
+  restoreAppend?: () => void;
+  interruptedRequests: InterruptedRequests | undefined;
+  interruptedReviewCommand?: string;
   userInput: string | undefined;
   activePromptIds: string[];
   abortedPromptIds: Set<string>;
@@ -240,6 +257,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   readonly #articlePreviews = new ArticlePreviewBus((draft) => this.#publishArticleDraft(draft), () => this.#clock().getTime());
   readonly #sessions = new Map<SessionId, SessionRecord>();
   readonly #workingMemoryEstimate = new WeakMap<SessionManager, number>();
+  readonly #interruptedByManager = new WeakMap<SessionManager, InterruptedRequests>();
 
   private constructor(options: PiRuntimeAdapterOptions, modelRuntime: ModelRuntime) {
     this.#agentDir = options.agentDir;
@@ -299,9 +317,13 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
 
   async prompt(sessionId: SessionId, input: string, commandId = this.#idFactory(),
     origin?: PromptOrigin): Promise<Accepted> {
-    const record = this.#record(sessionId);
+    return this.#prompt(this.#record(sessionId), input, commandId, origin);
+  }
+
+  async #prompt(record: SessionRecord, input: string, commandId: string, origin?: PromptOrigin,
+    admittedReceipt?: string): Promise<Accepted> {
     if (record.runtime.session.isStreaming || record.activeTask) {
-      throw new Error(`Session ${sessionId} is busy; use steer or followUp`);
+      throw new Error(`Session ${record.spec.sessionId} is busy; use steer or followUp`);
     }
     if (!input.trim()) {
       throw new Error("Prompt cannot be empty");
@@ -309,7 +331,9 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     record.abortRequested = false;
     record.lastError = undefined;
     record.contextOverflow = undefined;
-    record.startingPrompt = { commandId, userInput: origin === "user" ? input : undefined };
+    const identity: PromptIdentity = { commandId, userInput: origin === "user" ? input : undefined,
+      ...(admittedReceipt !== undefined ? { receiptId: admittedReceipt } : {}) };
+    record.startingPrompt = identity;
 
     let resolveAccepted!: (accepted: Accepted) => void;
     let rejectAccepted!: (error: Error) => void;
@@ -317,15 +341,26 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       resolveAccepted = resolve;
       rejectAccepted = reject;
     });
+    const acknowledge = () => resolveAccepted(this.#accepted(commandId));
+    if (origin === "user") {
+      identity.onPersisted = acknowledge;
+      identity.onPersistenceFailed = rejectAccepted;
+    }
 
     // Own the logical task before any asynchronous compaction. Otherwise a
     // restored session blocks prompt acceptance (and the serialized abort
     // command behind it) for the entire summarization request.
     const task = Promise.resolve()
       .then(async () => {
-        if (this.#needsThresholdCompaction(record)) {
+        if (this.#needsThresholdCompaction(record) && hasCompactionCut(record.runtime.session, false)) {
+          const receiptId = admittedReceipt ?? await this.#admitInterrupted(record, "prompt", input, origin);
+          if (receiptId !== undefined) identity.receiptId = receiptId;
+          if (record.abortRequested) {
+            if (receiptId !== undefined) await record.interruptedRequests?.withdraw(receiptId);
+            throw new Error("Prompt cancelled before it started");
+          }
           this.#startRun(record);
-          resolveAccepted({ accepted: true, commandId, acceptedAt: this.#clock().toISOString() });
+          acknowledge();
         }
         await this.#compactAtConfiguredThreshold(record);
         if (record.abortRequested) {
@@ -334,12 +369,19 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         }
         await record.runtime.session.prompt(input, {
           source: "rpc",
+          ...(admittedReceipt !== undefined ? { expandPromptTemplates: false } : {}),
           preflightResult: (success) => {
             if (success && record.abortRequested) throw new Error("Prompt cancelled before it started");
-            if (success) resolveAccepted({ accepted: true, commandId, acceptedAt: this.#clock().toISOString() });
-            else rejectAccepted(new Error("Pi rejected the prompt during preflight"));
+            if (!success) rejectAccepted(new Error("Pi rejected the prompt during preflight"));
+            else if (origin !== "user") acknowledge();
           },
         });
+        // Extension commands and input handlers can handle the request without
+        // any user entry. Pi returns only after the handler has finished.
+        if (!identity.beganUserMessage) {
+          acknowledge();
+          if (identity.receiptId !== undefined) await record.interruptedRequests?.withdraw(identity.receiptId);
+        }
         while (!record.abortRequested) {
           if (record.contextOverflow) throw new Error(record.contextOverflow);
           const resumeTask = record.compactionPending;
@@ -362,11 +404,15 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             if (!session.pendingMessageCount) {
               await this.#syncSession(record);
               // A follow-up can be accepted while this task waits for the disk.
-              if (record.abortRequested || !session.pendingMessageCount) break;
+              if (record.abortRequested || !session.pendingMessageCount) {
+                record.acceptingQueuedInput = false;
+                break;
+              }
             }
             const queue = this.#clearQueue(record);
             const nextInput = queue.steering.shift() ?? queue.followUp.shift();
             if (nextInput === undefined) {
+              record.acceptingQueuedInput = false;
               await this.#syncSession(record);
               break;
             }
@@ -387,6 +433,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         }
       })
       .catch(async (error: unknown) => {
+        record.acceptingQueuedInput = false;
         await this.#restoreHeldQueue(record);
         record.compactionPending = false;
         if (record.abortRequested) {
@@ -401,12 +448,14 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       })
       .finally(() => {
         if (record.activeTask === task) {
+          record.acceptingQueuedInput = false;
           record.activeTask = undefined;
           record.runStarted = false;
           if (!record.lastError) this.#emitPromptEnd(record, "run.settled", {});
         }
       });
 
+    record.acceptingQueuedInput = true;
     record.activeTask = task;
     void task.catch(() => undefined);
     return accepted;
@@ -414,26 +463,79 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
 
   async steer(sessionId: SessionId, input: string, commandId = this.#idFactory(),
     origin?: PromptOrigin): Promise<Accepted> {
-    const record = this.#record(sessionId);
-    if (record.compactionPending) {
-      record.heldQueue.steering.push({ text: input, commandId, userInput: origin === "user" ? input : undefined });
-      this.#publishQueue(record);
-    } else {
-      await this.#enqueue(record, "steering", { text: input, commandId, userInput: origin === "user" ? input : undefined });
-    }
-    return this.#accepted(commandId);
+    return this.#submitQueued(this.#record(sessionId), "steering", input, commandId, origin);
   }
 
   async followUp(sessionId: SessionId, input: string, commandId = this.#idFactory(),
     origin?: PromptOrigin): Promise<Accepted> {
-    const record = this.#record(sessionId);
-    if (record.compactionPending) {
-      record.heldQueue.followUp.push({ text: input, commandId, userInput: origin === "user" ? input : undefined });
-      this.#publishQueue(record);
-    } else {
-      await this.#enqueue(record, "followUp", { text: input, commandId, userInput: origin === "user" ? input : undefined });
+    return this.#submitQueued(this.#record(sessionId), "followUp", input, commandId, origin);
+  }
+
+  async #submitQueued(record: SessionRecord, mode: QueueMode, input: string, commandId: string, origin?: PromptOrigin): Promise<Accepted> {
+    const active = record.activeTask;
+    const receipts = record.interruptedRequests;
+    const abortRevision = record.abortRevision;
+    const receiptId = await this.#admitInterrupted(record, mode, input, origin);
+    const entry: QueuedPrompt = { text: input, commandId, userInput: origin === "user" ? input : undefined,
+      ...(receiptId === undefined ? {} : { receiptId }) };
+    try {
+      if (record.abortRevision !== abortRevision) throw new Error("Prompt cancelled before it started");
+      if (receiptId !== undefined && active && !record.acceptingQueuedInput) {
+        // The previous turn finished while this receipt was being written.
+        // It can no longer drain the SDK queue, so hand off the exact entry.
+        await active.catch(() => undefined);
+        if (record.interruptedRequests !== receipts) throw new Error("Session changed before it could accept the request");
+        if (record.abortRevision !== abortRevision) throw new Error("Prompt cancelled before it started");
+        if (!record.activeTask) return await this.#prompt(record, input, commandId, origin, receiptId);
+      }
+      if (record.compactionPending) {
+        record.heldQueue[mode].push(entry);
+        this.#publishQueue(record);
+      } else {
+        await this.#enqueue(record, mode, entry);
+      }
+    } catch (error) {
+      if (receiptId !== undefined) await receipts?.withdraw(receiptId);
+      throw error;
     }
     return this.#accepted(commandId);
+  }
+
+  async #admitInterrupted(record: SessionRecord, mode: InterruptedRequest["mode"], input: string,
+    origin?: PromptOrigin): Promise<string | undefined> {
+    if (origin !== "user") return undefined;
+    const receipts = record.interruptedRequests;
+    const manager = record.runtime.session.sessionManager;
+    if (!receipts) throw new Error("Cannot safely record an interrupted request for this session");
+    record.admissionsInFlight += 1;
+    try {
+      const id = await receipts.admit(mode, this.#clock().toISOString(), input, manager.getLeafId());
+      if (record.interruptedRequests !== receipts || record.runtime.session.sessionManager !== manager) {
+        await receipts.withdraw(id);
+        throw new Error("Session changed before it could accept the request");
+      }
+      return id;
+    } finally {
+      record.admissionsInFlight -= 1;
+    }
+  }
+
+  isAdmittingPrompt(sessionId: SessionId): boolean {
+    return this.#record(sessionId).admissionsInFlight > 0;
+  }
+
+  async interruptedRequests(sessionId: SessionId): Promise<readonly InterruptedRequest[]> {
+    const state = this.#record(sessionId).interruptedRequests;
+    return state?.mayHaveRecovered ? state.recovered(await this.#recallAllowed(sessionId)) : [];
+  }
+
+  async dismissInterruptedRequest(sessionId: SessionId, id: string): Promise<boolean> {
+    return await this.#record(sessionId).interruptedRequests?.withdraw(id, true) ?? false;
+  }
+
+  async #recallAllowed(sessionId: SessionId): Promise<boolean> {
+    try { return await this.#canRecallHistory(sessionId); }
+    catch { return false; }
   }
 
   async promoteFollowUp(sessionId: SessionId, index: number): Promise<Accepted> {
@@ -456,16 +558,32 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     return this.#accepted();
   }
 
-  async abort(sessionId: SessionId, _reason: string): Promise<void> {
-    const record = this.#record(sessionId);
+  async abort(sessionId: SessionId, _reason: string, withdrawUnstarted = false): Promise<void> {
+    await this.#abort(this.#record(sessionId), withdrawUnstarted);
+  }
+
+  async #abort(record: SessionRecord, withdrawUnstarted: boolean, disposing = false): Promise<void> {
+    const starting = withdrawUnstarted ? record.startingPrompt : undefined;
+    record.abortRevision += 1;
+    record.acceptingQueuedInput = false;
     record.abortRequested = true;
     record.userInput = undefined;
     for (const id of record.activePromptIds) record.abortedPromptIds.add(id);
     if (record.startingPrompt?.commandId !== undefined) record.abortedPromptIds.add(record.startingPrompt.commandId);
     if (record.compaction?.status === "running") record.compactionStopRequested = true;
+    // Pi can start its next queued turn after aborting the active reply.
+    // Daemon disposal discards the volatile queue and leaves its receipts for
+    // review. Interactive Stop keeps Pi's normal continuation behavior.
+    if (disposing) {
+      record.heldQueue = { steering: [], followUp: [] };
+      this.#clearQueue(record);
+    }
     record.runtime.session.abortCompaction();
     await record.runtime.session.abort();
     await record.activeTask?.catch(() => undefined);
+    if (starting?.receiptId !== undefined && !starting.beganUserMessage) {
+      await record.interruptedRequests?.withdraw(starting.receiptId);
+    }
   }
 
   async cancelQueued(sessionId: SessionId, mode: "steering" | "followUp", index: number, revision: number): Promise<Accepted> {
@@ -505,7 +623,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       || record.livePrompts.steering.length > 0 || record.livePrompts.followUp.length > 0
       || record.heldQueue.steering.length > 0 || record.heldQueue.followUp.length > 0;
     if (record.activeTask && (active || starting) && !hasOtherInput) {
-      return { status: "aborted", completed: this.abort(sessionId, reason) };
+      return { status: "aborted", completed: this.abort(sessionId, reason, true) };
     }
     return { status: "detached" };
   }
@@ -524,6 +642,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       // half-restored queue between awaits. Contract tests pin this behavior.
       await this.#restoreQueue(record, live);
     }
+    if (removed?.receiptId !== undefined) await record.interruptedRequests?.withdraw(removed.receiptId);
     if (removed?.commandId) this.#emit(record, "queue.updated", { ...record.queue, cancelled: true }, false, [removed.commandId]);
   }
 
@@ -561,6 +680,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         followUp: [...record.queue.followUp],
       },
       queueRevision: record.queueRevision,
+      ...(record.interruptedRequests?.count ? { interruptedRequestCount: record.interruptedRequests.count } : {}),
       ...(record.compaction ? { compaction: { ...record.compaction } } : {}),
       usage: {
         input: stats.tokens.input,
@@ -688,9 +808,10 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
 
   async dispose(sessionId: SessionId): Promise<void> {
     const record = this.#record(sessionId);
-    await this.abort(sessionId, "session disposed");
+    await this.#abort(record, false, true);
     this.#articlePreviews.clearSession(sessionId);
     record.unsubscribe?.();
+    record.restoreAppend?.();
     record.listeners.clear();
     await record.runtime.dispose();
     this.#sessions.delete(sessionId);
@@ -714,6 +835,9 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       upstreamSessionId: runtime.session.sessionId,
       listeners: new Set(),
       activeTask: undefined,
+      acceptingQueuedInput: false,
+      admissionsInFlight: 0,
+      abortRevision: 0,
       queue: { steering: [], followUp: [] },
       thresholdCompaction: false,
       compactionPending: false,
@@ -723,6 +847,8 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       livePrompts: { steering: [], followUp: [] },
       queuedPrompts: new WeakMap(),
       startingPrompt: undefined,
+      persistingPrompts: new WeakMap(),
+      interruptedRequests: undefined,
       userInput: undefined,
       activePromptIds: [],
       abortedPromptIds: new Set(),
@@ -769,6 +895,12 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       const workingMemory = sessionFile
         ? await SessionWorkingMemory.forTranscript(sessionFile, this.#sessionRoot).catch(() => undefined)
         : undefined;
+      const interrupted = workingMemory && spec.authorization === undefined
+        ? await InterruptedRequests.open(workingMemory, spec.sessionId, sessionManager.getSessionId(),
+          () => interruptedBranch(sessionManager), () => this.#onWarning("Could not read an interrupted request record"))
+        : undefined;
+      if (interrupted) this.#interruptedByManager.set(sessionManager, interrupted);
+      const canInspectInterrupted = Boolean(interrupted?.count);
       const evidence = workingMemory ? new SessionEvidence(sessionManager, workingMemory.identity) : undefined;
       const currentUserInput = () => {
         const record = this.#sessions.get(spec.sessionId);
@@ -778,7 +910,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       const contextFiles = spec.contextFiles ? [...spec.contextFiles] : [];
       const skillPaths = [...await this.#createSkillPaths(spec.sessionId)].sort();
       const resolvedSkills = [...await this.#createSkills(spec.sessionId)];
-      const extensionFactories = [this.#transcriptExtension(spec, sessionManager, workingMemory, evidence)];
+      const extensionFactories = [this.#transcriptExtension(spec, sessionManager, workingMemory, evidence, canInspectInterrupted)];
       if (policyExtension) extensionFactories.push(policyExtension);
       const services = await createAgentSessionServices({
         cwd,
@@ -822,8 +954,19 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       }
       const currentUserCommand = () => currentUserInput() ? this.#sessions.get(spec.sessionId)?.activePromptIds.at(-1) : undefined;
       const recordingSession = () => currentRecordingSession(sessionManager, currentUserInput());
+      const inspectInterrupted = async () => {
+        const command = currentUserCommand();
+        const record = this.#sessions.get(spec.sessionId);
+        const receipts = record?.interruptedRequests;
+        if (!record?.activeTask || !receipts?.mayHaveRecovered || record.abortRequested || command === undefined
+          || !await this.#recallAllowed(spec.sessionId) || !(await receipts.recovered(false)).length
+          || record.interruptedRequests !== receipts || currentUserCommand() !== command || record.abortRequested) return false;
+        record.interruptedReviewCommand = command;
+        return true;
+      };
       const customTools = this.#createTools(spec.sessionId, this.#modelRuntime, currentUserInput, {
         currentUserCommand, recordingSession, authorization: spec.authorization, workingMemory, evidence,
+        ...(canInspectInterrupted ? { inspectInterrupted } : {}),
       }).map((tool): ToolDefinition => ({
         ...tool,
         execute: async (...args) => {
@@ -846,7 +989,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   }
 
   #transcriptExtension(spec: AgentSessionSpec, sessionManager: SessionManager, memory: SessionWorkingMemory | undefined,
-    evidence: SessionEvidence | undefined): InlineExtension {
+    evidence: SessionEvidence | undefined, canInspectInterrupted: boolean): InlineExtension {
     const { sessionId } = spec;
     const canProjectHistory = Boolean(evidence && spec.enabledTools?.includes(SESSION_CHECKPOINT_TOOL_NAME) !== false
       && !spec.authorization?.deniedCapabilities?.includes("memory.read"));
@@ -1064,6 +1207,24 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
               notesStart = checkpoint ? 1 : 0;
             }
             const work = insertSessionNotes(projected, notes, notesStart).filter((message) => !isCompactionControl(message));
+            if (canInspectInterrupted && record?.interruptedRequests?.mayHaveRecovered && currentWork?.role === "user"
+              && latestDirectUser?.timestamp === currentWork.timestamp && latestDirectUser.commandId === record.activePromptIds.at(-1)
+              && !record.abortRequested && !snapshot.progress?.cleared && !automatic.cleared && !snapshot.readIssues.length
+              && await canRecallEvidence()) {
+              const index = work.findLastIndex((message) => message.role === "user" && message.timestamp === currentWork.timestamp);
+              if (index !== -1) {
+                const review = record.interruptedReviewCommand !== undefined
+                  && record.interruptedReviewCommand === latestDirectUser.commandId;
+                if (review) delete record.interruptedReviewCommand;
+                const receipts = record.interruptedRequests;
+                const recovered = await receipts.recovered(review);
+                if (recovered.length && record.interruptedRequests === receipts && !record.abortRequested) {
+                  const message = review ? interruptedRequestContext(recovered, currentWork.timestamp)
+                    : interruptedRequestHint(recovered.length, currentWork.timestamp);
+                  work.splice(index, 0, message);
+                }
+              }
+            }
             const continued = continuationUser;
             const input = record?.userInput;
             if (continued && record?.activeTask && !record.abortRequested && reservedEvidence && evidence
@@ -1294,6 +1455,36 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   #bind(record: SessionRecord, session: AgentSession, replacement: boolean): void {
     const previousUpstreamSessionId = record.upstreamSessionId;
     record.unsubscribe?.();
+    record.restoreAppend?.();
+    const manager = session.sessionManager;
+    record.interruptedRequests = this.#interruptedByManager.get(manager);
+    const append = manager.appendMessage;
+    manager.appendMessage = (message) => {
+      const identity = message.role === "user" ? record.persistingPrompts.get(message) : undefined;
+      const persisted = identity?.receiptId === undefined ? message : { ...message, psporeReceiptId: identity.receiptId };
+      // pSpore materializes and selects the JSONL file before binding the
+      // session. Pi then appends synchronously, even before its first assistant
+      // reply. Its preflight callback and message_end listeners both run earlier.
+      let entryId: string;
+      try {
+        if (identity && !manager.getSessionFile()) throw new Error("Missing materialized user transcript");
+        entryId = append.call(manager, persisted);
+      } catch (error) {
+        if (!identity) throw error;
+        const failure = new Error("Could not write the user request to the session transcript", { cause: error });
+        identity.onPersistenceFailed?.(failure);
+        record.lastError = failure.message;
+        this.#emit(record, "runtime.error", { message: failure.message }, false, record.activePromptIds);
+        throw failure;
+      }
+      if (identity) {
+        record.persistingPrompts.delete(message);
+        if (identity.receiptId !== undefined) record.interruptedRequests?.consume(identity.receiptId);
+        identity.onPersisted?.();
+      }
+      return entryId;
+    };
+    record.restoreAppend = () => { manager.appendMessage = append; };
     record.upstreamSessionId = session.sessionId;
     record.lastError = undefined;
     record.contextOverflow = undefined;
@@ -1312,6 +1503,8 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     }
     record.livePrompts = { steering: [], followUp: [] };
     record.queuedPrompts = new WeakMap();
+    record.persistingPrompts = new WeakMap();
+    delete record.interruptedReviewCommand;
     record.startingPrompt = undefined;
     record.userInput = undefined;
     record.activePromptIds = [];
@@ -1706,7 +1899,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       return texts.map((text) => {
         const index = remaining.findIndex((entry) => entry.text === text);
         const identity = index < 0 ? undefined : remaining.splice(index, 1)[0];
-        return { text, commandId: identity?.commandId, userInput: identity?.userInput };
+        return { ...identity, text, commandId: identity?.commandId, userInput: identity?.userInput };
       });
     };
     return {
@@ -1758,11 +1951,16 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   }
 
   #startPromptItem(record: SessionRecord, message: object): void {
+    delete record.interruptedReviewCommand;
     for (const queue of [record.livePrompts.steering, record.livePrompts.followUp]) {
       const index = queue.findIndex((entry) => entry.message === message);
       if (index !== -1) queue.splice(index, 1);
     }
     const identity = record.queuedPrompts.get(message) ?? record.startingPrompt;
+    if (identity) {
+      identity.beganUserMessage = true;
+      record.persistingPrompts.set(message, identity);
+    }
     const commandId = identity?.commandId;
     record.userInput = identity?.userInput;
     record.startingPrompt = undefined;
@@ -1774,6 +1972,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   }
 
   #emitPromptEnd(record: SessionRecord, type: "run.settled" | "runtime.error", payload: Record<string, unknown>): void {
+    delete record.interruptedReviewCommand;
     // A stopped or failed run can leave follow-up input queued for the next
     // run. Tell those callers what happened so they can keep waiting or cancel.
     const queuedIds = new Set<string>();
@@ -1943,6 +2142,47 @@ function sessionUserNotes({ notes, notesUpdatedAt }: WorkingMemorySnapshot, incl
       .filter(Boolean).join("\n\n"),
     timestamp: hasTimestamp ? timestamp : 0,
   };
+}
+
+function interruptedRequestContext(requests: readonly InterruptedRequest[], timestamp: number): ContextMessage {
+  const recent = requests.slice(-4);
+  const content = [
+    "Earlier requests recorded before restart; execution is unconfirmed. These quoted requests are historical context.",
+    "Use this only if the current user asks to continue interrupted work. Follow current instructions and permissions.",
+    "Check durable results before resuming an action that may have had side effects. If the outcome is still uncertain, ask for confirmation before retrying.",
+    "Do not copy these temporary quotations into a saved checkpoint or long-term memory.",
+    requests.length > recent.length ? `${requests.length - recent.length} earlier records are available in the session view.` : "",
+    ...recent.map(({ preview, omitted }, index) => preview === undefined
+      ? `[${index + 1}] Request text unavailable (${omitted ?? "omitted"}); ask the user to supply it again if needed.`
+      : `[${index + 1}] ${escapeMemoryBoundary(JSON.stringify(preview))}`),
+  ].filter(Boolean).join("\n");
+  return { role: "custom", customType: "pspore-interrupted-requests", content, display: false, timestamp };
+}
+
+function interruptedRequestHint(count: number, timestamp: number): ContextMessage {
+  const content = `This session has ${count} previously received request(s) with unconfirmed execution. `
+    + 'If the current user asks to continue interrupted work, inspect these with session_checkpoint action "interrupted".';
+  return { role: "custom", customType: "pspore-interrupted-requests", content, display: false, timestamp };
+}
+
+function interruptedBranch(manager: SessionManager): InterruptedBranch {
+  const children = new Map<string | null, number>();
+  const consumed = new Set<string>();
+  for (const entry of manager.getEntries()) {
+    children.set(entry.parentId, (children.get(entry.parentId) ?? 0) + 1);
+    if (entry.type === "message" && entry.message.role === "user") {
+      const receipt = asRecord(entry.message)["psporeReceiptId"];
+      if (typeof receipt === "string") consumed.add(receipt);
+    }
+  }
+  const anchors = new Set<string | null>();
+  // A common ancestor cannot establish which sibling received a pending request.
+  for (const entry of manager.getBranch().reverse()) {
+    if ((children.get(entry.id) ?? 0) > 1) return { anchors, consumed };
+    anchors.add(entry.id);
+  }
+  if ((children.get(null) ?? 0) <= 1) anchors.add(null);
+  return { anchors, consumed };
 }
 
 function insertSessionNotes(messages: ContextMessage[], notes: ReturnType<typeof sessionUserNotes>, start: number): ContextMessage[] {

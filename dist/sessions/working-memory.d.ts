@@ -42,6 +42,11 @@ export declare class SessionWorkingMemory {
     /** Tie memory to the canonical transcript, including each incarnation of main. */
     static forTranscript(sessionFile: string, sessionsRoot: string): Promise<SessionWorkingMemory>;
     initializeNotes(): Promise<void>;
+    readInterruptedRequests(): Promise<{
+        text: string;
+        revision: string;
+    } | undefined>;
+    writeInterruptedRequests(content: string, expectedRevision: string | null): Promise<void>;
     load(): Promise<WorkingMemorySnapshot>;
     readProgress(includeCapacity?: boolean): Promise<SessionProgress>;
     replaceProgress(expectedRevision: string, text: string, signal?: AbortSignal): Promise<SessionProgress>;

@@ -129,15 +129,17 @@ export class PolicyEngine {
                 };
             case "session_checkpoint": {
                 const recalling = input["action"] === "recall";
-                const reading = input["action"] === "read" || recalling;
+                const interrupted = input["action"] === "interrupted";
+                const reading = input["action"] === "read" || recalling || interrupted;
                 return {
                     capability: reading ? "memory.read" : "memory.write",
                     canonicalTarget: `session:${request.sessionId}`,
-                    summary: recalling ? "Read original messages in the current session"
-                        : reading ? "Read the current session checkpoint"
-                            : input["action"] === "append" ? "Append a fact to the current session checkpoint"
-                                : input["action"] === "replace_facts" ? "Replace confirmed facts in the current session"
-                                    : input["action"] === "clear" ? "Clear progress and facts in the current session" : "Replace the current session checkpoint",
+                    summary: interrupted ? "Review received requests with unconfirmed execution in the current session"
+                        : recalling ? "Read original messages in the current session"
+                            : reading ? "Read the current session checkpoint"
+                                : input["action"] === "append" ? "Append a fact to the current session checkpoint"
+                                    : input["action"] === "replace_facts" ? "Replace confirmed facts in the current session"
+                                        : input["action"] === "clear" ? "Clear progress and facts in the current session" : "Replace the current session checkpoint",
                     riskReasons: [],
                 };
             }

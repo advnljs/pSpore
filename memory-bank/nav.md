@@ -1,5 +1,11 @@
 # Project Navigation
 
+## 后台中断时待核对的用户请求
+
+- `src/sessions/interrupted-requests.ts` 管理每会话有界收件记录。`src/pi/pi-runtime-adapter.ts` 负责入队、转录消费、恢复与按需回查。
+- `p-spore session interrupted <会话ID>` 列出可见记录。`p-spore session dismiss <会话ID> <请求ID>` 撤回一条。桌面入口位于原会话的消息队列。
+- `scripts/context-queue-smoke.mjs` 提供恢复交互验证。用合成会话在 1920×1080 下检查提示、隔离、撤回与更正。
+
 - 单条会话/全局事实保存工具 `memory_remember` 与全局修订工具 `memory_curate` 定义在 `src/memory/memory-tools.ts`。权限、实际写入与活动显示共用 `src/memory/remember-intent.ts` 识别目的地。跨会话继承与真实工具协议的集成回归位于 `test/integration/memory-curate.test.ts`。
 
 `p-spore session source REF` 离线定位 MEMORY.md 中的实际保存会话和行号，入口为 `src/sessions/memory-source.ts`，跨会话写入及重启回查见 `test/integration/memory-curate.test.ts`。

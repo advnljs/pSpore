@@ -1,6 +1,6 @@
 import { type Model } from "@earendil-works/pi-ai";
 import { ModelRuntime, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import type { Accepted, AgentHandle, AgentRuntimePort, AgentSessionSpec, ModelRef, ResumeSessionSpec, PromptCancellation, ArticleDraftView, RuntimeEvent, RuntimeMessage, SessionId, SessionMetadata, ToolGate, TranscriptMessageSlice, TranscriptPage, PromptOrigin } from "../domain/runtime.js";
+import type { Accepted, AgentHandle, AgentRuntimePort, AgentSessionSpec, ModelRef, ResumeSessionSpec, InterruptedRequest, PromptCancellation, ArticleDraftView, RuntimeEvent, RuntimeMessage, SessionId, SessionMetadata, ToolGate, TranscriptMessageSlice, TranscriptPage, PromptOrigin } from "../domain/runtime.js";
 import type { ArticleWriterModels } from "../articles/writer.js";
 import type { AutoCompactionConfig } from "../config/config.js";
 import type { SessionSkill } from "../plugins/types.js";
@@ -14,6 +14,7 @@ export interface PiSessionToolContext {
     authorization: AgentSessionSpec["authorization"];
     workingMemory: SessionWorkingMemory | undefined;
     evidence: SessionEvidence | undefined;
+    inspectInterrupted?: () => Promise<boolean>;
 }
 export interface PiRuntimeAdapterOptions {
     agentDir: string;
@@ -50,8 +51,11 @@ export declare class PiRuntimeAdapter implements AgentRuntimePort {
     prompt(sessionId: SessionId, input: string, commandId?: string, origin?: PromptOrigin): Promise<Accepted>;
     steer(sessionId: SessionId, input: string, commandId?: string, origin?: PromptOrigin): Promise<Accepted>;
     followUp(sessionId: SessionId, input: string, commandId?: string, origin?: PromptOrigin): Promise<Accepted>;
+    isAdmittingPrompt(sessionId: SessionId): boolean;
+    interruptedRequests(sessionId: SessionId): Promise<readonly InterruptedRequest[]>;
+    dismissInterruptedRequest(sessionId: SessionId, id: string): Promise<boolean>;
     promoteFollowUp(sessionId: SessionId, index: number): Promise<Accepted>;
-    abort(sessionId: SessionId, _reason: string): Promise<void>;
+    abort(sessionId: SessionId, _reason: string, withdrawUnstarted?: boolean): Promise<void>;
     cancelQueued(sessionId: SessionId, mode: "steering" | "followUp", index: number, revision: number): Promise<Accepted>;
     cancelPrompt(sessionId: SessionId, commandId: string, reason: string): Promise<PromptCancellation>;
     compact(sessionId: SessionId, instructions?: string): Promise<void>;

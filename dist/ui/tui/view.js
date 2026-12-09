@@ -325,6 +325,11 @@ function renderTranscriptWindow(state, width, color, animationFrame, rows, offse
     if (streaming)
         tail.push(...renderMessage({ role: "assistant(streaming)", text: streaming }, width, color));
     const childSelected = Object.values(state.kernel.agents).some((agent) => agent.sessionId === state.selectedSessionId);
+    if (!childSelected && selected?.interruptedRequestCount) {
+        const command = `session interrupted ${selected.sessionId}`;
+        const status = `${selected.interruptedRequestCount} received requests with unconfirmed execution · ${command}`;
+        tail.push(...wrapTextWithAnsi(paint(status, "honey", color), Math.max(1, width)));
+    }
     const queued = childSelected ? [] : (selected?.queue.followUp ?? []);
     if (queued.length > 0) {
         tail.push("", paint("QUEUED MESSAGES", "section", color));

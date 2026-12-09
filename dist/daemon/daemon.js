@@ -239,7 +239,9 @@ export class PsporeDaemon {
                     })] : []),
                 ...createArticleTools(sessionId, articles, models),
                 ...createMemoryTools(sessionId, memory, context?.recordingSession, context?.workingMemory),
-                ...(!context || context.workingMemory ? [createSessionCheckpointTool(context?.workingMemory, context?.evidence)] : []),
+                ...(!context || context.workingMemory ? [
+                    createSessionCheckpointTool(context?.workingMemory, context?.evidence, context?.inspectInterrupted),
+                ] : []),
                 ...createNotificationTools(sessionId, notifications),
                 ...createAutomationTools(automationControl),
                 ...createAgentTools(sessionId, agentControl),

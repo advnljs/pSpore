@@ -161,6 +161,13 @@ export type DesktopCommand = {
     from?: number;
     limit?: number;
 } | {
+    action: "session.interrupted";
+    sessionId: string;
+} | {
+    action: "session.interrupted.dismiss";
+    sessionId: string;
+    id: string;
+} | {
     action: "session.message";
     sessionId: string;
     id?: string;

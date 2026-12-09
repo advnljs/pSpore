@@ -299,6 +299,10 @@ const articles = new ArticlePanel({
 const compactionPanel = new CompactionPanel(byId("compaction-panel"));
 let queueSignature = "";
 let pendingQueueSession;
+let interruptedKey = "";
+let interruptedRequest = 0;
+let interruptedDetailsLoaded = false;
+let interruptedItems = [];
 const unsubscribe = window.pspore.subscribe((frame) => {
     if (frame.kind === "event")
         articles.onEvent(frame.event);
@@ -562,7 +566,11 @@ function bindStaticActions() {
             // Theme remains active for this session when local persistence is unavailable.
         }
     });
-    elements.refresh.addEventListener("click", () => void refreshSideData());
+    elements.refresh.addEventListener("click", () => {
+        interruptedKey = "";
+        render();
+        void refreshSideData();
+    });
     elements.newSession.addEventListener("click", () => {
         void perform(t("新建会话"), { action: "session.create" }, (result) => {
             if (!isSessionView(result))
@@ -2213,7 +2221,29 @@ function textFingerprint(value) {
 function renderMessageQueue(snapshot, session) {
     const direct = session?.queue.steering ?? [];
     const queued = session?.queue.followUp ?? [];
-    const signature = JSON.stringify([snapshot.selectedSessionId, direct, queued, session?.queueRevision, snapshot.stableConnection.phase, pendingQueueSession]);
+    const knownInterruptedCount = session?.interruptedRequestCount ?? 0;
+    const key = knownInterruptedCount && session && snapshot.connection.phase === "connected"
+        ? JSON.stringify([snapshot.connection.instanceId, session.sessionId, knownInterruptedCount]) : "";
+    if (key !== interruptedKey) {
+        interruptedKey = key;
+        const request = ++interruptedRequest;
+        interruptedDetailsLoaded = false;
+        interruptedItems = [];
+        if (key && session) {
+            void window.pspore.dispatch({ action: "session.interrupted", sessionId: session.sessionId }).then((result) => {
+                if (request !== interruptedRequest || !isRecord(result) || !Array.isArray(result["interruptedRequests"]))
+                    return;
+                interruptedDetailsLoaded = true;
+                interruptedItems = result["interruptedRequests"].filter(isInterruptedRequest);
+                render();
+            }).catch(() => {
+                // The count remains visible when the daemon disconnects mid-request.
+            });
+        }
+    }
+    const interruptedCount = interruptedDetailsLoaded ? interruptedItems.length : knownInterruptedCount;
+    const signature = JSON.stringify([snapshot.selectedSessionId, direct, queued, session?.queueRevision, snapshot.stableConnection.phase,
+        pendingQueueSession, interruptedCount, interruptedItems]);
     if (queueSignature === signature)
         return;
     queueSignature = signature;
@@ -2236,8 +2266,8 @@ function renderMessageQueue(snapshot, session) {
         button.setAttribute("aria-label", t("取消第 {number} 条{kind}", { number: index + 1, kind: mode === "steering" ? t("直接发送消息") : t("排队消息") }));
         return button;
     };
-    elements.messageQueue.hidden = direct.length + queued.length === 0;
-    if (direct.length + queued.length === 0) {
+    elements.messageQueue.hidden = direct.length + queued.length + interruptedCount === 0;
+    if (elements.messageQueue.hidden) {
         elements.messageQueue.replaceChildren();
         if (hadQueueFocus)
             elements.composerInput.focus();
@@ -2278,10 +2308,44 @@ function renderMessageQueue(snapshot, session) {
         row.append(state, copy, actions);
         return row;
     });
-    elements.messageQueue.replaceChildren(...directNodes, ...queuedNodes);
+    const interruptedNodes = interruptedItems.map(({ id, preview }) => {
+        const row = element("article", "queue-message");
+        row.dataset["queueMode"] = "interrupted";
+        const state = element("span");
+        state.textContent = t("已接收，执行未确认");
+        const copy = element("p");
+        copy.textContent = preview ?? t("原文不可用，需要时请重新提供请求");
+        copy.title = copy.textContent;
+        const dismiss = actionButton(t("撤回"), "ghost-button queue-cancel", () => {
+            const sessionId = snapshot.selectedSessionId;
+            if (pendingQueueSession || !sessionId)
+                return;
+            pendingQueueSession = sessionId;
+            void perform(t("撤回中断的请求"), { action: "session.interrupted.dismiss", sessionId, id }).finally(() => {
+                pendingQueueSession = undefined;
+                render();
+            });
+        });
+        dismiss.disabled = disabled;
+        const actions = element("div", "queue-actions");
+        actions.append(dismiss);
+        row.append(state, copy, actions);
+        return row;
+    });
+    if (interruptedCount && !interruptedNodes.length) {
+        const item = element("article", "queue-message");
+        item.textContent = t("{count} 条已接收的请求执行未确认", { count: interruptedCount });
+        interruptedNodes.push(item);
+    }
+    elements.messageQueue.replaceChildren(...interruptedNodes, ...directNodes, ...queuedNodes);
     if (hadQueueFocus) {
         (elements.messageQueue.querySelector("button:not(:disabled)") ?? elements.composerInput).focus();
     }
+}
+function isInterruptedRequest(value) {
+    return isRecord(value) && typeof value["id"] === "string" && typeof value["receivedAt"] === "string"
+        && (value["mode"] === "prompt" || value["mode"] === "steering" || value["mode"] === "followUp")
+        && (value["preview"] === undefined || typeof value["preview"] === "string");
 }
 /**
  * What a first conversation should look like: each one runs real tools, comes

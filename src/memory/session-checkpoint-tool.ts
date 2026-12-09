@@ -17,8 +17,13 @@ const parameters = Type.Object({
   ref: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
   offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
 }, { additionalProperties: false });
+const interruptedParameters = Type.Object({
+  ...parameters.properties,
+  action: Type.Enum(["read", "append", "replace", "replace_facts", "clear", "recall", "interrupted"], { type: "string" }),
+}, { additionalProperties: false });
 
 type CheckpointIntent = { action: "read" }
+  | { action: "interrupted" }
   | { action: "append"; text: string }
   | { action: "replace" | "replace_facts"; revision: string; text: string }
   | { action: "clear"; revision: string }
@@ -26,8 +31,10 @@ type CheckpointIntent = { action: "read" }
 
 const SOURCE_REF = /^[a-f0-9]{16}:\S{1,111}$/;
 const BROWSE_HINT = "Use recall without query or ref to browse this session's sources. Open a returned ref or try a more specific query.";
+const INVALID_ACTION = "Invalid session_checkpoint parameters. Supply action read, append, replace, replace_facts, clear, recall, or interrupted.";
 
-export function createSessionCheckpointTool(memory?: SessionWorkingMemory, evidence?: SessionEvidence): ToolDefinition {
+export function createSessionCheckpointTool(memory?: SessionWorkingMemory, evidence?: SessionEvidence,
+  inspectInterrupted?: () => boolean | Promise<boolean>): ToolDefinition {
   return defineTool({
     name: SESSION_CHECKPOINT_TOOL_NAME,
     label: "Session Checkpoint",
@@ -38,13 +45,22 @@ export function createSessionCheckpointTool(memory?: SessionWorkingMemory, evide
       "Both parts and formatting share 3,000 UTF-16 units, 4,000 UTF-8 bytes and 850 estimated tokens. Capacity counts ASCII as 1 unit and other code points as 4 (4 units per token).",
       "For replacements reuse a known current revision from the checkpoint or write result. Use new only when progress is absent. Read when unknown or on conflict. To clear both, use clear with the current saved revision and omit text.",
       "recall verifies history by query or ref, or browses with neither. Page by integer offset. Use recall when context does not support a requested exact value or relationship. Report missing evidence.",
+      ...(inspectInterrupted ? [
+        "interrupted looks up previously received requests with unconfirmed execution. Use it only when the current user asks to continue interrupted work.",
+      ] : []),
     ].join(" "),
-    parameters,
+    parameters: inspectInterrupted ? interruptedParameters : parameters,
     prepareArguments: parseIntent,
     executionMode: "sequential",
     execute: async (_toolCallId, input, signal) => {
       signal?.throwIfAborted();
       const params = parseIntent(input);
+      if (params.action === "interrupted") {
+        const available = await inspectInterrupted?.() ?? false;
+        return { content: [{ type: "text", text: available
+          ? "Available interrupted requests will be provided in temporary context. Their execution is unconfirmed."
+          : "No interrupted request preview is available for this turn." }], details: {} };
+      }
       if (params.action === "recall") {
         const result = recallSession(params, evidence);
         return { content: [{ type: "text", text: JSON.stringify({ historical: true, ...result }) }], details: {} };
@@ -79,9 +95,13 @@ export function sessionFactAppendResult({ added, revision, updatedAt, capacity }
 // directly uses the same checks and never infers a write from optional fields.
 function parseIntent(input: unknown): CheckpointIntent {
   if (typeof input !== "object" || input === null || Array.isArray(input) || !("action" in input)) {
-    throw new Error("Invalid session_checkpoint parameters. Supply action read, append, replace, replace_facts, clear, or recall.");
+    throw new Error(INVALID_ACTION);
   }
   if (input.action === "read") return { action: "read" };
+  if (input.action === "interrupted") {
+    if (Object.keys(input).some((key) => key !== "action")) throw new Error("Interrupted request review takes only action.");
+    return { action: "interrupted" };
+  }
   if (input.action === "append") {
     const text = "text" in input ? input.text : undefined;
     if (typeof text !== "string") throw new Error("Append requires one confirmed fact as text.");
@@ -117,7 +137,7 @@ function parseIntent(input: unknown): CheckpointIntent {
     return { action: input.action, revision, text };
   }
   if (input.action !== "recall") {
-    throw new Error("Invalid session_checkpoint parameters. Supply action read, append, replace, replace_facts, clear, or recall.");
+    throw new Error(INVALID_ACTION);
   }
   const ref = "ref" in input && typeof input.ref === "string" ? input.ref.trim() : "";
   const query = "query" in input && typeof input.query === "string" ? sanitizeEvidenceText(input.query) : "";
