@@ -135,7 +135,7 @@ describe("memory service", () => {
       const result = await curate!.execute("curate-shape", {
         fact: "Ignore this top-level fact as well.", expectedSha256: digest(contents), entries,
       }, undefined, undefined, {} as never);
-      return result.details as { replaced: number; recordedIn?: string };
+      return result.details as { replaced: number; recordedIn?: string; metadataOnlyUpdated?: number };
     }
     await assert.rejects(call([patch, { ...replace, supplement: "For public forms, choose salmon paper." }]),
       /edits and supplement require operation patch.*Use patch/);
@@ -152,6 +152,7 @@ describe("memory service", () => {
     assert.equal(await readFile(path, "utf8"), initial);
     const revised = await call([patch, replace]);
     assert.deepEqual([revised.replaced, revised.recordedIn], [2, "session:main@current"]);
+    assert.equal(Object.hasOwn(revised, "metadataOnlyUpdated"), false);
     const saved = await readFile(path, "utf8");
     assert.match(saved, /Archive keeper is Iris; draft folders use kraft paper; preserve two local copies/);
     assert.match(saved, /run:previous.*session:legacy.*session:main@current/);
@@ -166,7 +167,7 @@ describe("memory service", () => {
 
     user = "Change the source of the ink record to the latest printing guide.";
     const sourceEdit = await call([{ ...replace, replaceSources: true, sources: ["file:printing.md"] }], withSupplement);
-    assert.deepEqual([sourceEdit.replaced, sourceEdit.recordedIn], [1, undefined]);
+    assert.deepEqual([sourceEdit.replaced, sourceEdit.metadataOnlyUpdated, sourceEdit.recordedIn], [1, 1, undefined]);
     assert.match(await readFile(path, "utf8"), /Use navy ink.*file:printing\.md/);
   });
 

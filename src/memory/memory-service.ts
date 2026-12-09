@@ -149,6 +149,7 @@ export class MemoryService {
         });
       }
       return { path, previousSha256, sha256: sha256(content), added: update.added, replaced: update.replaced, removed: update.removed,
+        ...(update.metadataOnlyUpdated ? { metadataOnlyUpdated: update.metadataOnlyUpdated } : {}),
         ...(verifyFact && recordedIn && (update.added || update.replacedFact) ? { recordedIn } : {}) };
     });
   }
@@ -252,6 +253,7 @@ async function curateEntries(current: string, entries: readonly CuratedEntry[], 
   const additions: SourcedFact[] = [];
   const changedFacts: string[] = [];
   let replaced = 0;
+  let metadataOnlyUpdated = 0;
   let removed = 0;
   let replacedFact = false;
   for (const [index, entry] of entries.entries()) {
@@ -317,7 +319,10 @@ async function curateEntries(current: string, entries: readonly CuratedEntry[], 
       const sources = validateMemorySources(references);
       const content = formatEntry(fact, sources, id, target.eol) + target.finalEol;
       edits.set(id, { target, content });
-      if (current.slice(target.start, target.end) !== content) replaced += 1;
+      if (current.slice(target.start, target.end) !== content) {
+        replaced += 1;
+        if (!changed) metadataOnlyUpdated += 1;
+      }
       if (changed) replacedFact = true;
       if (normalizeFactForDedup(fact) !== normalizeFactForDedup(target.fact)) changedFacts.push(fact);
     }
@@ -357,7 +362,7 @@ async function curateEntries(current: string, entries: readonly CuratedEntry[], 
     const heading = updated.insertionPoint === undefined ? `## Entries${eol}${eol}` : "";
     content = prefix + spacing + heading + additionsText.join(eol) + eol + (suffix ? eol + suffix : "");
   }
-  return { content, added: additionsText.length, replaced, removed, replacedFact };
+  return { content, added: additionsText.length, replaced, removed, replacedFact, metadataOnlyUpdated };
 }
 
 function curationRejected(issues: readonly string[]): Error {

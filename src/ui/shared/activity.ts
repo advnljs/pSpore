@@ -319,7 +319,7 @@ function toolResultSummary(toolName: string, result: unknown, failed: boolean): 
   if (failed) return compactText(redactText(firstText(root) ?? "Tool reported an error"), 140);
   const bytes = numberValue(details["bytes"]);
   const returnedLines = numberValue(details["returnedLines"]);
-  const added = numberValue(details["added"]);
+  const added = countValue(details["added"]);
   const capturedBytes = numberValue(details["capturedBytes"]);
   if (toolName === "edit" && bytes !== undefined) return `${formatBytes(bytes)} written`;
   if (toolName === "read" && returnedLines !== undefined) return `${returnedLines} lines read`;
@@ -327,11 +327,15 @@ function toolResultSummary(toolName: string, result: unknown, failed: boolean): 
     return details["added"] === true ? "1 fact added" : "No changes";
   }
   if ((toolName === MEMORY_REMEMBER_TOOL_NAME || toolName === "memory_curate") && added !== undefined) {
-    const replaced = numberValue(details["replaced"]) ?? 0;
-    const removed = numberValue(details["removed"]) ?? 0;
-    const changes = [[added, "added"], [replaced, "corrected"], [removed, "removed"]] as const;
-    return changes.filter(([count]) => count > 0).map(([count, verb]) => `${count} ${count === 1 ? "fact" : "facts"} ${verb}`).join(", ")
-      || "No changes";
+    const replaced = countValue(details["replaced"]) ?? 0;
+    const removed = countValue(details["removed"]) ?? 0;
+    const reportedMetadata = countValue(details["metadataOnlyUpdated"]) ?? 0;
+    const metadata = reportedMetadata <= replaced ? reportedMetadata : 0;
+    const changes = [[added, "added"], [replaced - metadata, "corrected"], [removed, "removed"]] as const;
+    const summaries = changes.filter(([count]) => count > 0)
+      .map(([count, verb]) => `${count} ${count === 1 ? "fact" : "facts"} ${verb}`);
+    if (metadata > 0) summaries.push(`${metadata} metadata ${metadata === 1 ? "update" : "updates"}`);
+    return summaries.join(", ") || "No changes";
   }
   if (toolName === "shell" && capturedBytes !== undefined) return `${formatBytes(capturedBytes)} output captured`;
   const text = firstText(root);
@@ -416,6 +420,10 @@ function stringValue(value: unknown): string | undefined {
 
 function numberValue(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function countValue(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
