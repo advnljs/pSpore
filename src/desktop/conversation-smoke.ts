@@ -230,7 +230,7 @@ async function exerciseWheelReading(
     await wait(`${group}?.querySelectorAll('.tool-call').length === 28 && ${preserved}`);
   } finally {
     clearInterval(tracer);
-    await writeFile(join(output, "wheel-trace.json"), `[${trace.join(",\n")}]`);
+    console.error(`WHEEL-TRACE [${trace.join(",\n")}]`);
   }
   messages.push({ role: "assistant", text: "滚轮阅读用例已完成。" });
   publish(false);
