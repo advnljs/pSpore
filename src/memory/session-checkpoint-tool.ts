@@ -36,7 +36,7 @@ export function createSessionCheckpointTool(memory?: SessionWorkingMemory, evide
       "read returns milestones, facts and revision. append saves one evidenced fact that stays true as work advances.",
       "replace updates rolling progress (stage, done, pending, next steps). replace_facts edits saved facts. Empty text clears that part.",
       "For replacements reuse a known current revision from the checkpoint or write result. Use new only when progress is absent. Read when unknown or on conflict. To clear both, use clear with the current saved revision and omit text.",
-      "recall verifies history by query or ref, or browses with neither. Page by integer offset. Report missing evidence.",
+      "recall verifies history by query or ref, or browses with neither. Page by integer offset. Use recall when context does not support a requested exact value or relationship. Report missing evidence.",
     ].join(" "),
     parameters,
     prepareArguments: parseIntent,

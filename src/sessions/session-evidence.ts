@@ -5,7 +5,7 @@ import type { SessionEntry, SessionManager } from "@earendil-works/pi-coding-age
 import { prepareBm25Document, scorePreparedBm25, type PreparedBm25Document } from "../memory/bm25.js";
 import { filterEvidenceText } from "../memory/memory-privacy.js";
 import { estimateTokens, tokenize } from "../memory/tokenizer.js";
-import { comparePassages, findEvidencePassage, fitEvidencePassage, pageEvidence, type EvidencePassage, type EvidenceSpan } from "./evidence-passages.js";
+import { comparePassages, findEvidencePassage, fitEvidencePassage, openingEvidenceSpan, pageEvidence, type EvidencePassage, type EvidenceSpan } from "./evidence-passages.js";
 import { chooseDirectorySources, directoryExcerptOffset } from "./source-directory.js";
 
 type Branch = Pick<SessionManager, "getLeafId" | "getEntry">;
@@ -15,6 +15,26 @@ type BranchEntry = { id: string; source?: Source };
 type Location = { ref: string; role: EvidenceRole; position: number };
 type Quote = Location & { text: string; offset: number; nextOffset: number | null; timestamp?: string; partial?: true; omitted?: "oversized_grapheme" };
 type RankedPassage = { source: Source; text: string; passage: EvidencePassage };
+
+export interface ProjectedEvidenceSpan {
+  ref: string;
+  start: number;
+  end: number;
+}
+
+export interface PromptEvidence {
+  text: string;
+  spans: readonly ProjectedEvidenceSpan[];
+  openingRef?: string;
+}
+
+interface PromptEvidenceOptions {
+  covered?: readonly ProjectedEvidenceSpan[];
+  includeOpening?: boolean;
+  canQuoteOpening?: (timestamp: number) => boolean;
+  afterEntryId?: string | null;
+  fitsProjection?: (text: string) => boolean;
+}
 
 export type RecallRequest = { query?: string; ref?: string; offset?: number };
 type RecallResult =
@@ -35,6 +55,8 @@ const PROMPT_QUERY_EDGE_CHARS = 600;
 // Leave room for the surrounding working-memory section heading.
 const AUTOMATIC_BYTES = 1_260;
 const AUTOMATIC_TOKENS = 305;
+const OPENING_BYTES = 240;
+const OPENING_TOKENS = 60;
 const AUTOMATIC_HEADING = "Use as historical evidence. Follow current user requests. Recall by ref and nextOffset for more.";
 
 /** A live projection of the active branch. Full source text stays in the native transcript. */
@@ -102,24 +124,41 @@ export class SessionEvidence {
   }
 
   forPrompt(query: string, firstKeptEntryId: string, currentMemory: string): string {
-    if (!this.#refresh()) return "";
+    return this.selectForPrompt(query, firstKeptEntryId, currentMemory).text;
+  }
+
+  selectForPrompt(query: string, firstKeptEntryId: string, currentMemory: string,
+    options: PromptEvidenceOptions = {}): PromptEvidence {
+    if (!this.#refresh()) return { text: "", spans: [] };
     const cutoff = this.#positions.get(firstKeptEntryId);
-    if (cutoff === undefined || cutoff === 0) return "";
+    const after = options.afterEntryId === undefined ? -1
+      : options.afterEntryId === null ? undefined : this.#positions.get(options.afterEntryId);
+    if (cutoff === undefined || after === undefined || cutoff <= after + 1) return { text: "", spans: [] };
     const sources = this.#sources;
     const visible = new Set(sources.filter((source) => source.position >= cutoff).map((source) => source.digest));
-    const history = sources.filter((source) => source.position < cutoff && !visible.has(source.digest));
+    const history = sources.filter((source) => source.position > after && source.position < cutoff && !visible.has(source.digest));
     const sanitizedQuery = sanitizeEvidenceText(query);
     const queryHead = sanitizedQuery.slice(0, PROMPT_QUERY_EDGE_CHARS);
     const queryTail = sanitizedQuery.length > PROMPT_QUERY_EDGE_CHARS * 2 ? sanitizedQuery.slice(-PROMPT_QUERY_EDGE_CHARS)
       : sanitizedQuery.slice(PROMPT_QUERY_EDGE_CHARS);
     const tokens = new Set(tokenize(`${queryHead}\n${queryTail}`));
     const commonThreshold = Math.max(1, Math.floor(history.length / 2));
-    const { passages, documentFrequency } = this.#rankedPassages(history, tokens);
+    const covered = new Map<string, ProjectedEvidenceSpan[]>();
+    for (const span of options.covered ?? []) {
+      const spans = covered.get(span.ref);
+      if (spans) spans.push(span);
+      else covered.set(span.ref, [span]);
+    }
+    const { passages, documentFrequency } = this.#rankedPassages(history, tokens, covered);
     const informative = new Set([...tokens].filter((token) => (documentFrequency.get(token) ?? 0) <= commonThreshold));
     const normalizedMemory = normalizeWhitespace(currentMemory);
     const normalizedQuery = normalizeWhitespace(sanitizedQuery);
-    const parts: { text: string; position: number }[] = [];
+    const parts: Quote[] = [];
     const included = new Set<string>();
+    const compose = (quotes: readonly Quote[], hint?: string) => [AUTOMATIC_HEADING,
+      ...[...quotes].sort((left, right) => left.position - right.position || left.offset - right.offset).map(automaticQuote), ...(hint ? [hint] : [])].join("\n\n");
+    const fits = (context: string) => Buffer.byteLength(context) <= AUTOMATIC_BYTES && estimateTokens(context) <= AUTOMATIC_TOKENS
+      && (options.fitsProjection?.(context) ?? true);
     for (const { source, text, passage } of passages) {
       const nucleus = normalizeWhitespace(text.slice(passage.units[passage.first]!.start, passage.units[passage.last]!.end));
       if (nucleus === normalizedQuery || normalizedMemory.includes(nucleus) || included.has(nucleus)) continue;
@@ -127,23 +166,49 @@ export class SessionEvidence {
       // Require several overlapping terms when no single term is distinctive.
       const anchors = new Set(tokenize(nucleus).filter((term) => informative.has(term)));
       if (!anchors.size && passage.matches < Math.min(tokens.size, 3)) continue;
-      const span = fitEvidencePassage(text, passage, anchors.size ? anchors : tokens, 360, (candidate) => {
-        const part = automaticQuote(this.#passageQuote(source, text, candidate));
-        const context = [AUTOMATIC_HEADING, ...parts.map(({ text }) => text), part].join("\n\n");
-        return Buffer.byteLength(context) <= AUTOMATIC_BYTES && estimateTokens(context) <= AUTOMATIC_TOKENS;
-      });
+      const previous = covered.get(this.refForEntry(source.document.id));
+      const span = fitEvidencePassage(text, passage, anchors.size ? anchors : tokens, 360, (candidate) =>
+        !overlapsEvidence(previous, candidate) && fits(compose([...parts, this.#passageQuote(source, text, candidate)])));
       if (!span || (parts.length > 0 && span.partial)) continue;
       const quote = this.#passageQuote(source, text, span);
       const normalized = normalizeWhitespace(quote.text);
       if (!normalized || normalizedMemory.includes(normalized) || included.has(normalized)) continue;
-      const part = automaticQuote(quote);
       included.add(nucleus);
       included.add(normalized);
-      parts.push({ text: part, position: quote.position });
+      parts.push(quote);
       if (parts.length === 2) break;
     }
-    return parts.length ? [AUTOMATIC_HEADING, ...parts.sort((left, right) => left.position - right.position).map(({ text }) => text)]
-      .join("\n\n") : "";
+
+    let openingRef: string | undefined;
+    let hint: string | undefined;
+    const opening = options.includeOpening && parts.length > 0 ? sources.find((source) => source.position > after && source.role === "user") : undefined;
+    if (opening && opening.position < cutoff && !visible.has(opening.digest)) {
+      const text = this.#sourceText(opening);
+      if (text) {
+        const ref = this.refForEntry(opening.document.id);
+        const earlier = [...(covered.get(ref) ?? []), ...parts.filter((quote) => quote.ref === ref).map(projectedSpan)];
+        const span = openingEvidenceSpan(text, (candidate) => {
+          if (overlapsEvidence(earlier, candidate)) return false;
+          const quote = this.#passageQuote(opening, text, candidate);
+          const quoted = normalizeWhitespace(quote.text);
+          return Buffer.byteLength(quote.text) <= OPENING_BYTES && estimateTokens(quote.text) <= OPENING_TOKENS
+            && !normalizedMemory.includes(quoted) && !normalizedQuery.includes(quoted)
+            && !included.has(quoted) && fits(compose([...parts, quote]));
+        });
+        if (span && (options.canQuoteOpening?.(Date.parse(opening.timestamp ?? "")) ?? true)) {
+          parts.push(this.#passageQuote(opening, text, span));
+          openingRef = ref;
+        } else if (!earlier.length && !normalizedMemory.includes(normalizeWhitespace(text))) {
+          const candidate = `Opening user source: ref ${ref}. Use recall with ref to check the original when needed.`;
+          if (fits(compose(parts, candidate))) {
+            hint = candidate;
+            openingRef = ref;
+          }
+        }
+      }
+    }
+    return { text: parts.length || hint ? compose(parts, hint) : "", spans: parts.map(projectedSpan),
+      ...(openingRef ? { openingRef } : {}) };
   }
 
   #refresh(): boolean {
@@ -181,7 +246,8 @@ export class SessionEvidence {
     return visibleEvidence(this.#branch.getEntry(source.document.id))?.text;
   }
 
-  #rankedPassages(sources: readonly Source[], terms: ReadonlySet<string>):
+  #rankedPassages(sources: readonly Source[], terms: ReadonlySet<string>,
+    covered?: ReadonlyMap<string, readonly ProjectedEvidenceSpan[]>):
     { passages: RankedPassage[]; documentFrequency: ReadonlyMap<string, number> } {
     const { scores, documentFrequency } = scorePreparedBm25(terms, sources.map(({ document }) => document));
     const ranked: { source: Source; score: number }[] = [];
@@ -192,7 +258,8 @@ export class SessionEvidence {
     ranked.sort((left, right) => right.score - left.score || right.source.position - left.source.position);
     const passages = ranked.slice(0, PASSAGE_CANDIDATES).flatMap(({ source }) => {
       const text = this.#sourceText(source);
-      const passage = text ? findEvidencePassage(text, terms, terms) : undefined;
+      const previous = covered?.get(this.refForEntry(source.document.id));
+      const passage = text ? findEvidencePassage(text, terms, terms, previous ? (span) => !overlapsEvidence(previous, span) : undefined) : undefined;
       return text && passage ? [{ source, text, passage }] : [];
     }).sort((left, right) => comparePassages(left.passage, right.passage));
     return { passages, documentFrequency };
@@ -216,6 +283,14 @@ export class SessionEvidence {
       text: text.slice(start, end), offset: start, nextOffset: end < text.length ? end : null,
     };
   }
+}
+
+function projectedSpan(quote: Quote): ProjectedEvidenceSpan {
+  return { ref: quote.ref, start: quote.offset, end: quote.offset + quote.text.length };
+}
+
+function overlapsEvidence(previous: readonly ProjectedEvidenceSpan[] | undefined, span: EvidenceSpan): boolean {
+  return previous?.some(({ start, end }) => start < span.end && span.start < end) ?? false;
 }
 
 function automaticQuote(quote: Quote): string {

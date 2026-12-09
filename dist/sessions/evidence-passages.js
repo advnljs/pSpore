@@ -5,7 +5,7 @@ const wordSegmenter = new Intl.Segmenter(undefined, { granularity: "word" });
 const PARAGRAPH = /[^\S\n]*\S[^\n]*(?:\n[^\S\n]*\S[^\n]*)*/gu;
 const MARKDOWN_LINE = /^[ \t]*(?:#{1,6}[ \t]+|(?:[-+*]|\p{Nd}{1,9}[.)）．、])[ \t]+|>[ \t]?|`{3,}|~{3,}|\|[^\n]*\|[ \t]*$)/gmu;
 const QUESTION_END = /[?？؟՞]\s*[\p{Pe}\p{Pf}"']*$/u;
-export function findEvidencePassage(text, terms, questionTerms) {
+export function findEvidencePassage(text, terms, questionTerms, accepts) {
     const units = naturalUnits(text);
     let best;
     for (const [index, unit] of units.entries()) {
@@ -24,6 +24,8 @@ export function findEvidencePassage(text, terms, questionTerms) {
         const hasAnswer = question && following && !QUESTION_END.test(following)
             && tokenize(following).some((term) => !questionTerms.has(term));
         const candidate = { units, first: index, last: hasAnswer ? index + 1 : index, matches, repeatedQuestion: echoed && !hasAnswer };
+        if (accepts && !accepts({ start: unit.start, end: units[candidate.last].end }))
+            continue;
         if (!best || comparePassages(candidate, best) < 0)
             best = candidate;
     }
@@ -56,6 +58,24 @@ export function fitEvidencePassage(text, passage, terms, contextChars, fits) {
             selected = expanded;
     }
     return selected;
+}
+export function openingEvidenceSpan(text, fits) {
+    const scanEnd = characterBoundary(text, Math.min(text.length, 512));
+    const complete = naturalUnits(text.slice(0, scanEnd));
+    // A unit at the clipped edge might not be complete.
+    if (scanEnd < text.length)
+        complete.pop();
+    const units = complete.slice(0, 3);
+    let passage;
+    for (const unit of units) {
+        const span = { start: units[0].start, end: unit.end };
+        if (!fits(span))
+            break;
+        // Keep a short heading with the first complete unit it introduces.
+        if (!/^(?:#{1,6}\s|[^\n]+[:：]$)/u.test(text.slice(unit.start, unit.end)))
+            passage = span;
+    }
+    return passage;
 }
 export function pageEvidence(text, offset, size) {
     const start = characterBoundary(text, offset);

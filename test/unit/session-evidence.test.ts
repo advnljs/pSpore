@@ -69,6 +69,88 @@ test("automatic evidence is bounded and omits already visible sources", () => {
   assert.equal(evidence.forPrompt("不相关的花园配色", firstKept, ""), "");
 });
 
+test("skips overlapping automatic ranges while keeping another natural unit from the same source", () => {
+  const branch = SessionManager.inMemory();
+  const first = "Calibration: the azimuth instrument uses a garnet sightline.";
+  const separate = "Reagent compatibility: the mixing tray uses borosilicate sleeves.";
+  const source = branch.appendMessage({ role: "user", timestamp: 1,
+    content: `${first}\n\n${"Keep the ordinary paperwork on file. ".repeat(40)}\n\n${separate}` });
+  const cutoff = branch.appendMessage({ role: "user", content: "The remaining work is scheduled.", timestamp: 2 });
+  const evidence = new SessionEvidence(branch, "coverage-test-scope");
+  const shown = evidence.selectForPrompt("azimuth instrument calibration garnet sightline", cutoff, "");
+  assert.ok(shown.text.includes(first));
+  assert.equal(shown.spans[0]?.ref, evidence.refForEntry(source));
+  const next = evidence.selectForPrompt("azimuth instrument calibration garnet sightline mixing tray compatibility", cutoff, "", { covered: shown.spans });
+  assert.ok(!next.text.includes(first) && next.text.includes(separate));
+  assert.equal(next.spans[0]?.ref, shown.spans[0]?.ref);
+  assert.ok(next.spans[0]!.start >= shown.spans[0]!.end);
+  const rebased = evidence.selectForPrompt("azimuth instrument calibration garnet sightline", cutoff, "");
+  assert.deepEqual(rebased, shown);
+});
+
+test("keeps a short opening context within spare budget without displacing two topical quotes", () => {
+  const branch = SessionManager.inMemory();
+  const add = (content: string) => branch.appendMessage({ role: "user", content, timestamp: 1 });
+  const opening = "Whole-task configuration:\n- Intake endpoint: JUNIPER-V700.";
+  const source = add(opening);
+  add("The pallet marking uses an amber slash.");
+  add("The packaging constraint requires a moisture barrier.");
+  const cutoff = add("The team is ready to continue later.");
+  const evidence = new SessionEvidence(branch, "opening-test-scope");
+  const selected = evidence.selectForPrompt("What were the pallet marking and packaging constraint?", cutoff, "", { includeOpening: true });
+  assert.ok(selected.text.includes(opening));
+  assert.match(selected.text, /amber slash.*moisture barrier/s);
+  assert.equal(selected.openingRef, evidence.refForEntry(source));
+  assert.equal(selected.spans.length, 3);
+  assert.ok(Buffer.byteLength(selected.text) <= 1_260 && estimateTokens(selected.text) <= 305);
+  const fresh = evidence.selectForPrompt("What were the marking and packaging requirements?", cutoff, "", { covered: selected.spans, includeOpening: false });
+  assert.equal(fresh.text, "");
+  const withoutDuplicate = evidence.selectForPrompt("Find the packaging constraint.", cutoff, opening, { includeOpening: true });
+  assert.doesNotMatch(withoutDuplicate.text, /JUNIPER-V700|Opening user source/);
+});
+
+test("a newer manual source leaves an opening ref and keeps directly matched evidence", () => {
+  const branch = SessionManager.inMemory();
+  const opening = "The ingress endpoint uses the cobalt terminal.";
+  const source = branch.appendMessage({ role: "user", content: opening, timestamp: 1 });
+  const later = "The pallet marking uses an amber slash.";
+  branch.appendMessage({ role: "user", content: later, timestamp: 2 });
+  const cutoff = branch.appendMessage({ role: "user", content: "The next phase is ready.", timestamp: 3 });
+  const openingTime = Date.parse(branch.getEntry(source)!.timestamp);
+  const evidence = new SessionEvidence(branch, "manual-memory-test-scope");
+  const ref = evidence.refForEntry(source);
+
+  const request = { includeOpening: true, canQuoteOpening: (timestamp: number) => timestamp > openingTime + 1 };
+  const unmatched = evidence.selectForPrompt("Which pallet marking uses the amber slash?", cutoff, "", request);
+  assert.equal(unmatched.openingRef, ref);
+  assert.ok(unmatched.text.includes(later));
+  assert.ok(unmatched.text.includes(`Opening user source: ref ${ref}`));
+  assert.ok(!unmatched.text.includes(opening));
+  const matched = evidence.selectForPrompt("What was the ingress endpoint terminal?", cutoff, "", request);
+  assert.ok(matched.text.includes(opening));
+  assert.doesNotMatch(matched.text, /Opening user source/);
+  const olderNote = evidence.selectForPrompt("Which pallet marking uses the amber slash?", cutoff, "",
+    { ...request, canQuoteOpening: (timestamp) => timestamp > openingTime - 1 });
+  assert.ok(olderNote.text.includes(opening));
+});
+
+test("offers a usable opening ref when the first complete statement exceeds the excerpt budget", () => {
+  const branch = SessionManager.inMemory();
+  const long = `A binding statement includes ${"competing material measurements ".repeat(35)}for the entire review.`;
+  const source = branch.appendMessage({ role: "user", content: long, timestamp: 1 });
+  branch.appendMessage({ role: "user", content: "The pallet seals need a copper label.", timestamp: 2 });
+  const cutoff = branch.appendMessage({ role: "user", content: "Continue after the scheduled review.", timestamp: 3 });
+  const evidence = new SessionEvidence(branch, "opening-ref-test");
+  const selected = evidence.selectForPrompt("Pallet seals label?", cutoff, "", { includeOpening: true });
+  const ref = evidence.refForEntry(source);
+  assert.equal(selected.openingRef, ref);
+  assert.equal(selected.spans.length, 1);
+  assert.doesNotMatch(selected.text, /binding statement includes/);
+  assert.ok(selected.text.includes(`Opening user source: ref ${ref}`));
+  const recalled = evidence.recall({ ref });
+  assert.ok(recalled.status === "source" && recalled.source.text === long);
+});
+
 test("selects complete relevant statements ahead of a repeated question", () => {
   const branch = SessionManager.inMemory();
   const append = (content: string) => branch.appendMessage({ role: "user", content, timestamp: 1 });

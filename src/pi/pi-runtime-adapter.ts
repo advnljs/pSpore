@@ -60,7 +60,7 @@ import { authorizeEditPath } from "../platform/edit-path.js";
 import type { SessionSkill } from "../plugins/types.js";
 import { compactionMemoryText, mergeCompactionMemory } from "../sessions/compaction-memory.js";
 import { summaryFromCompaction } from "../sessions/compaction-metadata.js";
-import { isDirectUserSource, sanitizeEvidenceText, SessionEvidence, visibleMessageText } from "../sessions/session-evidence.js";
+import { isDirectUserSource, type PromptEvidence, sanitizeEvidenceText, SessionEvidence, visibleMessageText } from "../sessions/session-evidence.js";
 import { recordingSessionId } from "../sessions/memory-source.js";
 import { ensureSessionAppendBoundary, resolveSessionFile } from "../sessions/session-file.js";
 import { boundCheckpoint, boundCheckpointContext, boundEvidenceContext, SessionWorkingMemory, type WorkingMemorySnapshot } from "../sessions/working-memory.js";
@@ -168,6 +168,7 @@ type TurnMemoryMessage = {
   anchor: ContextAnchor;
   before: boolean;
   message: Extract<ContextMessage, { role: "custom" }> & { content: string };
+  evidence?: Omit<PromptEvidence, "text">;
   bytes: number;
   tokens: number;
 };
@@ -855,6 +856,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         let carryCheckpoint = false;
         let latestDirectUser: { commandId: string | undefined; timestamp: number } | undefined;
         let queriedEvidence: ContextAnchor | undefined;
+        let progressWrite: { revision: string; verified: boolean } | undefined;
         let projectedMemory: TurnMemoryMessage[] = [];
         let projectedProgress: string | undefined;
         let projectedFacts = "";
@@ -933,6 +935,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
               projectedMemory = [];
               projectedProgress = undefined;
               projectedFacts = "";
+              queriedEvidence = undefined;
               const last = messages.at(-1);
               if ((progressReplaced || factsReplaced) && last) {
                 oldCheckpointThrough = contextAnchor(last, messages.length - 1, userFingerprints);
@@ -940,28 +943,60 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             }
             projectionScope = scope;
 
-            let originalEvidence = "";
+            let selectEvidence: ((retained: readonly TurnMemoryMessage[]) => PromptEvidence) | undefined;
+            let newEvidence: PromptEvidence | undefined;
+            const query = record?.userInput;
             if (reservedEvidence && currentCompaction && evidence && currentWork?.role === "user"
               && latestDirectUser?.timestamp === currentWork.timestamp && latestDirectUser.commandId === record?.activePromptIds.at(-1)
-              && (!queriedEvidence || !matchesAnchor(queriedEvidence) || messages[queriedEvidence.index] !== currentWork)
-              && record?.userInput
+              && query && visibleMessageText(currentWork.content) === query
               && !automatic.cleared && !snapshot.progress?.cleared
               && !snapshot.readIssues.includes("directory") && !snapshot.readIssues.includes("checkpoint.md")
-              && !snapshot.readIssues.includes("progress.md")) {
+              && !snapshot.readIssues.includes("notes.md") && !snapshot.readIssues.includes("progress.md")) {
+              const cutoff = currentCompaction.firstKeptEntryId;
+              const manualMemoryUpdatedAt = Math.max(notes?.timestamp ?? 0,
+                automatic.fileSource && automatic.updatedAt ? Date.parse(automatic.updatedAt) : 0);
+              const progressUpdatedAt = Date.parse(snapshot.progress?.updatedAt ?? "");
+              const canQuoteOpening = (timestamp: number) => {
+                const at = Number.isFinite(timestamp) ? timestamp : Number.NEGATIVE_INFINITY;
+                if (manualMemoryUpdatedAt > 0 && manualMemoryUpdatedAt >= at) return false;
+                if (!Number.isFinite(progressUpdatedAt) || progressUpdatedAt < at) return true;
+                // A later progress file can come from a manual edit or an ordinary
+                // tool update. Only the matching write receipt proves the latter.
+                if (progressWrite?.revision !== revision) {
+                  progressWrite = { revision, verified: hasCheckpointWrite(sessionManager.getBranch(), revision) };
+                }
+                return progressWrite.verified;
+              };
+              selectEvidence = (retained) => {
+                // Only entries after the first checkpoint acknowledging this clear
+                // can be proven newer. Earlier sources require explicit recall.
+                const clear = snapshot.progressClearRevision;
+                const afterEntryId = clear === undefined ? undefined : sessionManager.getBranch().find((entry) =>
+                  entry.type === "custom" && entry.customType === PROGRESS_COMPACTION_ENTRY
+                  && typeof entry.data === "string" && entry.data.startsWith(markerPrefix) && entry.data.endsWith(`:${clear}`))?.id ?? null;
+                return evidence.selectForPrompt(query, cutoff,
+                  [automatic.text, snapshot.notes, snapshot.progress?.text, snapshot.progress?.facts].join("\n\n"), {
+                    covered: retained.flatMap((item) => item.evidence?.spans ?? []),
+                    includeOpening: !retained.some((item) => item.evidence?.openingRef),
+                    canQuoteOpening,
+                    ...(afterEntryId === undefined ? {} : { afterEntryId }),
+                    fitsProjection: (excerpt) => {
+                      const rendered = evidenceContextText(excerpt);
+                      return rendered === boundEvidenceContext(rendered);
+                    },
+                  });
+              };
               const leaf = sessionManager.getLeafEntry();
-              if (leaf?.type === "message" && leaf.message.role === "user" && leaf.message.timestamp === currentWork.timestamp
-                && visibleMessageText(leaf.message.content) === record.userInput) {
-                const excerpt = evidence.forPrompt(record.userInput, currentCompaction.firstKeptEntryId,
-                  [automatic.text, snapshot.notes, snapshot.progress?.text, snapshot.progress?.facts].join("\n\n"));
+              if ((!queriedEvidence || !matchesAnchor(queriedEvidence) || messages[queriedEvidence.index] !== currentWork)
+                && leaf?.type === "message" && leaf.message.role === "user" && leaf.message.timestamp === currentWork.timestamp
+                && visibleMessageText(leaf.message.content) === query) {
                 queriedEvidence = contextAnchor(currentWork, messages.lastIndexOf(currentWork), userFingerprints);
-                originalEvidence = excerpt ? boundEvidenceContext(`Original transcript excerpts\n${escapeMemoryBoundary(excerpt)}`) : "";
+                newEvidence = selectEvidence(projectedMemory);
               }
             }
-            const newEvidence = projectedMemory.some(({ message }) => message.customType === SESSION_EVIDENCE_MESSAGE
-              && message.content === originalEvidence) ? "" : originalEvidence;
 
             const focus = messages.at(-1);
-            if (focus && (newEvidence || projectedProgress !== revision || projectedFacts !== facts)) {
+            if (focus && (newEvidence?.text || projectedProgress !== revision || projectedFacts !== facts)) {
               const anchor = contextAnchor(focus, messages.length - 1, userFingerprints);
               const newFacts = facts === projectedFacts ? "" : facts.slice(projectedFacts ? projectedFacts.length + 1 : 0);
               const guidanceInProgress = !checkpoint && !notes;
@@ -975,7 +1010,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
               projectedMemory = retained.length > TURN_MEMORY_MAX_MESSAGES
                 || retained.reduce((total, item) => total + item.bytes, 0) > TURN_MEMORY_MAX_BYTES
                 || turnMemoryTokens(retained) > windowBudget
-                ? turnMemoryMessages(anchor, focus === currentWork, originalEvidence,
+                ? turnMemoryMessages(anchor, focus === currentWork, selectEvidence?.([]),
                     sessionFactsContext(facts, factsMalformed), sessionProgressContext(snapshot, guidanceInProgress))
                 : retained;
               projectedProgress = revision;
@@ -1783,13 +1818,20 @@ function contextAnchorIdentity(message: ContextMessage, userFingerprints: WeakMa
   return hash;
 }
 
-function turnMemoryMessages(anchor: ContextAnchor, before: boolean, excerpts: string, facts: string, progress: string): TurnMemoryMessage[] {
+function evidenceContextText(excerpts: string): string {
+  return `Original transcript excerpts\n${escapeMemoryBoundary(excerpts)}`;
+}
+
+function turnMemoryMessages(anchor: ContextAnchor, before: boolean, excerpts: PromptEvidence | undefined, facts: string, progress: string): TurnMemoryMessage[] {
   const projection: TurnMemoryMessage[] = [];
-  const add = (customType: string, content: string) => projection.push({ anchor, before,
+  const add = (customType: string, content: string, evidence?: Omit<PromptEvidence, "text">) => projection.push({ anchor, before,
     message: { role: "custom", customType, content, display: false, timestamp: anchor.timestamp },
-    bytes: Buffer.byteLength(content), tokens: estimateTextTokens(content),
+    bytes: Buffer.byteLength(content), tokens: estimateTextTokens(content), ...(evidence ? { evidence } : {}),
   });
-  if (excerpts) add(SESSION_EVIDENCE_MESSAGE, excerpts);
+  if (excerpts?.text) {
+    const { text, ...evidence } = excerpts;
+    add(SESSION_EVIDENCE_MESSAGE, evidenceContextText(text), evidence);
+  }
   if (facts) add(SESSION_FACTS_MESSAGE, facts);
   if (progress) add(SESSION_PROGRESS_MESSAGE, progress);
   return projection;
@@ -1877,6 +1919,31 @@ function attributeCompactionSources(messages: ContextMessage[], refs: ReadonlyMa
 }
 
 const CHECKPOINT_STATE_ACTIONS = new Set<unknown>(["read", "append", "replace", "replace_facts", "clear"]);
+
+function hasCheckpointWrite(branch: readonly SessionEntry[], revision: string): boolean {
+  const results = new Map<string, boolean>();
+  for (let index = branch.length - 1; index >= 0; index -= 1) {
+    const entry = branch[index];
+    if (entry?.type !== "message") continue;
+    const message = entry.message;
+    if (message.role === "toolResult") {
+      if (message.toolName === SESSION_CHECKPOINT_TOOL_NAME && !message.isError) {
+        const details = asRecord(message.details);
+        if (details["revision"] === revision) results.set(message.toolCallId, details["added"] === true);
+      }
+      continue;
+    }
+    if (message.role === "assistant" && results.size && message.content.some((part) => {
+      if (part.type !== "toolCall" || part.name !== SESSION_CHECKPOINT_TOOL_NAME || !results.has(part.id)) return false;
+      const action = part.arguments?.["action"];
+      if (action === "append") return results.get(part.id);
+      const previous = part.arguments?.["revision"];
+      return (action === "replace" || action === "replace_facts") && typeof previous === "string" && previous !== revision;
+    })) return true;
+    results.clear();
+  }
+  return false;
+}
 
 function projectSessionMessages(messages: readonly ContextMessage[], projectedMemory: readonly TurnMemoryMessage[],
   withdrawnStateEnd: number, progressRevision: string): ContextMessage[] {

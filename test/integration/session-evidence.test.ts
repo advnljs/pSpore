@@ -6,10 +6,13 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { PsporeDaemon } from "../../src/daemon/daemon.js";
+import { createSessionCheckpointTool } from "../../src/memory/session-checkpoint-tool.js";
 import { estimateTokens } from "../../src/memory/tokenizer.js";
 import { estimateTextTokens } from "../../src/pi/context-budget.js";
+import { PiRuntimeAdapter } from "../../src/pi/pi-runtime-adapter.js";
 import { ProtocolClient } from "../../src/protocol/client.js";
 import { SessionWorkingMemory } from "../../src/sessions/working-memory.js";
+import { createPsporeModelRuntime } from "../../src/settings/managed-model-credentials.js";
 import { atomicWriteJson } from "../../src/storage/atomic.js";
 import { loadConfig } from "../../src/storage/home.js";
 import { articleApi, finishCompletion, finishTool, textChunk, waitFor } from "../fixtures/article-api.js";
@@ -140,7 +143,7 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
     assert.equal(requestEvidence(api.requests.at(-1)), evidence);
     assert.equal(firstContinuation.filter((message) => wireText(message).startsWith("Original transcript excerpts")).length, 1);
     assert.deepEqual(firstContinuation.slice(-2).map((message) => message["role"]), ["assistant", "tool"]);
-    const matches = readRecall(api.requests.at(-1));
+    const matches = readCheckpointResult(api.requests.at(-1));
     assert.equal(matches["status"], "matched");
     const sources = matches["sources"];
     assert.ok(Array.isArray(sources));
@@ -200,7 +203,7 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
     await prompt("Look in the current session for earlier sources.", other.sessionId);
     recall(await api.next(), { ref });
     const isolated = await api.next();
-    assert.equal(readRecall(api.requests.at(-1))["status"], "unavailable");
+    assert.equal(readCheckpointResult(api.requests.at(-1))["status"], "unavailable");
     assert.doesNotMatch(requestText(), /plastic guide drifts/);
     await replyTo(isolated, "No such source here.", other.sessionId);
 
@@ -219,7 +222,7 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
     assert.doesNotMatch(requestText(), /Original transcript excerpts/);
     recall(cleared, { ref });
     const opened = await api.next();
-    const result = readRecall(api.requests.at(-1));
+    const result = readCheckpointResult(api.requests.at(-1));
     assert.equal(result["status"], "source");
     assert.match(JSON.stringify(result), /1\. Verify the calibration log/);
     assert.match(JSON.stringify(result), /A signed duplicate is at the reception desk/);
@@ -234,14 +237,169 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
   }
 });
 
+test("preserves the provider prefix while adding distinct excerpts and respects a clear across compaction and restart", { timeout: 25_000 }, async () => {
+  const home = await mkdtemp(join(tmpdir(), "pspore-evidence-projection-"));
+  const api = await articleApi();
+  let adapter: PiRuntimeAdapter | undefined;
+  try {
+    const paths = await api.configure(home);
+    const start = async () => PiRuntimeAdapter.create({
+      agentDir: paths.agentDir, sessionRoot: paths.sessions,
+      modelRuntime: await createPsporeModelRuntime(paths.agentDir, paths.credentials),
+      createTools: (_id, _models, _user, context) => [createSessionCheckpointTool(context.workingMemory, context.evidence)],
+      canRecallHistory: async () => true,
+      autoCompaction: { enabled: false, triggerTokens: 100_000, reserveTokens: 1_024, keepRecentTokens: 120 },
+    });
+    adapter = await start();
+    const spec = {
+      sessionId: "projection", workspaceId: "fixture", cwd: paths.workspace,
+      model: { provider: "custom-openai", model: "article-fixture" }, thinking: "off",
+      systemPrompt: "Use faithful source evidence.",
+    } as const;
+    const { sessionFile } = await adapter.create(spec);
+    assert.ok(sessionFile);
+    const memory = await SessionWorkingMemory.forTranscript(sessionFile, paths.sessions);
+    const reply = (response: ServerResponse, answer: string) => {
+      textChunk(response, answer);
+      finishCompletion(response);
+    };
+    const prompt = async (input: string) => {
+      await adapter!.prompt(spec.sessionId, input, undefined, "user");
+      const response = await api.next();
+      const request = api.requests.at(-1);
+      reply(response, "Inspection reviewed. " + "A printed checklist is kept beside the lockbox. ".repeat(28));
+      await adapter!.waitForIdle(spec.sessionId);
+      return request;
+    };
+    const restart = async () => {
+      await adapter!.disposeAll();
+      adapter = await start();
+      await adapter.resume({ ...spec, sessionFile });
+    };
+    let checkpointCall = 0;
+    const checkpoint = async (input: Record<string, unknown>) => {
+      await adapter!.prompt(spec.sessionId, "Check the recorded workshop stage.", undefined, "user");
+      sendCheckpointCall(await api.next(), input, `checkpoint-${++checkpointCall}`);
+      const next = await api.next();
+      const result = readCheckpointResult(api.requests.at(-1));
+      reply(next, "Checkpoint handled.");
+      await adapter!.waitForIdle(spec.sessionId);
+      return result;
+    };
+    const compact = async () => {
+      let done = false;
+      let consumed = api.requests.length;
+      const command = adapter!.compact(spec.sessionId);
+      void command.finally(() => { done = true; }).catch(() => undefined);
+      while (!done) {
+        await waitFor(() => done || api.requests.length > consumed, "compaction request");
+        if (api.requests.length > consumed) {
+          reply(await api.next(), "## Progress\nComplete the local safety review.");
+          consumed += 1;
+        }
+      }
+      await command;
+      assert.equal(adapter!.snapshot(spec.sessionId).compaction?.status, "succeeded");
+    };
+
+    const opening = "Whole-task configuration:\n- Intake endpoint: JUNIPER-V700.";
+    const outbound = "The outbound destination handshake uses TUNGSTEN-F241. It applies to dispatch and is logged for delivery.";
+    const packaging = "The packaging constraint requires a moisture barrier inside the outer case.";
+    for (const input of [opening, "The pallet marking uses a daylight-safe amber slash on the right edge.", outbound, packaging,
+      "Confirm completion without requesting an operation or network activity.", "Review the specimen tray and stop at the side bench."]) {
+      await prompt(input);
+    }
+    await compact();
+    const initial = await checkpoint({ action: "replace", revision: "new", text: "The previous dispatch review is complete." });
+    assert.notEqual(initial["revision"], "new");
+    assert.equal(initial["revision"], (await memory.readProgress()).revision);
+    await restart();
+    const first = requestMessages(await prompt("Check the outbound destination handshake and the pallet marking."));
+    const next = requestMessages(await prompt("Which ingress destination identifier from our opening setup owns the initial delivery handshake? Include the packaging constraint."));
+    assert.deepEqual(next.slice(0, first.length), first);
+    const excerpts = next.map(wireText).filter((text) => text.startsWith("Original transcript excerpts\n"));
+    assert.equal(excerpts.length, 2);
+    assert.match(excerpts[0]!, /\[user #\d+, .*ref [^\]]+\]\nWhole-task configuration:\n- Intake endpoint: JUNIPER-V700\./);
+    assert.ok(excerpts[0]!.includes(outbound));
+    assert.ok(excerpts[1]!.includes(packaging));
+    assert.doesNotMatch(excerpts[1]!, /TUNGSTEN-F241|JUNIPER-V700/);
+    assert.ok(excerpts.every((text) => Buffer.byteLength(text) <= 1_300 && estimateTokens(text) <= 320));
+
+    const manualProgress = "The replacement logistics plan is now active.";
+    await writeFile(join(memory.directory, "progress.md"), `${manualProgress}\n`);
+    const observed = await checkpoint({ action: "read" });
+    assert.notEqual(observed["revision"], initial["revision"]);
+    const unchanged = await checkpoint({ action: "replace", revision: observed["revision"], text: manualProgress });
+    assert.equal(unchanged["revision"], observed["revision"]);
+    const gasket = "The shipping crate uses a silver pinch gasket under its lid.";
+    await prompt(gasket);
+    await prompt("The crate was taken to the loading dock.");
+    await compact();
+    await restart();
+    const afterProgressEdit = await prompt("Where is the shipping crate's pinch gasket?");
+    assert.match(JSON.stringify(afterProgressEdit), /The replacement logistics plan is now active/);
+    assert.ok(requestEvidence(afterProgressEdit).includes(gasket));
+    assert.match(requestEvidence(afterProgressEdit), /Opening user source: ref/);
+    assert.doesNotMatch(JSON.stringify(afterProgressEdit), /JUNIPER-V700/);
+
+    const current = await checkpoint({ action: "replace", revision: observed["revision"], text: "The loading dock review is complete." });
+    assert.notEqual(current["revision"], observed["revision"]);
+    await writeFile(join(memory.directory, "notes.md"), "Follow the operator's newly approved staging instructions.");
+    const hose = "The spare pressure hose is sealed with a round violet cap.";
+    await prompt(hose);
+    await prompt("Examine the bench beside the new staging area.");
+    await compact();
+    const afterNotes = await prompt("What seal is on the spare pressure hose?");
+    assert.match(JSON.stringify(afterNotes), /newly approved staging instructions/);
+    assert.ok(requestEvidence(afterNotes).includes(hose));
+    assert.match(requestEvidence(afterNotes), /Opening user source: ref/);
+    assert.doesNotMatch(JSON.stringify(afterNotes), /JUNIPER-V700/);
+
+    const cleared = await memory.clearProgress((await memory.readProgress()).revision);
+    const newPlan = "The new ballast checklist is current.";
+    await memory.replaceProgress(cleared.revision, newPlan);
+    await prompt("Set aside the previous plan and review the replacement materials.");
+    await prompt("Inspect the ballast staging area.");
+    await compact();
+
+    const newSource = "The ballast constraint uses a CEDAR-L406 clip on the underside.";
+    await prompt(newSource);
+    await prompt("Photograph the tray after inspection.");
+    await prompt("Take the field notebook back to the bench.");
+    await compact();
+    await restart();
+
+    const request = await prompt("Check both the ballast constraint and the outbound destination handshake.");
+    assert.ok(requestEvidence(request).includes(newSource));
+    assert.match(JSON.stringify(request), /The new ballast checklist is current/);
+    assert.doesNotMatch(JSON.stringify(request), /TUNGSTEN-F241|JUNIPER-V700/);
+
+    await adapter.prompt(spec.sessionId, "Explicitly look up the archived intake endpoint as history.", undefined, "user");
+    recall(await api.next(), { query: "intake endpoint" });
+    const researched = await api.next();
+    assert.match(JSON.stringify(readCheckpointResult(api.requests.at(-1))), /JUNIPER-V700/);
+    reply(researched, "The archive was checked.");
+    await adapter.waitForIdle(spec.sessionId);
+    assert.deepEqual(api.errors, []);
+  } finally {
+    await adapter?.disposeAll();
+    await api.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 function recall(response: ServerResponse, input: { query?: string; ref?: string }, id = "recall-call"): void {
+  sendCheckpointCall(response, { action: "recall", ...input }, id);
+}
+
+function sendCheckpointCall(response: ServerResponse, input: Record<string, unknown>, id: string): void {
   response.write(`data: ${JSON.stringify({ id: "chatcmpl-article-fixture", object: "chat.completion.chunk", created: 0, model: "article-fixture",
     choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id, type: "function",
-      function: { name: "session_checkpoint", arguments: JSON.stringify({ action: "recall", ...input }) } }] }, finish_reason: null }] })}\n\n`);
+      function: { name: "session_checkpoint", arguments: JSON.stringify(input) } }] }, finish_reason: null }] })}\n\n`);
   finishTool(response);
 }
 
-function readRecall(request: Record<string, unknown> | undefined): Record<string, unknown> {
+function readCheckpointResult(request: Record<string, unknown> | undefined): Record<string, unknown> {
   const messages = request?.["messages"];
   assert.ok(Array.isArray(messages));
   const result = messages.findLast((value: unknown) => isRecord(value) && value["role"] === "tool");

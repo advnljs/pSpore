@@ -14,6 +14,23 @@ type Quote = Location & {
     partial?: true;
     omitted?: "oversized_grapheme";
 };
+export interface ProjectedEvidenceSpan {
+    ref: string;
+    start: number;
+    end: number;
+}
+export interface PromptEvidence {
+    text: string;
+    spans: readonly ProjectedEvidenceSpan[];
+    openingRef?: string;
+}
+interface PromptEvidenceOptions {
+    covered?: readonly ProjectedEvidenceSpan[];
+    includeOpening?: boolean;
+    canQuoteOpening?: (timestamp: number) => boolean;
+    afterEntryId?: string | null;
+    fitsProjection?: (text: string) => boolean;
+}
 export type RecallRequest = {
     query?: string;
     ref?: string;
@@ -40,6 +57,7 @@ export declare class SessionEvidence {
     refForEntry(entryId: string): string;
     recall({ query, ref, offset }: RecallRequest): RecallResult;
     forPrompt(query: string, firstKeptEntryId: string, currentMemory: string): string;
+    selectForPrompt(query: string, firstKeptEntryId: string, currentMemory: string, options?: PromptEvidenceOptions): PromptEvidence;
 }
 export declare function isDirectUserSource(message: object, content: string): boolean;
 export declare function visibleMessageText(content: unknown): string;
