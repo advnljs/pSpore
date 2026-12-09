@@ -2277,7 +2277,7 @@ function childTaskRows(snapshot: DesktopStoreSnapshot): ChildTaskRows {
   // A deleted conversation's tasks keep their parent id when "main" is reused.
   const since = kernel.sessions[selectedSessionId]?.rootSession?.createdAt ?? "";
   const dispatched = agents
-    .filter((agent) => agent.parentId === parentId && agent.createdAt >= since)
+    .filter((agent) => agent.parentId === parentId && agent.createdAt >= since && agent.parentMessageCount !== undefined)
     .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
     .map((agent) => ({
       agentId: agent.id,
