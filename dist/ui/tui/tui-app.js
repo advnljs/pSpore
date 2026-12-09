@@ -272,6 +272,9 @@ export class PsporeTuiApp {
                 if (!value)
                     throw new Error("Usage: /window TOKENS|model");
                 const tokens = value === "model" ? null : Number(value);
+                // NaN would reach the daemon as JSON null and silently remove the cap.
+                if (tokens !== null && !Number.isSafeInteger(tokens))
+                    throw new Error("Usage: /window TOKENS|model");
                 await this.#command("session.context-window", { tokens }, this.#store.snapshot().selectedSessionId);
                 this.#store.setNotice(tokens === null ? "Context window follows the model" : `Context window capped at ${tokens} tokens`);
                 return;
