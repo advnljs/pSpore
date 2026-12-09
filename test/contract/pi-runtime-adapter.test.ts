@@ -721,6 +721,7 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.ok(regular && split);
     for (const input of summaries) {
       assert.doesNotMatch(input, /imaginary-birch-value|imaginary-multiline-piece/);
+      assert.doesNotMatch(input, /In-flight direct user request|in-flight direct user request is outside this excerpt/);
       assert.match(input, /\[Assistant thinking\]: Retain the inspection finding/);
       assert.match(input, /\[Assistant\]: The independent fixture number is N7\.\s+The check passed/);
       assert.match(input, /\[Assistant tool calls\]: echo_compaction_fixture.*client_credentials.*Credential-like memory omitted.*projection sample/);
@@ -1593,6 +1594,10 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
         }
         summaries += 1;
         assert.ok(!input.includes(secret));
+        if (change === "none") {
+          assert.match(input, /In-flight direct user request at compaction start \(ref [a-f0-9]{16}:[a-f0-9]+\)/);
+          assert.match(input, /Summarize the marked request separately from earlier tasks/);
+        }
         if (change === "notes") {
           await mkdir(workingMemory.directory, { recursive: true, mode: 0o700 });
           await writeFile(join(workingMemory.directory, "notes.md"), "Use the corrected delivery tag.\n");
@@ -1615,7 +1620,7 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
       assert.equal(userInput?.(), undefined, "there is no current request after settlement");
       assert.doesNotMatch(JSON.stringify(events.filter(({ type }) => type.startsWith("transcript."))), /Summary call sentinel/);
       const continued = responseInputs[0] ?? "";
-      assert.doesNotMatch(continued, /Continue the original user task after context compaction|Completed tool batch|fake-fixture-key-216/);
+      assert.doesNotMatch(continued, /Continue the original user task after context compaction|Completed tool batch|fake-fixture-key-216|In-flight direct user request at compaction start/);
       if (change === "none") {
         assert.ok(continued.includes(original));
         assert.match(continued, restoredRequest);

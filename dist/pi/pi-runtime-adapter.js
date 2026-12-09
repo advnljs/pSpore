@@ -1171,9 +1171,10 @@ export class PiRuntimeAdapter {
                         compactingReadStall = undefined;
                         const record = boundRecord();
                         const user = record?.activeUser;
+                        let source;
                         if (user && record?.activeTask && !record.abortRequested && (record.compactionPending || willRetry)
                             && user.commandId === record.activePromptIds.at(-1) && record.userInput !== undefined) {
-                            const source = findOriginalUser(branchEntries, user, record.userInput);
+                            source = findOriginalUser(branchEntries, user, record.userInput);
                             if (source) {
                                 compactingUser = user;
                                 compactingReadStall = record.readStall;
@@ -1189,6 +1190,15 @@ export class PiRuntimeAdapter {
                             && snapshot.checkpointId === encodeURIComponent(currentCompaction.id)
                             && checkpointRevisionMatches(snapshot, savedCheckpoint) ? currentCompaction : undefined;
                         const manualEdit = lastManualMemoryEdit(snapshot, checkpoint, memoryTimestamp(snapshot.notesUpdatedAt), () => branchEntries);
+                        let activeMessage;
+                        if (source && canRecall && record && record.activeUser === user && !record.abortRequested
+                            && !record.heldQueue.steering.length && !record.livePrompts.steering.length
+                            && !checkpoint.cleared && !snapshot.progress?.cleared && !snapshot.readIssues.length
+                            && memoryTimestamp(source.entry.timestamp) > manualEdit) {
+                            const clearIndex = progressClearBoundaryIndex(branchEntries, markerPrefix, snapshot.progressClearRevision);
+                            if (clearIndex !== undefined && source.index > clearIndex)
+                                activeMessage = source.entry.message;
+                        }
                         // A later automatic write may repeat older refs. Keep any exclusion
                         // from a manual edit or unverified checkpoint across future summaries.
                         compactingHistoryFloor = compactionHistoryFloor(branchEntries, savedCheckpoint?.historyFloor, manualEdit, Boolean(checkpoint.fileSource || (currentCompaction && !verified)));
@@ -1202,8 +1212,8 @@ export class PiRuntimeAdapter {
                         const sessionFactCalls = new Set(summaries.flatMap((message) => message.role === "assistant"
                             ? message.content.flatMap((part) => part.type === "toolCall" && part.name === MEMORY_REMEMBER_TOOL_NAME
                                 && checkpointStateAction(part.name, part.arguments) === "append" ? [part.id] : []) : []));
-                        preparation.messagesToSummarize = attributeCompactionSources(preparation.messagesToSummarize, refs, sessionFactCalls);
-                        preparation.turnPrefixMessages = attributeCompactionSources(preparation.turnPrefixMessages, refs, sessionFactCalls);
+                        preparation.messagesToSummarize = attributeCompactionSources(preparation.messagesToSummarize, refs, sessionFactCalls, activeMessage);
+                        preparation.turnPrefixMessages = attributeCompactionSources(preparation.turnPrefixMessages, refs, sessionFactCalls, activeMessage);
                         if (preparation.messagesToSummarize.length && previous && evidence && verified
                             && !checkpoint.cleared && !checkpoint.fileSource && canRecall) {
                             const sources = compactionCheckpointReferences(snapshot.checkpoint, branchEntries, evidence, markerPrefix, verified.firstKeptEntryId, compactingHistoryFloor, compactingClearRevision);
@@ -2143,7 +2153,8 @@ function compactionSourceRefs(branch, messages, evidence, canRecall) {
     }
     return refs;
 }
-function attributeCompactionSources(messages, refs, sessionFactCalls) {
+function attributeCompactionSources(messages, refs, sessionFactCalls, activeMessage) {
+    let includesActiveRequest = false;
     const projectedMessages = messages.flatMap((original) => {
         const message = filterCompactionMessage(original, sessionFactCalls);
         if (!message)
@@ -2153,8 +2164,14 @@ function attributeCompactionSources(messages, refs, sessionFactCalls) {
             const raw = visibleMessageText(message.content);
             const safe = sanitizeEvidenceText(raw);
             const text = escapeMemoryBoundary(safe);
-            const source = isDirectUserSource(message, raw) ? (ref && text ? `Direct user ref ${ref}` : "Direct user source")
-                : "Generated session context";
+            let source = "Generated session context";
+            if (original === activeMessage && text) {
+                includesActiveRequest = true;
+                source = ref ? `In-flight direct user request at compaction start (ref ${ref})` : "In-flight direct user request at compaction start";
+            }
+            else if (isDirectUserSource(message, raw)) {
+                source = ref && text ? `Direct user ref ${ref}` : "Direct user source";
+            }
             return [{ ...message, content: [{ type: "text", text: `${source}\n${text}${sourceRedactionNotice(raw, safe)}` }] }];
         }
         if (message.role === "assistant" && ref) {
@@ -2183,8 +2200,11 @@ function attributeCompactionSources(messages, refs, sessionFactCalls) {
         return projectedMessages;
     // Pi renders several runtime-only message types as user-role text. Mark
     // their origin explicitly in both native compaction input variants.
+    const scope = activeMessage === undefined ? "" : includesActiveRequest
+        ? " Summarize the marked request separately from earlier tasks. Keep applicable constraints from earlier user turns."
+        : " The in-flight direct user request is outside this excerpt. Summarize earlier tasks as past work. Keep applicable user constraints.";
     return [{ role: "custom", customType: "pspore-compaction-source-guidance",
-            content: COMPACTION_SOURCE_GUIDANCE, display: false, timestamp: first.timestamp }, ...projectedMessages];
+            content: COMPACTION_SOURCE_GUIDANCE + scope, display: false, timestamp: first.timestamp }, ...projectedMessages];
 }
 function memoryTimestamp(date) {
     const timestamp = Date.parse(date ?? "");
