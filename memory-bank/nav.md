@@ -4,9 +4,11 @@ Windows 本地脚本回退：`src/shell/windows-script.ts`、`src/shell/windows-
 
 桌面 emoji 与图标：字体 `src/desktop/assets/fonts/`，SVG 标记 `src/desktop/renderer/icons.ts`。
 
-会话级上下文窗口（0.1.77）：上限存于 `src/sessions/session-catalog.ts`（`contextWindow`），边界常量在 `src/settings/compaction-settings.ts`，命令 `session.context-window` 在 `src/application/agent-application.ts`，生效逻辑 `src/pi/pi-runtime-adapter.ts` 的 `#contextWindow`，Daemon 接线 `src/daemon/daemon.ts`。入口：桌面 `#context-window-button`，TUI `/window`，CLI `p-spore session window ID TOKENS|model`。测试：`test/integration/session-context-window.test.ts`（需 Linux）、`test/unit/session-catalog.test.ts`。
+会话级上下文窗口（0.1.77）：上限存于 `src/sessions/session-catalog.ts`（`contextWindow`），边界常量在 `src/settings/compaction-settings.ts`，命令 `session.context-window` 在 `src/application/agent-application.ts`，生效逻辑 `src/pi/pi-runtime-adapter.ts` 的 `#contextWindow`，Daemon 接线 `src/daemon/daemon.ts`。入口：桌面标题旁 `#context-window-button`（滑块弹层），TUI `/window`，CLI `p-spore session window ID TOKENS|model`。测试：`test/integration/session-context-window.test.ts`（需 Linux）、`test/unit/session-catalog.test.ts`。
 
-根会话免审批派发：`src/policy/policy.ts` 的 `agent_spawn` 分类；测试 `test/unit/host-policy-interfaces.test.ts`。会话行新建子 Agent：`renderer.ts` 的 `createSessionActions`、`openAgentCompose`。
+根会话免审批派发：`src/policy/policy.ts` 的 `agent_spawn` 分类；测试 `test/unit/host-policy-interfaces.test.ts`。标题旁新建子 Agent 与窗口滑块（0.1.78）：`index.html` 的 `.session-title-actions`，`renderer.ts` 的 `renderContextWindowChip`、`openContextWindow`、`contextWindowStops`、`openAgentCompose`。
+
+快照 transcript 预算（0.1.78）：`src/protocol/transcript-budget.ts`；客户端缺页计算 `src/ui/shared/protocol-state.ts` 的 `missingHistoryPage`。测试 `test/unit/transcript-budget.test.ts`、`test/integration/local-gateway.test.ts`（拥挤快照用例）。真实后台演示脚本 `scripts/demo-078.mjs` 只在验证分支 `claude/desktop-verify-078`。
 
 Fork 式子任务：`test/integration/agent-manager.test.ts` 用假宿主检查派生时刻的 fork 点、首条消息和用量基线；`test/contract/pi-runtime-adapter.test.ts` 检查 Pi 会话复制与占位工具结果；`test/integration/agent-fork.test.ts` 用真实 Daemon 和本地模型接口覆盖命令派生与 `agent_spawn` 工具派生（需要 Linux `/proc`）。
 

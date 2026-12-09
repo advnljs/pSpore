@@ -1,6 +1,13 @@
 # Module: Electron Desktop
 
-## 会话行「新建子 Agent」与上下文窗口标签（0.1.77）
+## 存量会话历史补齐、标题旁子 Agent 与窗口滑块（0.1.78）
+
+- 历史补齐：`renderer.ts` 的 `loadOlderHistory(automatic)` 用共享 `missingHistoryPage`（`src/ui/shared/protocol-state.ts`）计算缺页：有 `messageOffset` 时取其前一页；消息为空但 `messageCount` 更大时取尾页（兼容旧 Daemon 发来的空快照）。`renderConversation` 末尾调用 `fillShortTranscript`：所选会话缺历史且 `scrollTop < 240` 就自动拉取；消息为空且缺历史时显示 `.history-loading`「正在载入这段对话…」，不显示欢迎页。拉取失败后 `HISTORY_RETRY_MS`（4 秒）内不再拉取（滚动触发的也一样：切换会话替换内容时滚动位置会变，会触发 scroll 事件），计时到后重绘再试。`applyTranscriptPage` 对空会话接受到达末尾的页作为尾部。
+- 标题行：`#session-title` 后的 `.session-title-actions` 含 `#session-spawn-button`（「子 Agent」，`uiIcon("spawn")`，父会话为所选视图的根）和 `#context-window-button`；状态组里不再有窗口标签。会话行操作恢复为重命名、置顶、删除三个，悬停留白 90px。
+- 窗口滑块：`#context-window-popover`（标题行内绝对定位，按钮下方滑出，`prefers-reduced-motion` 时无动画）。档位 `contextWindowStops`：32768、常用十进制档（5 万至 800 万）中小于模型窗口的、CLI 设过的非档位值，最后一档是模型窗口=跟随模型（发 `tokens: null`）。`input` 实时显示，`change` 后 260 ms 防抖再发 `session.context-window`，保存串行；保存成功后等快照回声（`awaiting`）期间滑块不回跳。点外部、Esc、再点按钮关闭，关闭时把未发出的位置发出。旧 `#context-window-dialog` 已删除。
+- 回归：`test/desktop/child-sessions.mjs` 新增三类缺历史会话（旧后台空快照、共享后的空窗口且首拉失败、只带最新 3 条），断言不出现欢迎页、请求页码、失败后不风暴重试；标题控件断言位置、子 Agent 父 id、滑块键盘防抖、点轨道起点、Esc、End 恢复跟随模型、点外部关闭；截图 00a/00b、07–09。
+
+## 会话行「新建子 Agent」与上下文窗口标签（0.1.77；0.1.78 起入口移到标题旁，对话框改为滑块，见上节）
 
 - 侧栏底部的 `#agent-compose-toggle` 与内嵌表单已删除。`createSessionActions` 在重命名前加 `.session-spawn`（`uiIcon("spawn")`），点击 `openAgentCompose(sessionId)` 打开 `#agent-compose-dialog`（显示「父会话：名称」，表单仍为 `#spawn-form`/`#spawn-objective`），`submitAgentCompose` 发送 `{ action: "agent.spawn", objective, parentId: 该行会话 }`。行内有四个按钮，悬停时 `.session-item` 右侧留 118px。
 - `#context-window-button`（会话标题区，模型名之后）显示「窗口 {formatTokens(context.window)}」，有上限时加 `.capped`；点击打开 `#context-window-dialog`，目标是所选会话的根（子任务视图编辑其根会话）。保存时前端先按 32768 至模型窗口校验，再发 `session.context-window`；「跟随模型」发 `tokens: null`。IPC 解码见 `src/desktop/ipc-contract.ts`，快照校验允许 `rootSession.contextWindow` 和 `context.modelWindow`。

@@ -4,7 +4,7 @@
   - 候选包：`p-spore-0.1.76.tgz`，SHA-256 `5db5f34d…aa806`；`p-spore-0.1.77.tgz`，SHA-256 `a040332b…49bb7`。两者都由 Git 跟踪文件生成，并在 Linux 验证通过。
   - 发布后核对 `latest`=0.1.77、`shasum`/`integrity`，从 registry 全新安装。
   - 在 `claude/npm-verify-076`、`claude/npm-verify-077` 分支分别加入 `.github/npm-verify-07x-registry.sha256` 并推送，复验公开包。
-- 0.1.76 待用户实机确认：在 Kylin 2K 机器（GPU 进程失败、软件渲染）上安装 0.1.76 overlay，复测切换会话是否立即可见、emoji 是否正常。目前修复只通过慢帧模拟和 CI 验证。
+- 0.1.78 待用户实机确认：在 Kylin 2K 机器（134 个根会话）上安装 0.1.78 overlay，并确认后台已切到新版（若提示「切换到新版后台」需点击），复测存量会话能显示历史、emoji 是否正常。0.1.77 实机反馈：存量会话仍空白（根因为快照预算，见 architecture.md 0.1.78）。
 - 0.1.76 / Windows 脚本回退：WPS 往返端到端（打开、另存、核对产物）还没有在实体 Win10 上运行。
 - 内置 Twemoji 只覆盖 Emoji 15.0，更新的 emoji 仍依赖系统字体。
 - 0.1.77 / 会话级上下文窗口很小时（接近 32K），默认保留 20000 token 的近期内容，压缩可能较频繁。如有反馈，再考虑按窗口缩放 keep/reserve。

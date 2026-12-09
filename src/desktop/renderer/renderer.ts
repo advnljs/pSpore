@@ -223,11 +223,12 @@ const THEME_STORAGE_KEY = "pspore.desktop.theme";
 const HISTORY_BACKFILL_TRIGGER_PX = 240;
 const HISTORY_PAGE_SIZE = 200;
 /**
- * Pause before an automatic history fetch is retried after one failed. Scrolling
- * still asks at once; this only stops renders from hammering a refusing daemon.
+ * Pause before history is fetched again after a fetch failed. It covers scroll
+ * events too: replacing the transcript moves its scroll position, and that
+ * scroll would otherwise retry at once on every switch to a refusing session.
  */
 const HISTORY_RETRY_MS = 4_000;
-/** When the selected session may next fetch history by itself, after a failure. */
+/** When the selected session may next fetch history, after a failure. */
 let historyRetry: { sessionId: string; at: number; timer: ReturnType<typeof setTimeout> } | undefined;
 /** How many restored full messages are kept, so scrollback cannot grow forever. */
 const FULL_TEXT_CACHE_ENTRIES = 4;
@@ -1866,11 +1867,11 @@ function handleTranscriptScroll(): void {
  * message the reader was looking at rather than to a scroll offset that the
  * prepended history has just moved.
  */
-async function loadOlderHistory(automatic = false): Promise<void> {
+async function loadOlderHistory(): Promise<void> {
   if (transcriptState.loadingHistory) return;
   const snapshot = store.snapshot();
   const sessionId = snapshot.selectedSessionId;
-  if (automatic && historyRetry?.sessionId === sessionId && Date.now() < historyRetry.at) return;
+  if (historyRetry?.sessionId === sessionId && Date.now() < historyRetry.at) return;
   const missing = missingHistoryPage(snapshot.kernel.sessions[sessionId], HISTORY_PAGE_SIZE);
   if (!missing) return;
   transcriptState.loadingHistory = true;
@@ -1917,7 +1918,7 @@ function deferHistoryRetry(sessionId: string): void {
 function fillShortTranscript(sessionId: string): void {
   if (sessionId !== store.snapshot().selectedSessionId) return;
   if (elements.transcript.scrollTop >= HISTORY_BACKFILL_TRIGGER_PX) return;
-  void loadOlderHistory(true);
+  void loadOlderHistory();
 }
 
 function isTranscriptPage(value: unknown): value is {

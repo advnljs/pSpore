@@ -1,5 +1,11 @@
 # Architecture
 
+## 2026-12-09 快照 transcript 预算按会话分配（0.1.78）
+
+- 问题：握手快照和 `status.get` 由通用 `boundPublishedValue`（8 MiB）按对象顺序裁剪，会话按目录 `createdAt` 恢复，靠前的旧会话耗尽预算后，较新的会话 `messages` 被清空而 `messageOffset` 不变（常为 0），客户端认为没有历史。134 会话模拟中 103 个为空。
+- 方案：`src/protocol/transcript-budget.ts`。`boundSnapshotTranscripts` 先按会话水位分配 `MAX_SNAPSHOT_TRANSCRIPT_CHARS`（8 MiB 的 3/4），裁掉的旧消息推进 `messageOffset`，再交给通用上限；`boundTranscriptWindow` 限制单个会话视图（`#view`）和 `session.transcript` 历史页（4 MiB，至少留最新一条），同样推进 offset/from。不变式：`messageOffset + messages.length = messageCount`。接入点：`local-gateway.ts` 握手、`agent-application.ts` 的 `status.get`、`#view`、`session.transcript`。
+- 客户端（桌面、TUI）按 `missingHistoryPage` 补齐缺失历史；TUI `/select` 到空会话时也自动取尾页。
+
 ## 2026-12-09 会话级上下文窗口与根会话免审批派发（0.1.77）
 
 - 根会话目录记录新增可选 `contextWindow`（`session-catalog.json`，旧文件无此字段照常读取；越界值拒绝加载）。命令 `session.context-window`（payload `{ tokens: number | null }`）写入并刷新该根会话及其子任务的快照。Pi 适配器通过 `sessionContextWindow(sessionId)` 回调取上限，有效窗口 = min(上限, 模型窗口)，同时用于 `context.window` 和自动压缩阈值 `min(trigger, window − reserve)`；上限小于模型窗口时快照附带 `context.modelWindow`。客户端：桌面「窗口」标签、TUI `/window`、CLI `session window`。
