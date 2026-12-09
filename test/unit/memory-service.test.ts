@@ -39,7 +39,7 @@ describe("memory service", () => {
 
     await assert.rejects(send("yellow", "a separate crossbar"), (error: Error) => {
       assert.match(error.message, /Nothing was saved for this batch/);
-      assert.match(error.message, /entries\[1\]\.edits\[0\]\.after Copy each changed value/);
+      assert.match(error.message, /entries\[1\]\.edits\[0\]\.after Patch after value unverified\. No exact match/);
       assert.match(error.message, /entries\[1\]\.supplement A supplement must be a complete statement/);
       assert.doesNotMatch(error.message, /entries\[0\]|edits\[1\]|yellow|crossbar/);
       return true;
@@ -54,6 +54,64 @@ describe("memory service", () => {
     assert.equal((saved.details as { replaced: number }).replaced, 2);
     const updated = await readFile(path, "utf8");
     assert.ok(current.every((fact) => updated.includes(fact)) && updated.includes(supplement));
+  });
+
+  test("explains rejected after values without confirming hidden matches or changing atomic writes", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    const header = "# Keep the editor's note.\n";
+    const saved = "Use maple trays, pine signs, oak tags, brass hooks and short screws.";
+    const single = "Catalog covers use linen stock.";
+    await writeFile(path, header);
+    const memory = new MemoryService({ workspaceRoot: root });
+    await memory.curate(digest(header), [saved, single].map((fact) => ({ fact, sources: ["session:older"] })));
+    const initial = await readFile(path, "utf8");
+    const [firstId, secondId] = [...initial.matchAll(/pSpore-memory-entry:([a-f0-9]{64})/g)].map((match) => match[1]!);
+    let text = "Use quartzite trays. Seal the archive; angle the labels. A manual says ‘sherbet plate’.\n\n"
+      + "```\nexample stamp\n```\n\nCatalog covers use slatetone stock.";
+    const curate = createMemoryTools("main", memory, () => ({ recording: "main@literal", text }))
+      .find(({ name }) => name === "memory_curate")!;
+    const call = (entries: unknown[]) => curate.execute("fragment-diagnostics", {
+      expectedSha256: digest(initial), entries,
+    }, undefined, undefined, {} as never);
+    const patch = (edits: { before: string; after: string }[]) => ({ operation: "patch", entryId: firstId, edits });
+    const full = { operation: "patch", entryId: secondId, edits: [{ before: single, after: "Catalog covers use slate stock." }] };
+    const failed = [patch([
+      { before: "maple", after: "quartz" }, { before: "pine", after: "archive; angle" },
+      { before: "oak", after: "sherbet plate" }, { before: "brass", after: "example stamp" },
+      { before: "short", after: "medium" },
+    ]), full];
+    await assert.rejects(call(failed), (error: Error) => {
+      assert.match(error.message, /Nothing was saved for this batch/);
+      assert.match(error.message, /entries\[0\]\.edits\[0\]\.after .*cuts a word or token boundary/);
+      assert.match(error.message, /entries\[0\]\.edits\[1\]\.after .*crosses a sentence or clause boundary/);
+      assert.match(error.message, /entries\[0\]\.edits\[2\]\.after .*outside eligible user prose/);
+      assert.match(error.message, /entries\[0\]\.edits\[3\]\.after .*outside eligible user prose/);
+      assert.match(error.message, /entries\[0\]\.edits\[4\]\.after .*No exact match/);
+      assert.match(error.message, /entries\[1\]\.edits\[0\]\.after .*value extracted from the whole-entry patch.*cuts a word or token boundary/);
+      assert.doesNotMatch(error.message, /quartz|archive; angle|sherbet|example stamp|medium|slatetone/);
+      return true;
+    });
+    assert.equal(await readFile(path, "utf8"), initial);
+
+    const reason = (value: string) => call([patch([{ before: "maple", after: value }])]).then(
+      () => assert.fail("The invalid fragment was saved"), (error: Error) => error.message);
+    text = "A local note.\nPassword: unreal-private-fixture.\nChoose quartzite trays.";
+    const privateMatch = await reason("unreal-private-fixture");
+    assert.equal(privateMatch, await reason("absent-public-fixture"));
+    assert.doesNotMatch(privateMatch, /unreal-private-fixture|No exact match|literal appears|exact occurrence|line \d/i);
+    assert.match(await reason("Password: unreal-injected-value"), /single-line patch text.*without credentials/);
+    text = "Listen to the room log.\n".repeat(400) + "Choose quartzite trays.";
+    assert.equal(await reason("quartz"), privateMatch);
+    text = "The reproduced display note reads “Use quartzite trays.";
+    assert.equal(await reason("quartz"), privateMatch);
+    assert.equal(await readFile(path, "utf8"), initial);
+
+    text = "Use quartzite trays for later reviews. Catalog covers use slate stock.";
+    const result = await call([patch([{ before: "maple", after: "quartzite" }]), full]);
+    assert.equal((result.details as { replaced: number }).replaced, 2);
+    const updated = await readFile(path, "utf8");
+    assert.ok(updated.includes(saved.replace("maple", "quartzite")) && updated.includes("Catalog covers use slate stock."));
   });
 
   test("narrows whole-entry patches for short facts with a verified, intact frame in one atomic batch", async () => {
@@ -132,7 +190,11 @@ describe("memory service", () => {
     await assert.rejects(send([
       patch,
       { operation: "patch", entryId: otherId, edits: [{ before: "gray", after: "blue" }] },
-    ]), /entries\[1\]\.edits\[0\]\.after Copy each changed value/);
+    ]), (error: Error) => {
+      assert.match(error.message, /entries\[1\]\.edits\[0\]\.after Patch after value unverified\. No exact match/);
+      assert.doesNotMatch(error.message, /entries\[0\]|value extracted from the whole-entry patch/);
+      return true;
+    });
     user = `${refreshed}\n\nThis applies only to the trial run.`;
     await assert.rejects(send([patch]), /entries\[0\]\.edits\[0\]\.after/);
     user = `> ${refreshed}`;
@@ -193,7 +255,7 @@ describe("memory service", () => {
     await assert.rejects(call([{ ...patch, replaceSources: true }]), /Omit replaceSources.*edit sources separately/);
     await assert.rejects(call([{ ...patch, wholeEntryInstruction: "Replace every setting." }]), /Omit wholeEntryInstruction/);
     await assert.rejects(call([{ ...patch, edits: [] }]), /requires entryId and edits or supplement/);
-    await assert.rejects(call([{ ...patch, edits: [{ before: "Fern", after: "Unauthorized" }] }]), /Copy each changed value/);
+    await assert.rejects(call([{ ...patch, edits: [{ before: "Fern", after: "Unauthorized" }] }]), /No exact match in the current direct user message/);
     await assert.rejects(call([{ ...patch, edits: [{ before: "Fern", after: "Iris" }, { before: "is Fern", after: "is Iris" }] }]),
       /must not overlap/);
     await assert.rejects(call([{ ...patch, sources: ["file:.env"] }]), /Sensitive values or paths/);
@@ -299,9 +361,9 @@ describe("memory service", () => {
     await assert.rejects(call([{ ...patch, supplement: "14 点" }]), /supplement must be a complete statement with its scope/);
     await assert.rejects(call([{ ...patch, edits: [...patch.edits, { before: "收发负责人是祝河", after: "梁萤" }] }]), /must not overlap/);
     await assert.rejects(call([patch, { operation: "patch", entryId: otherEntryId, edits: [{ before: "雪松", after: "未证实" }] }]),
-      /Copy each changed value/);
+      /No exact match in the current direct user message/);
     text = "Read this sample. The example says “梁萤”. 内务改用横格纸。 仅供公开清单使用 14 点。";
-    await assert.rejects(call([patch]), /Copy each changed value from the current user's own words/);
+    await assert.rejects(call([patch]), /outside eligible user prose/);
     assert.equal(await readFile(path, "utf8"), initial);
 
     text = `改一下保存的设置。\n\n${correction} ${supplement} 请更新。`;

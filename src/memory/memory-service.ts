@@ -221,20 +221,24 @@ async function curateEntries(current: string, entries: readonly CuratedEntry[], 
       await verifyFact.verifyPatch(fragments, supplements);
     } catch (error) {
       if (!(error instanceof MemoryPatchSourceError)) throw error;
-      const fragmentFields: string[] = [];
+      const fragmentFields: { field: string; derived: boolean }[] = [];
       const supplementFields: string[] = [];
       for (const [index, entry] of entries.entries()) {
         if (entry.operation !== "patch") continue;
         const normalized = normalizedPatches.get(entry);
         if (!normalized || normalized.statementToVerify !== undefined) {
-          for (const [edit] of entry.edits.entries()) fragmentFields.push(`entries[${index}].edits[${edit}].after`);
+          for (const [edit] of entry.edits.entries()) {
+            fragmentFields.push({ field: `entries[${index}].edits[${edit}].after`, derived: normalized !== undefined });
+          }
         }
         if (entry.supplement !== undefined) supplementFields.push(`entries[${index}].supplement`);
       }
-      const changedValue = error.invalid ? error.message : "Copy each changed value from the current user's own words.";
       const supplement = error.invalid ? error.message : "A supplement must be a complete statement with its scope.";
       throw curationRejected([
-        ...error.fragments.map((index) => `${fragmentFields[index]} ${changedValue}`),
+        ...error.fragments.map((index) => {
+          const { field, derived } = fragmentFields[index]!;
+          return `${field} ${error.describeFragment(index, derived)}`;
+        }),
         ...error.supplements.map((index) => `${supplementFields[index]} ${supplement}`),
       ]);
     }

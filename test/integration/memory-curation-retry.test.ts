@@ -110,7 +110,11 @@ test("pauses repeated failed curation for one Pi generation and preserves other 
         send(response, [patch(`repair-${index}`, after)]);
         response = await api.next();
         assert.deepEqual(toolNames(), available, "rejected patch remains correctable in the next generation");
-        assert.match(result(`repair-${index}`), /changed value from the current user/);
+        const refusal = result(`repair-${index}`);
+        assert.match(refusal, /entries\[0\]\.edits\[0\]\.after Patch after value unverified\./);
+        assert.match(refusal, after === "cork holder"
+          ? /The literal cuts a word or token boundary\./
+          : /No exact match in the current direct user message\./);
         assert.equal(notice.test(JSON.stringify(api.requests.at(-1))), !refining && index === 2);
         assert.deepEqual(await readFile(memoryPath), original);
       }

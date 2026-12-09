@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { PATCH_VALUE_UNVERIFIED } from "../memory/curated-memory-patch.js";
 import { ENTRY_ID_PATTERN } from "../memory/memory-service.js";
 import { prepareCurateParameters } from "../memory/memory-tools.js";
 const CURATE_TOOL = "memory_curate";
@@ -13,6 +14,7 @@ const DETERMINISTIC_EDIT_FAILURES = [
     "Patch preserves the saved sources.",
     "A whole replacement could discard other saved facts.",
     "Copy each changed value from the current user's own words.",
+    PATCH_VALUE_UNVERIFIED,
     "A supplement must be a complete statement with its scope.",
     "Supply concise, single-line patch text copied from the current user,",
     "Use separate exact fragments to edit different parts of an entry.",

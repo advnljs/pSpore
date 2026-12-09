@@ -1,5 +1,5 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
-import { filterMemoryText } from "./memory-privacy.js";
+import { filterMemoryText, MEMORY_REDACTION } from "./memory-privacy.js";
 import { QUOTED_SPAN, userProse } from "./user-fact-source.js";
 export class MemoryPatchEditError extends Error {
     editIndex;
@@ -12,21 +12,44 @@ export class MemoryPatchSourceError extends Error {
     invalid;
     fragments;
     supplements;
-    constructor(invalid, fragments, supplements) {
+    fragmentFailures;
+    constructor(invalid, fragments, supplements, fragmentFailures) {
         super(invalid ? "Supply concise, single-line patch text copied from the current user, without credentials."
-            : "Copy each changed value from the current user's own words. A supplement must be a complete statement with its scope. Keep directions to the assistant out of the fact.");
+            : PATCH_VALUE_UNVERIFIED);
         this.invalid = invalid;
         this.fragments = fragments;
         this.supplements = supplements;
+        this.fragmentFailures = fragmentFailures;
+    }
+    describeFragment(index, derived) {
+        if (this.invalid)
+            return this.message;
+        const context = derived ? "This checks the value extracted from the whole-entry patch. " : "";
+        const reason = this.fragmentFailures?.get(index) ?? "unverified";
+        return `${PATCH_VALUE_UNVERIFIED} ${context}${PATCH_FRAGMENT_GUIDANCE[reason]}`;
     }
 }
 export const MAX_MEMORY_PATCH_PARTS = 50;
 export const MAX_MEMORY_PATCH_TEXT = 2_000;
+export const PATCH_VALUE_UNVERIFIED = "Patch after value unverified.";
+const MAX_DIAGNOSTIC_SOURCE_LENGTH = 8_192;
+const MAX_FRAGMENT_DIAGNOSTICS = 6;
+const MAX_DIAGNOSTIC_QUOTE_MARKS = 64;
+const PATCH_FRAGMENT_GUIDANCE = {
+    absent: "No exact match in the current direct user message. Use its exact new value or ask the user to state it.",
+    excluded: "The literal is outside eligible user prose, such as quotes or code. Ask for the user's own standalone correction.",
+    clause: "The literal crosses a sentence or clause boundary. Use one complete value from a single clause per edit.",
+    token: "The literal cuts a word or token boundary. Use the complete changed value.",
+    unverified: "Use an exact unquoted new value within the existing scope, or ask the user to state it.",
+};
 const WORDS = new Intl.Segmenter(undefined, { granularity: "word" });
 const SENTENCES = new Intl.Segmenter(undefined, { granularity: "sentence" });
 const CLAUSE_END = /[;；]/u;
 const LIST_SEPARATOR = /[;；,，、]/u;
 const CLAUSE_SEPARATOR = /[;；,，、]/gu;
+const QUOTED_CLAUSE_START = /^["'`“‘«‹「『]/u;
+const QUOTATION_DELIMITER = /["`“”‘«»‹›„‟「」『』〈〉《》]|(?<!\p{L})['’]/u;
+const QUOTATION_DELIMITERS = new RegExp(QUOTATION_DELIMITER.source, "gu");
 const MAX_SHORT_RECORD_WORDS = 16;
 export function mayContainMultipleFacts(fact) {
     const masked = maskQuotations(fact);
@@ -232,20 +255,81 @@ export async function verifyMemoryPatchSource(input, fragments, supplements, sig
     }
     signal?.throwIfAborted();
     if (values.size || clauses.size) {
-        throw new MemoryPatchSourceError(false, indexesOf(fragments, values), indexesOf(supplements, clauses));
+        const indexes = indexesOf(fragments, values);
+        throw new MemoryPatchSourceError(false, indexes, indexesOf(supplements, clauses), diagnoseFragments(input, fragments, indexes));
     }
+}
+function diagnoseFragments(input, fragments, indexes) {
+    if (!indexes.length || input.length > MAX_DIAGNOSTIC_SOURCE_LENGTH
+        // Avoid a second quotation scan on long runs of unmatched delimiters.
+        || (input.match(QUOTATION_DELIMITERS)?.length ?? 0) > MAX_DIAGNOSTIC_QUOTE_MARKS
+        || input.includes(MEMORY_REDACTION) || filterMemoryText(input) !== input)
+        return undefined;
+    const failures = new Map();
+    const found = [];
+    for (const index of indexes.slice(0, MAX_FRAGMENT_DIAGNOSTICS)) {
+        const literal = input.includes(fragments[index]);
+        failures.set(index, literal ? "excluded" : "absent");
+        if (literal)
+            found.push(index);
+    }
+    if (!found.length)
+        return failures;
+    for (const paragraph of userProse(input)) {
+        const relevant = found.filter((index) => failures.get(index) !== "token" && paragraph.includes(fragments[index]));
+        if (!relevant.length)
+            continue;
+        const prose = unquotedSections(paragraph);
+        if (!prose || !input.includes(paragraph)) {
+            for (const index of relevant)
+                if (failures.get(index) === "excluded")
+                    failures.set(index, "unverified");
+            continue;
+        }
+        const matches = relevant.filter((index) => prose.some((text) => text.includes(fragments[index])));
+        if (!matches.length)
+            continue;
+        const clauses = completeClauses(paragraph, true).map((clause) => ({
+            eligible: !QUOTED_CLAUSE_START.test(clause), prose: unquotedSections(clause) ?? [],
+        }));
+        for (const index of matches) {
+            const value = fragments[index];
+            const containing = clauses.filter(({ prose }) => prose.some((text) => text.includes(value)));
+            if (!containing.length)
+                failures.set(index, "clause");
+            else if (containing.some(({ eligible }) => eligible))
+                failures.set(index, "token");
+        }
+    }
+    return failures;
+}
+function unquotedSections(text) {
+    const sections = [];
+    let start = 0;
+    for (const { 0: quoted, index } of text.matchAll(QUOTED_SPAN)) {
+        const before = text.slice(start, index);
+        if (QUOTATION_DELIMITER.test(before))
+            return undefined;
+        sections.push(before);
+        start = index + quoted.length;
+    }
+    const tail = text.slice(start);
+    if (QUOTATION_DELIMITER.test(tail))
+        return undefined;
+    sections.push(tail);
+    return sections;
 }
 function indexesOf(parts, missing) {
     return parts.flatMap((part, index) => missing.has(part) ? [index] : []);
 }
-function completeClauses(text) {
+function completeClauses(text, includeQuoted = false) {
     const masked = maskQuotations(text);
     const result = [];
     for (const { segment, index } of SENTENCES.segment(masked)) {
         let position = index;
         for (const part of segment.split(CLAUSE_END)) {
             const raw = text.slice(position, position + part.length).trim();
-            if (raw && !/^["'`“‘«‹「『]/u.test(raw))
+            if (raw && (includeQuoted || !QUOTED_CLAUSE_START.test(raw)))
                 result.push(raw);
             position += part.length + 1;
         }
