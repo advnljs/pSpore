@@ -212,7 +212,7 @@ function prepareRememberParameters(input: unknown): Static<typeof rememberParame
   return intent.target === "session" ? { sessionFact: intent.fact } : { crossSessionFact: intent.fact };
 }
 
-function prepareCurateParameters(input: unknown): Static<typeof factParameters> | Static<typeof revisionParameters> {
+export function prepareCurateParameters(input: unknown): Static<typeof factParameters> | Static<typeof revisionParameters> {
   // A filled top-level fact cannot turn a requested entry change into an add.
   if (isRecord(input) && ("expectedSha256" in input || "entries" in input)) {
     const { fact: _unused, ...revision } = input;

@@ -195,7 +195,7 @@ function prepareRememberParameters(input) {
         throw new Error(REMEMBER_INPUT_ERROR);
     return intent.target === "session" ? { sessionFact: intent.fact } : { crossSessionFact: intent.fact };
 }
-function prepareCurateParameters(input) {
+export function prepareCurateParameters(input) {
     // A filled top-level fact cannot turn a requested entry change into an add.
     if (isRecord(input) && ("expectedSha256" in input || "entries" in input)) {
         const { fact: _unused, ...revision } = input;

@@ -5,7 +5,7 @@
 - `docs/long-run-memory.md` 说明用户如何查看或更正记忆、找回旧答复，以及如何接续已停止的工作。
 - `src/memory/user-fact-source.ts` 核对用户原话，`src/memory/curated-memory-patch.ts` 处理已存条目的局部更正。
 - `src/sessions/session-evidence.ts` 和 `src/memory/session-checkpoint-tool.ts` 提供同一会话按角色检索、列目录及翻页。
-- `src/pi/curation-retry-pause.ts` 处理同项更正连续失败；`src/pi/read-stall.ts` 识别同一工作跨压缩反复重读。相关测试见 `test/integration/memory-curation-retry.test.ts`、`test/integration/session-evidence.test.ts` 和 `test/unit/read-stall.test.ts`。
+- `src/pi/curation-retry-pause.ts` 区分重复失败的阻塞与仍在修正的全局条目；`src/pi/read-stall.ts` 识别同一工作跨压缩反复重读。相关测试见 `test/integration/memory-curation-retry.test.ts`、`test/integration/session-evidence.test.ts` 和 `test/unit/read-stall.test.ts`。
 
 ## 在当前会话检索已确认事实
 
