@@ -1,28 +1,30 @@
 import { lstat, readdir } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 
-import { atomicWriteTarget, localPathKey } from "../platform/local-filesystem.js";
-import { existingRealPath, USER_MEMORY_FILE } from "./memory-paths.js";
+import type { ResolvedEditPath } from "../platform/edit-path.js";
+import { localPathKey } from "../platform/local-filesystem.js";
+import { existingRealPath, GLOBAL_MEMORY_FILE, USER_MEMORY_FILE } from "./memory-paths.js";
 import { DURABLE_MEMORY_SCOPE, SESSION_MEMORY_SCOPE } from "./retention-scope.js";
 
 export const PROFILE_EDIT_GUIDANCE = `${SESSION_MEMORY_SCOPE} Use memory_remember sessionFact for confirmed task facts. `
   + `${DURABLE_MEMORY_SCOPE} Use memory_remember crossSessionFact for such additions in this turn. `
   + "For an existing global correction, read MEMORY.md and use memory_curate to replace the entry. The runtime records the session source.";
 
-export async function isUserProfileTarget(workspaceRoot: string, path: string, canonicalTarget: string): Promise<boolean> {
-  const profile = join(workspaceRoot, USER_MEMORY_FILE);
-  const profileKey = localPathKey(profile);
-  if (localPathKey(path) === profileKey) return true;
-  const canonicalKey = localPathKey(canonicalTarget);
-  const backing = await existingRealPath(profile);
-  if (canonicalKey !== profileKey && (!backing || canonicalKey !== localPathKey(backing))) return false;
-  const target = await atomicWriteTarget(path);
+export async function isMemoryEditTarget(workspaceRoot: string, file: typeof USER_MEMORY_FILE | typeof GLOBAL_MEMORY_FILE,
+  path: string, { target, readTarget }: ResolvedEditPath): Promise<boolean> {
+  const managed = join(workspaceRoot, file);
+  const managedKey = localPathKey(managed);
   const targetKey = localPathKey(target);
-  if (targetKey === profileKey || (backing && targetKey === localPathKey(backing))) return true;
+  if (localPathKey(path) === managedKey || targetKey === managedKey) return true;
+  const canonicalKey = localPathKey(readTarget);
+  const backing = await existingRealPath(managed);
+  const backingKey = backing && localPathKey(backing);
+  if (canonicalKey !== managedKey && canonicalKey !== backingKey) return false;
+  if (targetKey === backingKey) return true;
   // A case alias can resolve to the same leaf on a case-insensitive volume. A
   // leaf symlink at any other path is replaced without editing its referent.
   if (!(await lstat(target)).isSymbolicLink()) return true;
-  if (dirname(target) !== workspaceRoot || basename(target).toLowerCase() !== USER_MEMORY_FILE.toLowerCase()) return false;
+  if (dirname(target) !== workspaceRoot || basename(target).toLowerCase() !== file.toLowerCase()) return false;
   return !(await readdir(workspaceRoot)).includes(basename(target));
 }
 

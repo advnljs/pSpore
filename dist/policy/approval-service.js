@@ -201,7 +201,10 @@ export class PolicyToolGate {
         const oneTimeDiagnostic = request.toolName === "process_details.admin";
         const oneTimeApproval = oneTimeDiagnostic || evaluation.approvalScope === "once";
         const diagnostic = request.toolName === "process_details" || oneTimeDiagnostic;
-        if (request.deniedCapabilities?.includes(evaluation.capability) || (diagnostic && request.deniedCapabilities?.includes("process.exec"))) {
+        const parentDenied = request.deniedCapabilities;
+        if (parentDenied && (parentDenied.includes(evaluation.capability) ||
+            evaluation.additionalCapabilities?.some((capability) => parentDenied.includes(capability)) ||
+            (diagnostic && parentDenied.includes("process.exec")))) {
             return { decision: "deny", reason: "Denied by parent agent permission ceiling", terminate: false };
         }
         if (evaluation.decision === "deny") {

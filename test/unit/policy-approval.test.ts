@@ -132,6 +132,101 @@ describe("policy", () => {
     }
   });
 
+  test("editing global memory applies memory restrictions alongside filesystem rules", async () => {
+    const { root } = await rootFixture();
+    const workspace = await realpath(root);
+    const memory = join(workspace, "MEMORY.md");
+    const request = { sessionId: "main", toolCallId: "edit-memory", toolName: "edit",
+      input: { path: memory, expectedSha256: "missing", content: "A preference." } };
+    const fsAllow = { capability: "fs.write", effect: "allow", target: memory } as const;
+    const memoryRule = (effect: "allow" | "ask" | "deny", target = memory) =>
+      ({ capability: "memory.write", effect, target }) as const;
+    const cases = [
+      { rules: [fsAllow, memoryRule("deny")], decision: "deny" },
+      { rules: [fsAllow, memoryRule("allow"), memoryRule("deny", workspace)], decision: "deny" },
+      { rules: [fsAllow, memoryRule("ask")], decision: "ask" },
+      { rules: [fsAllow, memoryRule("ask", workspace)], decision: "ask" },
+      { rules: [{ ...fsAllow, effect: "deny" }, memoryRule("ask")], decision: "deny" },
+      { rules: [{ ...fsAllow, effect: "deny" }, memoryRule("allow")], decision: "deny" },
+      { rules: [fsAllow, memoryRule("allow")], decision: "allow" },
+      { rules: [], decision: "allow" },
+    ] as const;
+    for (const { rules, decision } of cases) {
+      const policy = await PolicyEngine.create({ workspaceRoot: root, cwd: root, mode: "allow_all", rules });
+      const edit = await policy.evaluate(request);
+      assert.equal(edit.decision, decision, JSON.stringify(rules));
+      assert.equal(edit.capability, "fs.write");
+      assert.deepEqual(edit.additionalCapabilities, ["memory.write"]);
+      if (decision === "ask") {
+        assert.equal(edit.approvalScope, "once");
+        assert.equal(edit.canonicalTarget, memory);
+      }
+      const ordinary = await policy.evaluate({ ...request, input: { ...request.input, path: "inventory.md" } });
+      assert.equal(ordinary.decision, "allow");
+      assert.equal(ordinary.additionalCapabilities, undefined);
+    }
+    const closed = await PolicyEngine.create({ workspaceRoot: root, cwd: root, mode: "deny", rules: [memoryRule("allow")] });
+    assert.equal((await closed.evaluate(request)).decision, "deny", "a memory allow does not grant file editing");
+  });
+
+  test("a global memory edit checks parent ceilings and receives its own approval", async () => {
+    const { root, state } = await rootFixture();
+    const workspace = await realpath(root);
+    const memory = join(workspace, "MEMORY.md");
+    const policy = await PolicyEngine.create({ workspaceRoot: root, cwd: root, mode: "ask_all",
+      rules: [{ capability: "memory.write", effect: "ask", target: memory }] });
+    const approvals = new ApprovalService({ pendingPath: join(state, "pending.json"),
+      auditPath: join(state, "audit.jsonl"), timeoutMs: 2_000 });
+    await approvals.initialize();
+    const gate = new PolicyToolGate(policy, approvals);
+    const request = { sessionId: "main", toolCallId: "edit-memory", toolName: "edit",
+      input: { path: memory, expectedSha256: "missing", content: "A preference." } };
+    try {
+      for (const capability of ["memory.write", "fs.write"]) {
+        const result = await gate.authorize({ ...request, deniedCapabilities: [capability] });
+        assert.equal(result.decision, "deny");
+        assert.deepEqual(approvals.list(), []);
+      }
+
+      const append = gate.authorize({ ...request, toolName: "memory_append", toolCallId: "append", input: { fact: "A historical note." } });
+      await waitFor(() => approvals.list().length === 1);
+      const [workspaceApproval] = approvals.list();
+      assert.equal(workspaceApproval?.canonicalTarget, workspace);
+      await approvals.resolve(workspaceApproval!.id, { approved: true, scope: "session", actor: "tester" });
+      assert.equal((await append).decision, "allow");
+
+      for (const [index, approved] of [true, false].entries()) {
+        const edit = gate.authorize({ ...request, toolCallId: `edit-${index}` });
+        await waitFor(() => approvals.list().length === 1);
+        const [pending] = approvals.list();
+        assert.ok(pending);
+        assert.equal(pending.canonicalTarget, memory);
+        assert.deepEqual(pending.allowedScopes, ["once"]);
+        await approvals.resolve(pending.id, { approved, scope: "once", actor: "tester" });
+        const result = await edit;
+        assert.equal(result.decision, approved ? "allow" : "deny");
+        if (result.decision === "allow") assert.equal(result.editPath?.target, memory);
+      }
+    } finally {
+      await approvals.close();
+    }
+  });
+
+  test("an edit to the backing file of linked MEMORY.md follows the memory policy", { skip: process.platform === "win32" }, async () => {
+    const { root } = await rootFixture();
+    const workspace = await realpath(root);
+    const memory = join(workspace, "MEMORY.md");
+    const backing = join(workspace, "preferences.md");
+    await writeFile(backing, "A hand-maintained preference.");
+    await symlink("preferences.md", memory);
+    const policy = await PolicyEngine.create({ workspaceRoot: root, cwd: root, mode: "allow_all",
+      rules: [{ capability: "memory.write", effect: "deny", target: memory }] });
+    const request = { sessionId: "main", toolCallId: "edit-preference", toolName: "edit" };
+    assert.equal((await policy.evaluate({ ...request, input: { path: backing } })).decision, "deny");
+    assert.equal((await policy.evaluate({ ...request, input: { path: memory } })).decision, "deny");
+    assert.equal((await policy.evaluate({ ...request, input: { path: "ordinary.md" } })).decision, "allow");
+  });
+
   test("protected Windows process details require fresh approval and deny unattended requests", async () => {
     const { root, state } = await rootFixture();
     const options = { workspaceRoot: root, cwd: root, platform: "win32", mode: "allow_all" } as const;

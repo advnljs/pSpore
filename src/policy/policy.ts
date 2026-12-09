@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import type { PermissionMode, PermissionRule } from "../config/config.js";
 import type { ToolAuthorizationRequest } from "../domain/runtime.js";
 import { GLOBAL_MEMORY_FILE, USER_MEMORY_FILE } from "../memory/memory-paths.js";
-import { isUserProfileTarget, namesUserProfile, PROFILE_EDIT_GUIDANCE } from "../memory/profile-edit.js";
+import { isMemoryEditTarget, namesUserProfile, PROFILE_EDIT_GUIDANCE } from "../memory/profile-edit.js";
 import { MEMORY_REMEMBER_TOOL_NAME, REMEMBER_INPUT_ERROR, rememberIntent } from "../memory/remember-intent.js";
 import { resolveEditPath, type ResolvedEditPath } from "../platform/edit-path.js";
 import { localAbsolutePathComparison, localPathKey } from "../platform/local-filesystem.js";
@@ -31,6 +31,7 @@ export type Capability =
 export interface PolicyEvaluation {
   decision: "allow" | "ask" | "deny";
   capability: Capability;
+  additionalCapabilities?: readonly Capability[];
   canonicalTarget?: string;
   editPath?: ResolvedEditPath;
   summary: string;
@@ -104,19 +105,35 @@ export class PolicyEngine {
     const edit = classified.editPath;
     const implicitParents = request.input["expectedSha256"] === "missing" ? edit?.missingParents ?? [] : [];
     const targets = new Set([classified.canonicalTarget, ...(edit ? [edit.target, ...implicitParents] : [])]);
-    const memoryFileRules = globalMemoryTarget === undefined ? [] : rules.filter(({ target }) =>
-      target !== undefined && targetMatches(target, globalMemoryTarget, this.#platform) &&
-      !targetMatches(target, classified.canonicalTarget, this.#platform));
-    const decisions = [...targets].map((path) => explicitDecision([...memoryFileRules, ...rules.filter(({ target, effect }) =>
+    const decisions = [...targets].map((path) => explicitDecision(rules.filter(({ target, effect }) =>
       target === undefined || targetMatches(target, path, this.#platform) ||
-        (effect === "deny" && targetMatches(target, profilePath, this.#platform)))]));
+        (effect === "deny" && targetMatches(target, profilePath, this.#platform)))));
     // A narrow file allow may not grant creation of otherwise denied parents.
-    const explicit = edit && this.#mode === "deny" && decisions.includes(undefined)
+    let explicit = edit && this.#mode === "deny" && decisions.includes(undefined)
       ? "deny"
       : combinedDecision(decisions);
-    if (globalMemoryTarget !== undefined && explicit === "ask" && explicitDecision(memoryFileRules) === "ask") {
-      // A file-specific approval cannot be satisfied by an older workspace grant.
-      classified.canonicalTarget = globalMemoryTarget;
+    if (globalMemoryTarget !== undefined) {
+      const memoryRules = this.#rules.filter(({ capability, target }) =>
+        (capability === "memory.write" || capability === "*") &&
+        (target === undefined || targetMatches(target, this.#workspaceRoot, this.#platform) ||
+          targetMatches(target, globalMemoryTarget, this.#platform)));
+      const memoryDecision = explicitDecision(memoryRules);
+      if (!edit) {
+        explicit = memoryDecision;
+        // A file-specific approval cannot be satisfied by an older workspace grant.
+        if (explicit === "ask" && memoryRules.some(({ target, effect }) => effect === "ask" &&
+          target !== undefined && !targetMatches(target, this.#workspaceRoot, this.#platform))) {
+          classified.canonicalTarget = globalMemoryTarget;
+        }
+      } else if (explicit !== "deny") {
+        // Keep the edit's filesystem restrictions and apply any additional memory restrictions.
+        if (memoryDecision === "deny") explicit = "deny";
+        if (memoryDecision === "ask") {
+          explicit = "ask";
+          classified.canonicalTarget = globalMemoryTarget;
+          classified.approvalScope = "once";
+        }
+      }
     }
 
     if (request.toolName === "process_details.admin") {
@@ -224,7 +241,10 @@ export class PolicyEngine {
         const absolute = isAbsolute(path) ? resolve(path) : resolve(this.#cwd, path);
         const editPath = request.toolName === "edit" ? await resolveEditPath(absolute) : undefined;
         const canonicalTarget = editPath?.readTarget ?? await canonicalizePotentialPath(path, this.#cwd);
-        const profileEdit = request.toolName === "edit" && await isUserProfileTarget(this.#workspaceRoot, absolute, canonicalTarget);
+        const [profileEdit, globalMemoryEdit] = editPath ? await Promise.all([
+          isMemoryEditTarget(this.#workspaceRoot, USER_MEMORY_FILE, absolute, editPath),
+          isMemoryEditTarget(this.#workspaceRoot, GLOBAL_MEMORY_FILE, absolute, editPath),
+        ]) : [false, false];
         const distinctTargets = editPath !== undefined && localPathKey(editPath.target) !== localPathKey(canonicalTarget);
         const paths = distinctTargets ? [canonicalTarget, editPath.target] : [canonicalTarget];
         const createsParents = input["expectedSha256"] === "missing" && Boolean(editPath?.missingParents.length);
@@ -235,6 +255,10 @@ export class PolicyEngine {
           capability: request.toolName.startsWith("memory_") ? "memory.write" : "fs.write",
           canonicalTarget,
           ...(editPath === undefined ? {} : { editPath }),
+          ...(globalMemoryEdit ? {
+            globalMemoryTarget: join(this.#workspaceRoot, GLOBAL_MEMORY_FILE),
+            additionalCapabilities: ["memory.write"],
+          } : {}),
           summary: createsParents ? `${summary} (creates missing parent directories)` : summary,
           // A single-target grant cannot cover a distinct read path or uncreated parents.
           ...(profileEdit || distinctTargets || createsParents ? { approvalScope: "once" } : {}),

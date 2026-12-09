@@ -5,6 +5,7 @@ export type Capability = "fs.read" | "fs.write" | "fs.delete" | "process.exec" |
 export interface PolicyEvaluation {
     decision: "allow" | "ask" | "deny";
     capability: Capability;
+    additionalCapabilities?: readonly Capability[];
     canonicalTarget?: string;
     editPath?: ResolvedEditPath;
     summary: string;
