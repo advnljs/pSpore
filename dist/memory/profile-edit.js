@@ -4,7 +4,7 @@ import { localPathKey } from "../platform/local-filesystem.js";
 import { existingRealPath, GLOBAL_MEMORY_FILE, USER_MEMORY_FILE } from "./memory-paths.js";
 import { DURABLE_MEMORY_SCOPE, SESSION_MEMORY_SCOPE } from "./retention-scope.js";
 export const PROFILE_EDIT_GUIDANCE = `${SESSION_MEMORY_SCOPE} Use memory_remember sessionFact for confirmed task facts. `
-    + `${DURABLE_MEMORY_SCOPE} Use memory_remember crossSessionFact for such additions in this turn. `
+    + `${DURABLE_MEMORY_SCOPE} Use memory_remember crossSessionFact for workspace additions. `
     + "For an existing global correction, read MEMORY.md. Use memory_curate patch for local changes or replace for an explicit whole-entry correction. The runtime records the session source.";
 export async function isMemoryEditTarget(workspaceRoot, file, path, { target, readTarget }) {
     const managed = join(workspaceRoot, file);

@@ -88,7 +88,7 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
 
     const blocked = await askToEdit("generic-memory", "请记住长期偏好：报告用纯文本。", "USER.md", approvedText, "no-approval");
     assert.equal(blocked.isError, true);
-    assert.match(blocked.text, /memory_remember sessionFact.*user's own words.*future-session scope.*memory_remember crossSessionFact.*read MEMORY\.md.*runtime records the session source/);
+    assert.match(blocked.text, /memory_remember sessionFact.*workspace memory across conversations.*user's own authorization.*memory_remember crossSessionFact.*read MEMORY\.md.*runtime records the session source/);
     assert.match(blocked.text, /memory_curate patch for local changes or replace for an explicit whole-entry correction/);
     assert.doesNotMatch(blocked.text, askAgain);
     assert.equal(await readFile(profile, "utf8"), initial);
@@ -100,7 +100,7 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
       const paraphrases = { add: "Use plain text in weekly summaries.", replace: "Use Markdown in weekly summaries." };
       const curateAfterRejection = (id: string, operation: "add" | "replace", fact: string) => async (response: ServerResponse) => {
         const request = api.requests.at(-1);
-        assert.match(JSON.stringify(request), /user's own words.*future-session scope.*standing preference/);
+        assert.match(JSON.stringify(request), /user's own authorization.*general standing preference.*Preserve project limits/);
         assert.match(lastToolText(request), /runtime records the session source/);
 
         callTool(response, id + "-read", "read", { path: "MEMORY.md" });
@@ -146,7 +146,7 @@ async function exerciseProfileEdits(policy: typeof policies[number]): Promise<vo
       const detail = "The draft's review slot is Wednesday morning.";
       const savedProgress = await askToEdit("checkpoint-fallback", "请记下周三上午复核这份草稿，之后要用。", "USER.md",
         approvedText, "no-approval", async (response) => {
-          assert.match(lastToolText(api.requests.at(-1)), /task and project facts.*this session.*default.*Use memory_remember sessionFact/);
+          assert.match(lastToolText(api.requests.at(-1)), /task and project facts.*this session.*default.*later work.*Use memory_remember sessionFact/);
           callTool(response, "save-progress", "memory_remember", { sessionFact: detail });
           return api.next();
         });

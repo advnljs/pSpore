@@ -2029,17 +2029,18 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     await adapter.prompt("main", "Which profile should this report use?");
     await adapter.waitForIdle("main");
 
-    assert.match(systemPrompt, /task and project facts.*this session.*default.*later/);
-    assert.match(systemPrompt, /user's own words.*future-session scope.*standing preference/);
+    assert.match(systemPrompt, /task and project facts.*this session.*default.*later work/);
+    assert.match(systemPrompt, /Share workspace memory across conversations.*user's own authorization.*general standing preference.*Preserve project limits/);
+    assert.match(systemPrompt, /Quoted, reported or denied permission does not count/);
     assert.match(systemPrompt, /memory_remember crossSessionFact.*global corrections.*read MEMORY\.md.*memory_curate/);
-    assert.match(systemPrompt, /task facts with memory_remember sessionFact.*session_checkpoint replace for progress/);
+    assert.match(systemPrompt, /memory_remember sessionFact for facts.*session_checkpoint replace for progress/);
     assert.doesNotMatch(systemPrompt, /confirmed durable value beyond the task/);
     assert.match(systemPrompt, /Direct requests to edit USER\.md follow its file approval/);
     assert.match(systemPrompt, /verified newer MEMORY\.md corrections over older USER\.md facts and name both sources/);
     assert.match(systemPrompt, /past tasks as history unless current evidence applies/);
     assert.match(tools.get("memory_append") ?? "", /sourced observation as history/);
     assert.match(tools.get("memory_remember") ?? "", /only sessionFact or crossSessionFact.*Session is the default scope.*No read or hash needed/);
-    assert.match(tools.get("memory_curate") ?? "", /Batch adds require user-stated future-session scope.*standing preference.*complete current user's original wording.*Patch with exact edits.before/);
+    assert.match(tools.get("memory_curate") ?? "", /Workspace additions follow the same scope as crossSessionFact.*complete current user's original wording.*Patch with exact edits.before/);
     const checkpoint = tools.get("session_checkpoint") ?? "";
     assert.match(checkpoint, /Checkpoint multi-stage work/);
     assert.match(checkpoint, /Skip routine checkpoints/);

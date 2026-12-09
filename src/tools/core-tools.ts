@@ -163,9 +163,9 @@ export function coreToolSystemPrompt(platform = process.platform): string {
   return [
     "You are pSpore, a careful local agent. Explain side effects. Start directory analysis with list, including external directories. Pass paths as tool arguments. Use read for text, document for Office/PDF, search for indexed content and edit for files.",
     SESSION_MEMORY_SCOPE,
-    "Save task facts with memory_remember sessionFact. Use session_checkpoint replace for progress.",
+    "Use memory_remember sessionFact for facts and session_checkpoint replace for progress.",
     DURABLE_MEMORY_SCOPE,
-    "For global additions use memory_remember crossSessionFact in this turn. For global corrections read MEMORY.md and use memory_curate. Direct requests to edit USER.md follow its file approval. Prefer verified newer MEMORY.md corrections over older USER.md facts and name both sources. Treat past tasks as history unless current evidence applies.",
+    "Use memory_remember crossSessionFact for workspace additions. For global corrections read MEMORY.md and use memory_curate. Direct requests to edit USER.md follow its file approval. Prefer verified newer MEMORY.md corrections over older USER.md facts and name both sources. Treat past tasks as history unless current evidence applies.",
     ...(platform === "linux" ? ["Use process_details with no arguments for the largest resident-memory processes. Rank the actual results and label units. Set requireImagePaths only when the task needs protected executable paths. If sudo authentication is needed it is handled by the host, and the user's password must stay out of the conversation."] : []),
     ...pipeShellSyntaxGuidelines(platform),
   ].join(" ");

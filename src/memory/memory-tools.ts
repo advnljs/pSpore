@@ -49,14 +49,14 @@ const revisionParameters = Type.Object(
 const factParameters = Type.Object({ fact: Type.String({ minLength: 1, maxLength: 2_000 }) }, { additionalProperties: false });
 const rememberParameters = Type.Object({
   sessionFact: Type.Optional(Type.String({ minLength: 1, maxLength: REMEMBER_FACT_MAX_LENGTH,
-    description: "Use for this task or later work in its project when scope is unstated." })),
+    description: "Default for task or project facts, including later work." })),
   crossSessionFact: Type.Optional(Type.Union([
     Type.String({ minLength: 1, maxLength: REMEMBER_FACT_MAX_LENGTH }),
     Type.Object({
       start: Type.String({ minLength: REMEMBER_BOUNDARY_MIN_LENGTH, maxLength: REMEMBER_BOUNDARY_MAX_LENGTH }),
       end: Type.String({ minLength: REMEMBER_BOUNDARY_MIN_LENGTH, maxLength: REMEMBER_BOUNDARY_MAX_LENGTH }),
     }, { additionalProperties: false }),
-  ], { description: "For explicit future-session scope or a standing preference, copy the current user's complete sentence, or select it with exact {start, end} text including its final punctuation. The whole sentence is saved." })),
+  ], { description: "Workspace memory for authorized reuse in separate conversations or a general standing preference. Copy the user's complete sentence or select its exact {start, end}, including final punctuation." })),
 }, { additionalProperties: false, minProperties: 1, maxProperties: 1 });
 const curateParameters = Type.Object({
   fact: Type.Optional(Type.String({ minLength: 1, maxLength: REMEMBER_FACT_MAX_LENGTH, deprecated: true,
@@ -70,7 +70,7 @@ export function createMemoryTools(
 ): readonly ToolDefinition[] {
   const requireRecording = () => {
     const recording = recordingSession?.();
-    if (!recording) throw new Error("Global memory needs the current user's direct request. Ask them to state the exact fact and its future-session scope.");
+    if (!recording) throw new Error("Global memory needs the current user's direct request or statement. Ask for the exact fact and intended reuse if unclear.");
     return recording;
   };
   const saveFact = async (fact: string | UserFactBoundaries, signal?: AbortSignal) => {
@@ -125,7 +125,7 @@ export function createMemoryTools(
     label: "Curate Memory",
     description: [
       "Curate durable cross-session facts with entries and the expectedSha256 from reading MEMORY.md. Use memory_remember for one new fact.",
-      "Batch adds require user-stated future-session scope or a standing preference.",
+      "Workspace additions follow the same scope as crossSessionFact.",
       "Add or replace with the complete current user's original wording. Use the pSpore-memory-entry hash as entryId for changes.",
       "Patch with exact edits.before, user wording in edits.after or a scoped supplement. A patch ignores fact and keeps existing sources. wholeEntryInstruction quotes a separate request to replace the entire entry.",
       "The runtime records the session. Optional file:workspace/path.md or run:ID sources are declarations. On replace, merge sources by default or set replaceSources.",
