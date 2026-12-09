@@ -462,6 +462,72 @@ describe("memory service", () => {
     assert.doesNotMatch(written, /yesterday|shared draft/);
   });
 
+  test("locates safe incomplete memory statements without quoting omitted content", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    const other = "Keep the private workshop appointment at Atelier Magnolia.";
+    const head = "Para futuras fichas interiores con letra grande:";
+    const tail = "uso papel azul mate en la impresión final.";
+    const whole = `${head} ${tail}`;
+    const next = "Imprime las fechas futuras en gris pizarra.";
+    const original = `# Draft\r\n${other}\r\n\r\n${whole} ${next}`;
+    let recording: { recording: string; text: string } | undefined = { recording: "main@direct-user", text: original };
+    const memory = new MemoryService({ workspaceRoot: root });
+    const tools = createMemoryTools("main", memory, () => recording);
+    const remember = tools.find(({ name }) => name === "memory_remember")!;
+    const curate = tools.find(({ name }) => name === "memory_curate")!;
+    const call = (crossSessionFact: unknown) => remember.execute("repair", { crossSessionFact }, undefined, undefined, {} as never);
+    const trimmed = { start: "uso papel azul", end: "en la impresión final." };
+    const openingOnly = { start: "Para futuras fichas", end: "azul mate en la impresión" };
+    const checkHint = (notice: RegExp) => (error: Error) => {
+      assert.match(error.message, notice);
+      assert.doesNotMatch(error.message, /Atelier Magnolia|letra grande|papel azul|gris pizarra/);
+      return true;
+    };
+    await assert.rejects(call(tail), checkHint(/line 4.*omits the beginning.*qualifiers, scope.*intended durable fact/));
+    await assert.rejects(call(trimmed), checkHint(/line 4.*omits the beginning/));
+    await assert.rejects(call(openingOnly), checkHint(/line 4.*omits the end/));
+    await assert.rejects(call("papel azul mate"), checkHint(/line 4.*omits both the beginning and the end/));
+    await assert.rejects(call({ start: "Para futuras fichas", end: "gris pizarra." }), checkHint(/multiple sentences.*one complete sentence at a time/));
+    await assert.rejects(call(`${tail} ${next}`), (error: Error) => !/line 4|multiple sentences/.test(error.message));
+    await assert.rejects(readFile(path), { code: "ENOENT" });
+
+    const manual = "# Memory\n\nKeep the existing handwritten note.\n";
+    await writeFile(path, manual);
+    const curateAdditions = (fact: string) => curate.execute("repair-batch", {
+      expectedSha256: digest(manual), entries: [{ operation: "add", fact: next }, { operation: "add", fact }],
+    }, undefined, undefined, {} as never);
+    await assert.rejects(curateAdditions(tail), checkHint(/line 4.*omits the beginning/));
+    assert.equal(await readFile(path, "utf8"), manual);
+
+    for (const text of [
+      `El manual dice «${whole}»`, `> ${whole}`, "```\n" + whole + "\n```",
+      `El manual cita “No es una preferencia. ${whole}`, `${whole} ${tail}`,
+      `Password: fabricated-repair-fixture. ${whole}`, `For ${"lengthy introduction ".repeat(110)}: ${tail}`,
+      "This fixture has no matching user wording.",
+    ]) {
+      recording = { recording: "main@negative-source", text };
+      const noHint = (error: Error) => {
+        assert.doesNotMatch(error.message, /On line|one complete sentence at a time|fabricated-repair-fixture|papel azul|letra grande/);
+        return true;
+      };
+      await assert.rejects(call(tail), noHint);
+      await assert.rejects(call(trimmed), noHint);
+    }
+    recording = undefined;
+    await assert.rejects(call(tail), /needs the current user's direct request/);
+    assert.equal(await readFile(path, "utf8"), manual);
+
+    const chinese = "以後總會用這些印刷設定：我用有霧面且帶細紋的綠紙。";
+    recording = { recording: "main@retry-source", text: chinese };
+    await assert.rejects(call("我用有霧面且帶細紋的綠紙。"), /line 1.*omits the beginning/);
+    const fullSelection = await call({ start: "以後總會用這些印刷設定：", end: "有霧面且帶細紋的綠紙。" });
+    assert.equal((fullSelection.details as { added: number }).added, 1);
+    const stored = await readFile(path, "utf8");
+    assert.ok(stored.includes(chinese));
+    assert.doesNotMatch(stored, /Atelier Magnolia|gris pizarra|papel azul/);
+  });
+
   test("rechecks the active user entry and its wording before writing a selected statement", async () => {
     for (const change of [{ recording: "main@next" }, { text: "For this show, I use a white mount." }]) {
       const root = await workspace();

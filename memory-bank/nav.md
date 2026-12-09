@@ -1,5 +1,12 @@
 # Project Navigation
 
+## 长期记忆、历史交付与停滞处理
+
+- `docs/long-run-memory.md` 说明用户如何查看或更正记忆、找回旧答复，以及如何接续已停止的工作。
+- `src/memory/user-fact-source.ts` 核对用户原话，`src/memory/curated-memory-patch.ts` 处理已存条目的局部更正。
+- `src/sessions/session-evidence.ts` 和 `src/memory/session-checkpoint-tool.ts` 提供同一会话按角色检索、列目录及翻页。
+- `src/pi/curation-retry-pause.ts` 处理同项更正连续失败；`src/pi/read-stall.ts` 识别同一工作跨压缩反复重读。相关测试见 `test/integration/memory-curation-retry.test.ts`、`test/integration/session-evidence.test.ts` 和 `test/unit/read-stall.test.ts`。
+
 ## 在当前会话检索已确认事实
 
 `src/sessions/session-facts.ts` 处理会话事实的引用、检索及分页。`src/sessions/working-memory.ts` 负责写入、修订校验及提供给模型的有界摘录。相关仓库测试在 `test/unit/session-checkpoint-tool.test.ts` 与 `test/integration/session-checkpoint.test.ts`。

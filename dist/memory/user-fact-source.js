@@ -1,7 +1,8 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { filterMemoryText, MEMORY_REDACTION, splitMemoryLines } from "./memory-privacy.js";
 import { REMEMBER_FACT_MAX_LENGTH } from "./remember-intent.js";
-const SOURCE_REQUIRED = "Copy a complete fact in the current user's own words and original language, with its stated scope. For a reference or proposal, ask the user to state the exact fact and future-session use, or keep it in this session.";
+const COPY_SOURCE = "Copy a complete fact in the current user's own words and original language, with its stated scope.";
+const SOURCE_REQUIRED = `${COPY_SOURCE} For a reference or proposal, ask the user to state the exact fact and future-session use, or keep it in this session.`;
 const BOUNDARIES_REQUIRED = "To select original text by start and end, use exact opening and closing words of the whole current user statement, including its scope and final punctuation. This option accepts one standalone, unquoted sentence. Otherwise copy a complete standalone fact or ask the user for one.";
 const LIST_MARKER = /^ {0,3}(?:[-+*]|\p{Nd}{1,9}[.)、])[ \t]+/u;
 const CODE_INDENT = /^(?: {4}| {0,3}\t)/u;
@@ -9,6 +10,8 @@ const FENCE = /^(`{3,}|~{3,})(.*)$/u;
 const QUOTE_START = /^(?:>|["'`“‘«‹„‟「『〈《]|<\/?[A-Za-z!])/u;
 export const QUOTED_SPAN = /"[^"]*"|“[^”]*”|‘[^’]*’|«[^»]*»|‹[^›]*›|„[^“]*“|「[^」]*」|『[^』]*』|〈[^〉]*〉|《[^》]*》|`[^`]*`|(?<!\p{L})'[^']*'(?!\p{L})/gu;
 const QUOTATION_PUNCTUATION = /["`“”‘«»‹›„‟「」『』〈〉《》]|(?<!\p{L})['’]/u;
+const UNSAFE_HINT_TEXT = /[<>\u0000-\u001f\uD800-\uDFFF]/u;
+const QUESTION_END = /[?？؟]$/u;
 const SENTENCES = new Intl.Segmenter(undefined, { granularity: "sentence" });
 /** Compare complete prose units and write the matching user wording, preserving its scope and language. */
 export function verifyUserFact(source, fact) {
@@ -17,7 +20,7 @@ export function verifyUserFact(source, fact) {
         if (unit.normalize() === wanted)
             return unit;
     }
-    throw new Error(SOURCE_REQUIRED);
+    throw completeFactError(source.text, wanted);
 }
 /** Resolve a bounded selection to the whole user-authored statement, preserving all intervening words. */
 export function selectUserFact(source, selection) {
@@ -32,12 +35,56 @@ export function selectUserFact(source, selection) {
     const wanted = original.slice(startAt, endAt + end.length);
     if (wanted.length <= REMEMBER_FACT_MAX_LENGTH) {
         for (const unit of matchingProse(source.text)) {
-            if (unit.normalize() === wanted && !QUOTATION_PUNCTUATION.test(unit) && !/[?？؟]$/u.test(unit)
-                && Array.from(SENTENCES.segment(unit)).length === 1)
+            if (unit.normalize() !== wanted || QUOTATION_PUNCTUATION.test(unit) || QUESTION_END.test(unit))
+                continue;
+            const sentences = Array.from(SENTENCES.segment(unit));
+            if (sentences.length === 1)
                 return unit;
+            if (!UNSAFE_HINT_TEXT.test(unit) && sentences.every(({ segment }) => !QUESTION_END.test(segment.trim()))) {
+                throw new Error("This whole current user statement contains multiple sentences. Select one complete sentence at a time, keeping its scope. Save only the user's intended durable facts.");
+            }
         }
+        const hint = userFactCompletionHint(source.text, wanted);
+        if (hint)
+            throw new Error(`Select the whole current user statement. ${hint}`);
     }
     throw new Error(BOUNDARIES_REQUIRED);
+}
+function completeFactError(input, wanted) {
+    const hint = userFactCompletionHint(input, wanted);
+    return new Error(hint ? `${COPY_SOURCE} ${hint}` : SOURCE_REQUIRED);
+}
+/** Give a location only. The omitted words may qualify or negate the submitted words. */
+function userFactCompletionHint(input, wanted) {
+    if (!/[\p{L}\p{N}]/u.test(wanted))
+        return undefined;
+    const original = input.normalize();
+    const at = original.indexOf(wanted);
+    if (at < 0 || original.lastIndexOf(wanted) !== at)
+        return undefined;
+    for (const paragraph of userProse(input)) {
+        // An unmarked line can continue a quote. Skip the entire paragraph when it contains quotation markers.
+        if (QUOTATION_PUNCTUATION.test(paragraph) || UNSAFE_HINT_TEXT.test(paragraph))
+            continue;
+        for (const { segment } of SENTENCES.segment(paragraph)) {
+            const unit = displayProse(segment);
+            if (unit.length > REMEMBER_FACT_MAX_LENGTH || QUESTION_END.test(unit))
+                continue;
+            const sentence = unit.normalize();
+            if (sentence.length <= wanted.length)
+                continue;
+            const start = sentence.indexOf(wanted);
+            const sentenceAt = at - start;
+            // The original must contain this very sentence, not a line-joined reconstruction.
+            if (start < 0 || sentenceAt < 0 || !original.startsWith(sentence, sentenceAt))
+                continue;
+            const line = splitMemoryLines(original.slice(0, sentenceAt)).length;
+            const missingEnd = start + wanted.length < sentence.length;
+            const missing = start > 0 ? (missingEnd ? "both the beginning and the end" : "the beginning") : "the end";
+            return `On line ${line} of the current user's message, the selection omits ${missing} of one sentence. Keep its qualifiers, scope and punctuation. Retry with the full sentence only if it expresses the user's intended durable fact.`;
+        }
+    }
+    return undefined;
 }
 export function createUserFactVerifier(source, assertCurrentSource, signal) {
     let matches;
@@ -50,9 +97,10 @@ export function createUserFactVerifier(source, assertCurrentSource, signal) {
         });
         return matches.then((found) => {
             signal?.throwIfAborted();
-            const original = found.get(displayProse(fact).normalize());
+            const wanted = displayProse(fact).normalize();
+            const original = found.get(wanted);
             if (original === undefined)
-                throw new Error(SOURCE_REQUIRED);
+                throw completeFactError(source.text, wanted);
             return original;
         });
     };
