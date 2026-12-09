@@ -1,4 +1,4 @@
-import type { Model } from "@earendil-works/pi-ai";
+import { type Model } from "@earendil-works/pi-ai";
 import { ModelRuntime, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Accepted, AgentHandle, AgentRuntimePort, AgentSessionSpec, ModelRef, ResumeSessionSpec, PromptCancellation, ArticleDraftView, RuntimeEvent, RuntimeMessage, SessionId, SessionMetadata, ToolGate, TranscriptMessageSlice, TranscriptPage, PromptOrigin } from "../domain/runtime.js";
 import type { ArticleWriterModels } from "../articles/writer.js";

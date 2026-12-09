@@ -2,7 +2,7 @@ import { mkdir, open, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 
-import type { Model } from "@earendil-works/pi-ai";
+import { isContextOverflow, type Model } from "@earendil-works/pi-ai";
 import {
   convertToLlm,
   createAgentSessionFromServices,
@@ -147,6 +147,7 @@ interface SessionRecord {
   compactionSyncError: Error | undefined;
   syncedLeafId: string | null;
   lastError: string | undefined;
+  contextOverflow: string | undefined;
   /**
    * Pi's message objects carry no identity — only persisted branch entries do —
    * so the adapter mints one per streamed item and keeps it for that item's
@@ -174,7 +175,13 @@ type TurnMemoryMessage = {
 };
 type WorkingMemoryMarker = { compactionId: string; digest?: string; revisionHash?: string; historyFloor?: string; preserved?: true };
 type ActiveCheckpoint = { text: string; updatedAt?: string; cleared?: true; fileSource?: true };
+type ActiveUserSource = { timestamp: number; commandId: string | undefined };
+type ContinuationSource = ActiveUserSource & { entryId: string };
+const ACTIVE_REQUEST_BYTES = 1_200;
+const ACTIVE_REQUEST_TOKENS = 300;
 const CONTEXT_RESUME_MESSAGE = "pspore-context-resume";
+const TOOL_BATCH_BOUNDARY = "pspore-tool-batch-boundary";
+const TOOL_BATCH_BOUNDARY_TEXT = "Completed tool batch.";
 const WORKING_MEMORY_ENTRY = "pspore-session-working-memory";
 const SESSION_NOTES_MESSAGE = "pspore-session-user-notes";
 const SESSION_EVIDENCE_MESSAGE = "pspore-session-evidence";
@@ -300,6 +307,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     }
     record.abortRequested = false;
     record.lastError = undefined;
+    record.contextOverflow = undefined;
     record.startingPrompt = { commandId, userInput: origin === "user" ? input : undefined };
 
     let resolveAccepted!: (accepted: Accepted) => void;
@@ -332,6 +340,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
           },
         });
         while (!record.abortRequested) {
+          if (record.contextOverflow) throw new Error(record.contextOverflow);
           const resumeTask = record.compactionPending;
           await this.#compactAtConfiguredThreshold(record);
           if (record.abortRequested) break;
@@ -341,7 +350,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
           if (resumeTask) {
             await record.runtime.session.sendCustomMessage({
               customType: CONTEXT_RESUME_MESSAGE,
-              content: "Continue the original user task after context compaction. Use the summary and retained tool results; do not repeat completed actions.",
+              content: "",
               display: false,
             }, { triggerTurn: true });
           } else {
@@ -723,6 +732,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       compactionSyncError: undefined,
       syncedLeafId: null,
       lastError: undefined,
+      contextOverflow: undefined,
       streaming: undefined,
       itemSequence: 0,
       firstUserText: undefined,
@@ -861,7 +871,9 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         let compactingCheckpointRevision: string | null | undefined;
         let compactingHistoryFloor: string | undefined;
         let carryCheckpoint = false;
-        let latestDirectUser: { commandId: string | undefined; timestamp: number } | undefined;
+        let latestDirectUser: ActiveUserSource | undefined;
+        let compactingUser: ContinuationSource | undefined;
+        let continuationUser: ContinuationSource | undefined;
         let queriedEvidence: ContextAnchor | undefined;
         let progressWrite: { revision: string; verified: boolean } | undefined;
         let projectedMemory: TurnMemoryMessage[] = [];
@@ -928,6 +940,9 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             estimateTextTokens(sessionProgressContext(snapshot, !checkpoint && !notes))
             + estimateTextTokens(sessionFactsContext(referenceFacts(snapshot), snapshot.progress?.factsIssue !== undefined)));
         };
+        if (!memory) {
+          pi.on("context", ({ messages }) => ({ messages: messages.filter((message) => !isCompactionControl(message)) }));
+        }
         if (memory) {
           pi.on("session_start", () => refreshWorkingMemoryEstimate(memory));
           pi.on("context", async ({ messages }) => {
@@ -1047,9 +1062,40 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
               ] : providerMessages;
               notesStart = checkpoint ? 1 : 0;
             }
-            return { messages: insertSessionNotes(projected, notes, notesStart) };
+            const work = insertSessionNotes(projected, notes, notesStart).filter((message) => !isCompactionControl(message));
+            const continued = continuationUser;
+            const input = record?.userInput;
+            if (continued && record?.activeTask && !record.abortRequested && reservedEvidence && evidence
+              && !automatic.cleared && !snapshot.readIssues.length
+              && !record.heldQueue.steering.length && !record.livePrompts.steering.length
+              && continued.commandId === record.activePromptIds.at(-1) && input !== undefined
+              && !work.some((message) => message.role === "user" && message.timestamp === continued.timestamp
+                && visibleMessageText(message.content) === input)) {
+              const branch = sessionManager.getBranch();
+              const source = findOriginalUser(branch, continued, input);
+              const clearIndex = progressClearBoundaryIndex(branch, markerPrefix, snapshot.progressClearRevision);
+              const editedAt = lastManualMemoryEdit(snapshot, automatic, memoryTimestamp(snapshot.notesUpdatedAt), () => branch);
+              if (source?.entry.id === continued.entryId && clearIndex !== undefined
+                && source.index > clearIndex && memoryTimestamp(source.entry.timestamp) > editedAt) {
+                const original = continuationRequest(source.entry, input, evidence, window);
+                if (original) {
+                  const beforeRetained = work.findLastIndex((message) => message.role === "compactionSummary"
+                    || (message.role === "custom" && (message.customType === WORKING_MEMORY_ENTRY || message.customType === SESSION_NOTES_MESSAGE)));
+                  work.splice(beforeRetained + 1, 0, original);
+                }
+              }
+            }
+            return { messages: work };
           });
-          pi.on("session_before_compact", async ({ preparation, branchEntries }) => {
+          pi.on("session_before_compact", async ({ preparation, branchEntries, willRetry }) => {
+            compactingUser = undefined;
+            const record = boundRecord();
+            const user = latestDirectUser ?? continuationUser;
+            if (user && record?.activeTask && !record.abortRequested && (record.compactionPending || willRetry)
+              && user.commandId === record.activePromptIds.at(-1) && record.userInput !== undefined) {
+              const source = findOriginalUser(branchEntries, user, record.userInput);
+              if (source) compactingUser = { ...user, entryId: source.entry.id };
+            }
             const canRecall = await canRecallEvidence();
             const snapshot = await loadWorkingMemory(memory);
             compactingClearRevision = snapshot.progressClearRevision;
@@ -1088,6 +1134,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         // Pi waits for extensions before notifying synchronous session subscribers.
         // CLI clients already waiting for A can finish as soon as user B is published.
         pi.on("message_start", async ({ message }) => {
+          if (message.role === "user") continuationUser = undefined;
           const record = boundRecord();
           if (!record?.respondedToPrompts || record.abortRequested || message.role !== "user") return;
           try {
@@ -1112,6 +1159,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
           // Pi finds the event's entry by summary text, which may also match an old compaction.
           const latest = leaf?.type === "compaction" ? leaf : compactionEntry;
           currentCompaction = latest;
+          continuationUser = compactingUser;
           latestDirectUser = undefined;
           queriedEvidence = undefined;
           projectedMemory = [];
@@ -1153,6 +1201,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             // adapter must carry this failure into its completion event and RPC.
             record.compactionSyncError = toError(error);
           }
+          if (record.compactionSyncError) continuationUser = undefined;
           if (memory) await refreshWorkingMemoryEstimate(memory);
         });
         pi.on("agent_settled", async () => {
@@ -1243,6 +1292,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     record.unsubscribe?.();
     record.upstreamSessionId = session.sessionId;
     record.lastError = undefined;
+    record.contextOverflow = undefined;
     record.queue = { steering: [], followUp: [] };
     record.queueRevision += 1;
     record.compaction = undefined;
@@ -1268,7 +1318,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       if (await previousStop?.(turn, signal)) return true;
       if (signal?.aborted || record.abortRequested || !this.#autoCompaction?.enabled) return false;
       if (turn.toolResults.length === 0 && session.pendingMessageCount === 0) return false;
-      if (this.#contextUsage(record).tokens < this.#compactionThreshold(record)) return false;
+      if (!this.#needsThresholdCompaction(record) || !hasCompactionCut(session, session.messages.at(-1)?.role === "toolResult")) return false;
       record.compactionPending = true;
       // Pi drains queues at agent_end, so hold them outside the SDK until the
       // context has been compacted. New user messages join this same queue.
@@ -1303,7 +1353,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         }
         break;
       case "message_start": {
-        if (asRecord(event.message)["customType"] === CONTEXT_RESUME_MESSAGE) break;
+        if (isCompactionControl(event.message)) break;
         const streaming = this.#beginItem(record, event.message);
         if (streaming.role === "user") this.#startPromptItem(record, event.message);
         this.#emit(record, "transcript.item.started", {
@@ -1329,9 +1379,15 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         break;
       }
       case "message_end": {
-        if (asRecord(event.message)["customType"] === CONTEXT_RESUME_MESSAGE) break;
+        if (isCompactionControl(event.message)) break;
         const item = this.#finishItem(record, event.message);
-        if (item.role === "assistant") record.respondedToPrompts = true;
+        if (event.message.role === "assistant") {
+          record.respondedToPrompts = true;
+          record.contextOverflow = event.message.stopReason === "error"
+            && isContextOverflow(event.message, record.runtime.session.model?.contextWindow)
+            ? "The model context window is exhausted. Reduce context or use a model with a larger window."
+            : undefined;
+        }
         this.#emit(record, "transcript.item.finished", {
           item,
           ...(item.status === "error" && typeof asRecord(event.message)["errorMessage"] === "string"
@@ -1586,24 +1642,16 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   async #compactAtConfiguredThreshold(record: SessionRecord): Promise<void> {
     if (!this.#needsThresholdCompaction(record)) return;
     const session = record.runtime.session;
-    if (session.messages.at(-1)?.role === "toolResult") {
-      // Pi never cuts at a tool result. Add an invisible, user-like boundary
-      // after the completed batch so even the first long task can be compacted.
+    const needsBoundary = session.messages.at(-1)?.role === "toolResult";
+    if (!hasCompactionCut(session, needsBoundary)) return;
+    if (needsBoundary) {
+      // Pi can keep from this boundary without splitting a tool call from its results.
       await session.sendCustomMessage({
-        customType: CONTEXT_RESUME_MESSAGE,
-        content: "The tool batch above has finished. Preserve the original user request, completed actions, evidence and remaining work in the context summary.",
+        customType: TOOL_BATCH_BOUNDARY,
+        content: TOOL_BATCH_BOUNDARY_TEXT,
         display: false,
       });
     }
-    // Pi deliberately keeps whole recent messages. A single large retained
-    // answer can still exceed our threshold, yet leave nothing new to summarize.
-    // Use its public cut-point rules to avoid reporting that normal no-op as a
-    // failed task ("Nothing to compact").
-    const entries = session.sessionManager.getBranch();
-    const previous = getLatestCompactionEntry(entries);
-    const start = previous ? Math.max(0, entries.findIndex((entry) => entry.id === previous.firstKeptEntryId)) : 0;
-    const cut = findCutPoint(entries, start, entries.length, session.settingsManager.getCompactionSettings().keepRecentTokens);
-    if (!entries.slice(start, cut.firstKeptEntryIndex).some((entry) => entry.type !== "compaction" && sessionEntryToContextMessages(entry).length > 0)) return;
     record.thresholdCompaction = true;
     try {
       await this.#compact(record);
@@ -1748,7 +1796,8 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     const session = record.runtime.session;
     const usage = session.getContextUsage();
     const workingMemory = this.#workingMemoryEstimate.get(session.sessionManager);
-    const estimateProviderMessage = (message: ContextMessage) => estimateMessageTokens(workingMemory === undefined ? message : projectToolResult(message));
+    const estimateProviderMessage = (message: ContextMessage) => isCompactionControl(message) ? 0
+      : estimateMessageTokens(workingMemory === undefined ? message : projectToolResult(message));
     let tokens = usage?.tokens;
     const lastUsageIndex = session.messages.findLastIndex((message) => message.role === "assistant"
       && message.stopReason !== "error" && message.stopReason !== "aborted"
@@ -1982,6 +2031,38 @@ function compactionHistoryFloor(branch: readonly SessionEntry[], previous: strin
   return branch[Math.max(prior, correction)]?.id;
 }
 
+function findOriginalUser(branch: readonly SessionEntry[], user: ActiveUserSource, input: string) {
+  const index = branch.findLastIndex((entry) => entry.type === "message" && entry.message.role === "user");
+  const entry = branch[index];
+  if (entry?.type === "message" && entry.message.role === "user" && entry.message.timestamp === user.timestamp
+    && "psporeUserSource" in entry.message && entry.message.psporeUserSource === true
+    && visibleMessageText(entry.message.content) === input) return { entry, index };
+  return undefined;
+}
+
+function continuationRequest(entry: SessionEntry, input: string, evidence: SessionEvidence, window: number | undefined): ContextMessage | undefined {
+  const original = visibleEvidence(entry);
+  if (!original || original.role !== "user") return undefined;
+  const heading = "Original user request for this in-progress turn. Apply later user corrections and respect current permissions.";
+  const full = `${heading}\n${escapeMemoryBoundary(original.text)}${sourceRedactionNotice(input, original.text)}`;
+  const budget = window && window > 0 ? Math.min(ACTIVE_REQUEST_TOKENS, Math.floor(window / TURN_MEMORY_WINDOW_DIVISOR)) : ACTIVE_REQUEST_TOKENS;
+  const fits = (text: string) => Buffer.byteLength(text) <= ACTIVE_REQUEST_BYTES && estimateTextTokens(text) <= budget;
+  const content = fits(full) ? full : `${heading}\nUse session_checkpoint recall with ref ${evidence.refForEntry(entry.id)} for the complete available text.`;
+  if (!fits(content)) return undefined;
+  return { role: "custom", customType: "pspore-active-user-request", content, display: false, timestamp: memoryTimestamp(entry.timestamp) };
+}
+
+function progressClearBoundaryIndex(branch: readonly SessionEntry[], markerPrefix: string, clearRevision: string | undefined): number | undefined {
+  if (!clearRevision) return -1;
+  const index = branch.findIndex((entry) => {
+    if (entry.type !== "custom" || entry.customType !== PROGRESS_COMPACTION_ENTRY
+      || typeof entry.data !== "string" || !entry.data.startsWith(markerPrefix)) return false;
+    const [compactionId, revision, extra] = entry.data.slice(markerPrefix.length).split(":");
+    return Boolean(compactionId) && revision === clearRevision && extra === undefined;
+  });
+  return index < 0 ? undefined : index;
+}
+
 function compactionCheckpointReferences(previous: string, branch: readonly SessionEntry[], evidence: SessionEvidence,
   markerPrefix: string, firstKeptEntryId: string, historyFloor: string | undefined, clearRevision: string | undefined): string {
   let floor = -1;
@@ -1989,17 +2070,10 @@ function compactionCheckpointReferences(previous: string, branch: readonly Sessi
     floor = branch.findIndex((entry) => entry.id === historyFloor);
     if (floor < 0) return "";
   }
-  if (clearRevision) {
-    const clear = branch.findIndex((entry) => {
-      if (entry.type !== "custom" || entry.customType !== PROGRESS_COMPACTION_ENTRY
-        || typeof entry.data !== "string" || !entry.data.startsWith(markerPrefix)) return false;
-      const [compactionId, revision, extra] = entry.data.slice(markerPrefix.length).split(":");
-      return Boolean(compactionId) && revision === clearRevision && extra === undefined;
-    });
-    // The first recorded post-clear compaction is the earliest safe boundary.
-    if (clear < 0) return "";
-    floor = Math.max(floor, clear);
-  }
+  // The first recorded post-clear compaction is the earliest safe boundary.
+  const clear = progressClearBoundaryIndex(branch, markerPrefix, clearRevision);
+  if (clear === undefined) return "";
+  floor = Math.max(floor, clear);
   const cutoff = branch.findIndex((entry) => entry.id === firstKeptEntryId);
   if (cutoff <= floor) return "";
   const heading = "Cited records from the preceding automatic checkpoint. These records precede the new conversation. Verify earlier claims and keep their refs.";
@@ -2210,6 +2284,28 @@ function withResolvedSkills(base: LoadSkillsResult, resolved: readonly SessionSk
     });
   }
   return { skills, diagnostics };
+}
+
+function isCompactionControl(message: unknown): boolean {
+  const { role, customType } = asRecord(message);
+  return role === "custom" && (customType === CONTEXT_RESUME_MESSAGE || customType === TOOL_BATCH_BOUNDARY);
+}
+
+function hasCompactionCut(session: AgentSession, needsBoundary: boolean): boolean {
+  const entries = session.sessionManager.getBranch();
+  if (needsBoundary) {
+    // Preview the same entry the adapter would append without changing the session.
+    const leaf = entries.at(-1);
+    entries.push({
+      type: "custom_message", id: "", parentId: leaf?.id ?? null, timestamp: leaf?.timestamp ?? "",
+      customType: TOOL_BATCH_BOUNDARY, content: TOOL_BATCH_BOUNDARY_TEXT, display: false,
+    });
+  }
+  const previous = getLatestCompactionEntry(entries);
+  const start = previous ? Math.max(0, entries.findIndex((entry) => entry.id === previous.firstKeptEntryId)) : 0;
+  const cut = findCutPoint(entries, start, entries.length, session.settingsManager.getCompactionSettings().keepRecentTokens);
+  return entries.slice(start, cut.firstKeptEntryIndex).some((entry) => entry.type !== "compaction"
+    && sessionEntryToContextMessages(entry).some((message) => !isCompactionControl(message)));
 }
 
 function toBranchMessage(entry: BranchMessageEntry): RuntimeMessage {

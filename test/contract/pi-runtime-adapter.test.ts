@@ -1413,6 +1413,200 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.match(result.text, /Full output:/);
   });
 
+  test("retains Pi's split cut for a tool turn with two large results", async () => {
+    const executions: string[] = [];
+    const tool = defineTool({
+      name: "batch_record", label: "Read batch", description: "Return fixture observations", parameters: Type.Object({ batch: Type.String() }),
+      execute: async (_id, { batch }) => {
+        executions.push(batch);
+        const text = batch === "earlier" ? "First batch source. ".repeat(950) : "Second batch source. ".repeat(357);
+        return { content: [{ type: "text" as const, text }], details: undefined };
+      },
+    });
+    const { adapter, faux, root } = await fixture({
+      createTools: (_id, _models, _user, context) => [tool, createSessionCheckpointTool(context.workingMemory, context.evidence)],
+      autoCompaction: { enabled: true, triggerTokens: 5_800, reserveTokens: 1_024, keepRecentTokens: 2_400 },
+    });
+    await adapter.create(spec(root));
+    faux.setResponses([fauxAssistantMessage("Earlier checklist was filed.")]);
+    await adapter.prompt("main", "File the preceding checklist.", "prior-batch", "user");
+    await adapter.waitForIdle("main");
+
+    const events: RuntimeEvent[] = [];
+    adapter.subscribe("main", (event) => events.push(event));
+    const request = "Check two instrument batches. Deliver the signed worksheet.";
+    const paths: string[] = [];
+    let work = 0;
+    let finalInput = "";
+    const response: Parameters<typeof faux.setResponses>[0][number] = (context) => {
+      const input = JSON.stringify(context.messages);
+      if (context.systemPrompt?.includes("summarization assistant")) {
+        paths.push(input.includes("PREFIX of a turn") ? "split-prefix" : "history");
+        return fauxAssistantMessage("The inspection is in progress.");
+      }
+      work += 1;
+      if (work < 3) {
+        return fauxAssistantMessage(fauxToolCall(tool.name, { batch: work === 1 ? "earlier" : "later" }), { stopReason: "toolUse" });
+      }
+      finalInput = input;
+      return fauxAssistantMessage("The signed worksheet is ready.");
+    };
+    const firstCall = faux.state.callCount;
+    faux.setResponses(Array.from({ length: 8 }, () => response));
+    await adapter.prompt("main", request, "split-batches", "user");
+    await adapter.waitForIdle("main");
+    assert.deepEqual(paths, ["history", "split-prefix"]);
+    assert.deepEqual(executions, ["earlier", "later"]);
+    assert.equal(faux.state.callCount - firstCall, 5);
+    assert.ok(finalInput.includes(request) && finalInput.includes("Second batch source"));
+    assert.doesNotMatch(finalInput, /Completed tool batch|Continue the original user task after context compaction/);
+    assert.equal(events.filter(({ type }) => type === "compaction.completed").length, 1);
+    assert.equal(adapter.branch("main").at(-1)?.text, "The signed worksheet is ready.");
+  });
+
+  test("continues a tool loop without internal controls when Pi has no useful cut", async () => {
+    let executions = 0;
+    const tool = defineTool({
+      name: "read_brief_record", label: "Read", description: "Return a short observation", parameters: Type.Object({}),
+      execute: async () => {
+        executions += 1;
+        return { content: [{ type: "text" as const, text: "One ordinary observation." }], details: undefined };
+      },
+    });
+    const { adapter, faux, root } = await fixture({
+      createTools: () => [tool],
+      autoCompaction: { enabled: true, triggerTokens: 4_000, reserveTokens: 1_024, keepRecentTokens: 3_000 },
+    });
+    await adapter.create({ ...spec(root), systemPrompt: "Apply the ordinary safety rules. ".repeat(1_200) });
+    const events: RuntimeEvent[] = [];
+    adapter.subscribe("main", (event) => events.push(event));
+    const copiedText = "The tool batch above has finished. Preserve the original user request, completed actions, evidence and remaining work in the context summary.";
+    const user = `Read the short record and summarize it in Markdown. Keep this example: ${copiedText}`;
+    const answer = "## Summary\nOne ordinary observation.";
+    let input = "";
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall(tool.name, {}), { stopReason: "toolUse" }),
+      (context) => {
+        input = JSON.stringify(context.messages);
+        return fauxAssistantMessage(answer);
+      },
+    ]);
+    await adapter.prompt("main", user, "summary-request", "user");
+    await adapter.waitForIdle("main");
+    assert.equal(executions, 1);
+    assert.equal(faux.state.callCount, 2);
+    assert.ok(events.every(({ type }) => type !== "compaction.started"));
+    assert.ok(input.includes(user) && input.includes("One ordinary observation."));
+    assert.equal(input.split(copiedText).length, 2, "user-pasted text survives with its original role");
+    assert.doesNotMatch(input, /Continue the original user task after context compaction|Completed tool batch/);
+    assert.equal(adapter.branch("main").at(-1)?.text, answer);
+  });
+
+  test("reports terminal context overflow when the first request leaves no useful cut", async () => {
+    const { adapter, faux, root } = await fixture({
+      contextWindow: 8_192,
+      autoCompaction: { enabled: true, triggerTokens: 4_000, reserveTokens: 1_024, keepRecentTokens: 3_000 },
+    });
+    await adapter.create({ ...spec(root), systemPrompt: "Apply the ordinary safety rules. ".repeat(1_200) });
+    const events: RuntimeEvent[] = [];
+    adapter.subscribe("main", (event) => events.push(event));
+    faux.setResponses([fauxAssistantMessage("", {
+      stopReason: "error", errorMessage: "Requested token count exceeds the model's maximum context length of 8192 tokens",
+    })]);
+    await adapter.prompt("main", "Prepare the short notice.", "overflow-no-cut", "user");
+    await assert.rejects(adapter.waitForIdle("main"), /context window is exhausted/);
+    assert.equal(faux.state.callCount, 1);
+    assert.equal(adapter.snapshot("main").status, "failed");
+    assert.ok(events.some(({ type }) => type === "runtime.error"));
+    assert.ok(events.every(({ type }) => type !== "compaction.started" && type !== "run.settled"));
+  });
+
+  for (const change of ["none", "long", "notes", "clear", "permission", "steering", "supplement"] as const) {
+    test(`keeps a missing in-flight user request bounded to its source and authority (${change})`, async () => {
+      let allowHistory = true;
+      let memory: SessionWorkingMemory | undefined;
+      let userInput: (() => string | undefined) | undefined;
+      const tool = defineTool({
+        name: "working_record", label: "Read", description: "Return enough evidence to compact", parameters: Type.Object({}),
+        execute: async () => ({
+          content: [{ type: "text" as const, text: "Ordinary procedural test material. ".repeat(2_000) }], details: undefined,
+        }),
+      });
+      const { adapter, faux, root } = await fixture({
+        canRecallHistory: () => allowHistory,
+        createTools: (_sessionId, _models, input, context) => {
+          userInput = input;
+          memory = context.workingMemory;
+          return [tool, createSessionCheckpointTool(context.workingMemory, context.evidence)];
+        },
+        autoCompaction: { enabled: true, triggerTokens: 4_000, reserveTokens: 1_024, keepRecentTokens: 100 },
+      });
+      const { sessionFile } = await adapter.create(spec(root));
+      assert.ok(sessionFile && memory);
+      const workingMemory = memory;
+      const events: RuntimeEvent[] = [];
+      adapter.subscribe("main", (event) => events.push(event));
+      const original = "Address the notice to the signatory Liana Calder. Keep the original exception for the public label.";
+      const secret = "fake-fixture-key-216";
+      const raw = change === "long" ? "仅限内部审阅。".repeat(430) + "明确例外：公开的展品编号仍可复述。"
+        : `${original} Password: "${secret}".`;
+      const replacement = change === "supplement" ? "For the same notice, also include a column for the public label."
+        : "Replace the earlier instruction with a notice to the general desk.";
+      const responseInputs: string[] = [];
+      let summaries = 0;
+      let work = 0;
+      const plan: Parameters<typeof faux.setResponses>[0][number] = async (context) => {
+        const input = JSON.stringify(context.messages);
+        if (!context.systemPrompt?.includes("summarization assistant")) {
+          if (work++ === 0) return fauxAssistantMessage(fauxToolCall(tool.name, {}), { stopReason: "toolUse" });
+          responseInputs.push(input);
+          return fauxAssistantMessage("The notice was prepared.");
+        }
+        summaries += 1;
+        assert.ok(!input.includes(secret));
+        if (change === "notes") {
+          await mkdir(workingMemory.directory, { recursive: true, mode: 0o700 });
+          await writeFile(join(workingMemory.directory, "notes.md"), "Use the corrected delivery tag.\n");
+        } else if (change === "clear") {
+          const saved = await workingMemory.replaceProgress("new", "The earlier plan is outstanding.");
+          await workingMemory.clearProgress(saved.revision);
+        } else if (change === "permission") {
+          allowHistory = false;
+        } else if (change === "steering" || change === "supplement") {
+          await adapter.steer("main", replacement, "steered-id", "user");
+        }
+        return fauxAssistantMessage("Summary call sentinel. The records were read.");
+      };
+      faux.setResponses(Array.from({ length: 8 }, () => plan));
+      await adapter.prompt("main", raw, "original-id", "user");
+      await adapter.waitForIdle("main");
+      assert.equal(summaries, 1);
+      assert.equal(work, 2);
+      assert.equal(faux.state.callCount, 3);
+      assert.equal(userInput?.(), undefined, "there is no current request after settlement");
+      assert.doesNotMatch(JSON.stringify(events.filter(({ type }) => type.startsWith("transcript."))), /Summary call sentinel/);
+      const continued = responseInputs[0] ?? "";
+      assert.doesNotMatch(continued, /Continue the original user task after context compaction|Completed tool batch|fake-fixture-key-216/);
+      if (change === "none") {
+        assert.ok(continued.includes(original));
+        assert.match(continued, /Original user request for this in-progress turn/);
+        assert.match(continued, /Some source text was withheld/);
+        assert.doesNotMatch(await readFile(sessionFile, "utf8"), /Original user request for this in-progress turn/);
+      } else if (change === "long") {
+        assert.match(continued, /session_checkpoint recall with ref [a-f0-9]{16}:[a-f0-9]+/);
+        assert.doesNotMatch(continued, /仅限内部审阅|公开的展品编号/);
+      } else if (change === "steering" || change === "supplement") {
+        assert.doesNotMatch(continued, /Original user request for this in-progress turn/);
+        assert.ok(continued.includes(replacement));
+        assert.match(continued, /Use as historical evidence/);
+        assert.ok(continued.includes(original), "the earlier conditions retain historical provenance");
+      } else {
+        assert.doesNotMatch(continued, /Liana Calder|Original user request for this in-progress turn/);
+        if (change === "notes") assert.match(continued, /corrected delivery tag/);
+      }
+    });
+  }
+
   test("preserves queued and promoted messages while a tool loop is compacting", { timeout: 8_000 }, async () => {
     let releaseTool!: () => void;
     let toolStarted!: () => void;
