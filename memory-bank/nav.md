@@ -4,6 +4,10 @@ Windows 本地脚本回退：`src/shell/windows-script.ts`、`src/shell/windows-
 
 桌面 emoji 与图标：字体 `src/desktop/assets/fonts/`，SVG 标记 `src/desktop/renderer/icons.ts`。
 
+会话级上下文窗口（0.1.77）：上限存于 `src/sessions/session-catalog.ts`（`contextWindow`），边界常量在 `src/settings/compaction-settings.ts`，命令 `session.context-window` 在 `src/application/agent-application.ts`，生效逻辑 `src/pi/pi-runtime-adapter.ts` 的 `#contextWindow`，Daemon 接线 `src/daemon/daemon.ts`。入口：桌面 `#context-window-button`，TUI `/window`，CLI `p-spore session window ID TOKENS|model`。测试：`test/integration/session-context-window.test.ts`（需 Linux）、`test/unit/session-catalog.test.ts`。
+
+根会话免审批派发：`src/policy/policy.ts` 的 `agent_spawn` 分类；测试 `test/unit/host-policy-interfaces.test.ts`。会话行新建子 Agent：`renderer.ts` 的 `createSessionActions`、`openAgentCompose`。
+
 Fork 式子任务：`test/integration/agent-manager.test.ts` 用假宿主检查派生时刻的 fork 点、首条消息和用量基线；`test/contract/pi-runtime-adapter.test.ts` 检查 Pi 会话复制与占位工具结果；`test/integration/agent-fork.test.ts` 用真实 Daemon 和本地模型接口覆盖命令派生与 `agent_spawn` 工具派生（需要 Linux `/proc`）。
 
 子会话与派发记录：`src/agents/child-result.ts`（回送消息格式与识别）；`test/unit/desktop-conversation.test.ts` 覆盖 brief/dispatch 行的位置；`test/desktop/child-sessions.mjs` 在 Linux Electron 里检查派发记录、只读子会话、返回父会话和慢帧下的会话切换（`PSPORE_DESKTOP_SHOTS=<目录>` 保存截图）。

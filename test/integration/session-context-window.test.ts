@@ -26,34 +26,35 @@ test("a session's context window cap drives its usage window and compaction thre
       client = new ProtocolClient({ socketPath: paths.socket, clientId: "context-window-test" });
       await client.connect();
     };
-    const context = () => daemon!.kernel.snapshot().sessions["main"]?.context;
     await start();
-    // Opening the session gives it a model, and so a context usage entry.
-    await client!.command<SessionView>("session.snapshot", {}, { sessionId: "main" });
+    // A created session is open with a model, and so has a context usage entry.
+    const sessionId = (await client!.command<SessionView>("session.create", { title: "Window" })).sessionId;
+    const context = () => daemon!.kernel.snapshot().sessions[sessionId]?.context;
+    const root = () => daemon!.kernel.snapshot().sessions[sessionId]?.rootSession;
     await waitFor(() => context() !== undefined, "initial context usage");
     const modelWindow = context()!.window;
     assert.ok(modelWindow > 40_000, `fixture model window ${modelWindow} leaves room for a cap`);
     assert.equal(context()!.modelWindow, undefined);
     assert.equal(context()!.triggerTokens, modelWindow - 4_096);
 
-    const capped = await client!.command<RootSessionMetadata>("session.context-window", { tokens: 40_000 }, { sessionId: "main" });
+    const capped = await client!.command<RootSessionMetadata>("session.context-window", { tokens: 40_000 }, { sessionId });
     assert.equal(capped.contextWindow, 40_000);
     await waitFor(() => context()?.window === 40_000, "capped window");
     assert.equal(context()!.modelWindow, modelWindow);
     assert.equal(context()!.triggerTokens, 40_000 - 4_096, "automatic compaction starts below the cap");
-    assert.equal(daemon!.kernel.snapshot().sessions["main"]?.rootSession?.contextWindow, 40_000);
+    assert.equal(root()?.contextWindow, 40_000);
 
     // A cap above the model's own window never widens it.
-    await client!.command("session.context-window", { tokens: modelWindow + 50_000 }, { sessionId: "main" });
+    await client!.command("session.context-window", { tokens: modelWindow + 50_000 }, { sessionId });
     await waitFor(() => context()?.window === modelWindow, "cap above the model window");
     assert.equal(context()!.modelWindow, undefined);
 
     for (const tokens of [1_000, 32_767, 10_000_001, 40_000.5, "40000"]) {
-      await assert.rejects(client!.command("session.context-window", { tokens }, { sessionId: "main" }), /payload\.tokens/);
+      await assert.rejects(client!.command("session.context-window", { tokens }, { sessionId }), /payload\.tokens/);
     }
-    await assert.rejects(client!.command("session.context-window", {}, { sessionId: "main" }));
+    await assert.rejects(client!.command("session.context-window", {}, { sessionId }));
 
-    await client!.command("session.context-window", { tokens: 40_000 }, { sessionId: "main" });
+    await client!.command("session.context-window", { tokens: 40_000 }, { sessionId });
     await client!.close();
     client = undefined;
     await daemon!.stop();
@@ -61,15 +62,14 @@ test("a session's context window cap drives its usage window and compaction thre
 
     // The cap is stored with the session and survives a restart.
     await start();
-    await client!.command<SessionView>("session.snapshot", {}, { sessionId: "main" });
     await waitFor(() => context()?.window === 40_000, "cap after restart");
-    assert.equal(daemon!.kernel.snapshot().sessions["main"]?.rootSession?.contextWindow, 40_000);
+    assert.equal(root()?.contextWindow, 40_000);
 
-    const cleared = await client!.command<RootSessionMetadata>("session.context-window", { tokens: null }, { sessionId: "main" });
+    const cleared = await client!.command<RootSessionMetadata>("session.context-window", { tokens: null }, { sessionId });
     assert.equal(cleared.contextWindow, undefined);
     await waitFor(() => context()?.window === modelWindow, "window follows the model again");
     assert.equal(context()!.modelWindow, undefined);
-    assert.equal(daemon!.kernel.snapshot().sessions["main"]?.rootSession?.contextWindow, undefined);
+    assert.equal(root()?.contextWindow, undefined);
   } finally {
     await client?.close();
     await daemon?.stop();

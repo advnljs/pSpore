@@ -699,7 +699,7 @@ interface AgentTask {
 
 ### 14.2 通信原语
 
-- `agent_spawn(task)`：验证 policy/budget 后创建 child，立即返回 `agentId`，不等待完成。
+- `agent_spawn(task)`：验证 policy/budget 后创建 child，立即返回 `agentId`，不等待完成。用户正在使用的根会话（无 job/run，`agentPath` 只有自身）调用时没有风险原因，`ask_risky` 下不弹审批；child、定时任务和运行仍需审批，显式规则、`ask_all`、`deny` 优先。工具说明引导模型把可并行的独立部分主动派出。
 - `agent_send(agentId, message, mode)`：`steer | follow_up | next`；映射到 child mailbox/Pi API。
 - `agent_join(agentIds, deadline)`：等待终态，返回短 summary 与 artifact refs；可被 abort。
 - child 的 `agent_send(parent, ...)` 同样走 mailbox，可选择把重要消息作为 parent steering 或仅作为 UI event。
@@ -928,6 +928,7 @@ UI 必须让用户明确选择：
 - tool result 根据工具类型做结构化 head/tail；完整内容用 artifact reference。
 - parent/child 只交换摘要与引用，不交换全量上下文。
 - 共享 `config.context.autoCompaction.triggerTokens` 默认 `100000`，在发送前和 turn 完成后检查 Pi 的 active-context usage；达到直接阈值即调用 Pi compaction。`reserveTokens` 继续在模型 hard limit 前为本 turn tool results 和输出留空间，两种保护以更早到达者为准。
+- 根会话可设 `contextWindow` 上限（32768–10000000，存于 session catalog，命令 `session.context-window`）。有效窗口 = min(上限, 模型窗口)，同时用于快照的 `context.window` 和上面的 hard limit 计算；上限小于模型窗口时快照带 `context.modelWindow`。子任务沿用所属根会话的上限。
 
 所有阈值都是可测量的初值，不是隐藏魔法值。实现应记录实际 token estimate 与 provider usage，按真实工作负载调整。
 
