@@ -4,7 +4,7 @@ import { defineTool } from "../pi/define-tool.js";
 import { ENTRY_ID_PATTERN, SOURCE_REFERENCE_PATTERN, validateMemorySources } from "./memory-service.js";
 import { MEMORY_REMEMBER_TOOL_NAME, REMEMBER_FACT_MAX_LENGTH, REMEMBER_INPUT_ERROR, rememberIntent } from "./remember-intent.js";
 import { sessionFactAppendResult } from "./session-checkpoint-tool.js";
-import { verifyUserFact } from "./user-fact-source.js";
+import { createUserFactVerifier, verifyUserFact } from "./user-fact-source.js";
 const appendParameters = Type.Object({
     fact: Type.String({ minLength: 1, maxLength: 2_000 }),
     runId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
@@ -100,7 +100,13 @@ export function createMemoryTools(sessionId, memory, recordingSession, workingMe
                 return saveFact(prepared.fact, signal);
             const recording = requireRecording();
             const recordedIn = `session:${recording.recording}`;
-            const result = await memory.curate(prepared.expectedSha256, parseCurateEntries(prepared.entries, recordedIn), recordedIn, (value) => verifyUserFact(recording, value), signal);
+            const verify = createUserFactVerifier(recording, () => {
+                const current = requireRecording();
+                if (current.recording !== recording.recording || current.text !== recording.text) {
+                    throw new Error("The current user source changed while verifying the memory edit. Check the source and try again.");
+                }
+            }, signal);
+            const result = await memory.curate(prepared.expectedSha256, parseCurateEntries(prepared.entries, recordedIn), recordedIn, verify, signal);
             return curationResult(result);
         },
     });

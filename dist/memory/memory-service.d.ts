@@ -17,6 +17,10 @@ export type CuratedEntry = (SourcedFact & {
     operation: "remove";
     entryId: string;
 };
+interface CuratedFactVerifier {
+    (fact: string, candidates?: readonly string[]): string | Promise<string>;
+    confirmSource?(): void;
+}
 export interface MemoryServiceOptions {
     workspaceRoot: string;
     pinnedContext?: PinnedContextLoader;
@@ -34,7 +38,7 @@ export declare class MemoryService {
         id: string;
         sha256: string;
     }>;
-    curate(expectedSha256: string, entries: readonly CuratedEntry[], recordedIn?: string, verifyFact?: (fact: string) => string, signal?: AbortSignal): Promise<{
+    curate(expectedSha256: string, entries: readonly CuratedEntry[], recordedIn?: string, verifyFact?: CuratedFactVerifier, signal?: AbortSignal): Promise<{
         recordedIn?: string;
         path: string;
         previousSha256: string;

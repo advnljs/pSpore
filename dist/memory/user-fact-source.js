@@ -1,3 +1,4 @@
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { filterMemoryText, MEMORY_REDACTION, splitMemoryLines } from "./memory-privacy.js";
 const SOURCE_REQUIRED = "Copy a complete fact in the current user's own words and original language, with its stated scope. For a reference or proposal, ask the user to state the exact fact and future-session use, or keep it in this session.";
 const LIST_MARKER = /^ {0,3}(?:[-+*]|\p{Nd}{1,9}[.)、])[ \t]+/u;
@@ -9,18 +10,63 @@ const SENTENCES = new Intl.Segmenter(undefined, { granularity: "sentence" });
 /** Compare complete prose units and write the matching user wording, preserving its scope and language. */
 export function verifyUserFact(source, fact) {
     const wanted = displayProse(fact).normalize();
-    for (const whole of userProse(source.text)) {
-        if (whole.normalize() === wanted)
-            return whole;
+    for (const unit of matchingProse(source.text)) {
+        if (unit.normalize() === wanted)
+            return unit;
+    }
+    throw new Error(SOURCE_REQUIRED);
+}
+export function createUserFactVerifier(source, assertCurrentSource, signal) {
+    let matches;
+    const verify = (fact, candidates) => {
+        if (candidates === undefined)
+            return verifyUserFact(source, fact);
+        matches ??= matchUserFacts(source.text, candidates, signal).then((found) => {
+            assertCurrentSource();
+            return found;
+        });
+        return matches.then((found) => {
+            signal?.throwIfAborted();
+            const original = found.get(displayProse(fact).normalize());
+            if (original === undefined)
+                throw new Error(SOURCE_REQUIRED);
+            return original;
+        });
+    };
+    return Object.assign(verify, {
+        confirmSource: () => { if (matches !== undefined)
+            assertCurrentSource(); },
+    });
+}
+async function matchUserFacts(input, candidates, signal) {
+    signal?.throwIfAborted();
+    const remaining = new Set(candidates.map((fact) => displayProse(fact).normalize()));
+    const matches = new Map();
+    let examined = 0;
+    for (const unit of matchingProse(input)) {
+        const key = unit.normalize();
+        if (remaining.delete(key)) {
+            matches.set(key, unit);
+            if (remaining.size === 0)
+                break;
+        }
+        if (++examined % 128 === 0)
+            await yieldToEventLoop(undefined, signal ? { signal } : undefined);
+    }
+    signal?.throwIfAborted();
+    return matches;
+}
+function* matchingProse(input) {
+    for (const whole of userProse(input)) {
+        yield whole;
         // Sentence boundaries inside inline quotes cannot isolate quoted material.
         const masked = whole.replace(QUOTED_SPAN, (quotation) => "x".repeat(quotation.length));
         for (const { segment, index } of SENTENCES.segment(masked)) {
             const sentence = displayProse(whole.slice(index, index + segment.length));
-            if (!QUOTE_START.test(sentence) && sentence.normalize() === wanted)
-                return sentence;
+            if (!QUOTE_START.test(sentence))
+                yield sentence;
         }
     }
-    throw new Error(SOURCE_REQUIRED);
 }
 function* userProse(input) {
     const lines = splitMemoryLines(input);

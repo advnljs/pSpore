@@ -90,7 +90,7 @@ export class MemoryService {
             const decoded = decodeUnicodeText(current);
             if (!decoded)
                 throw new Error("MEMORY.md must be valid Unicode text");
-            const update = curateEntries(decoded.text, entries, expectedSha256 === undefined, recordedIn, verifyFact);
+            const update = await curateEntries(decoded.text, entries, expectedSha256 === undefined, recordedIn, verifyFact);
             const content = encodeUnicodeText(update.content, decoded);
             if (!content.equals(current)) {
                 await this.#pinnedContext.validateMemoryUpdate(current, content);
@@ -107,6 +107,7 @@ export class MemoryService {
                         checkExpectedHash(previousSha256, sha256(latest));
                     }
                     signal?.throwIfAborted();
+                    verifyFact?.confirmSource?.();
                 });
             }
             return { path, previousSha256, sha256: sha256(content), added: update.added, replaced: update.replaced, removed: update.removed,
@@ -119,7 +120,7 @@ export class MemoryService {
         return result;
     }
 }
-function curateEntries(current, entries, singleAddition, recordedIn, verifyFact) {
+async function curateEntries(current, entries, singleAddition, recordedIn, verifyFact) {
     const proposed = singleAddition ? entries[0] : undefined;
     const exactFact = proposed && "fact" in proposed ? proposed.fact.trim() : undefined;
     const existing = inspectMemory(current, exactFact);
@@ -129,6 +130,21 @@ function curateEntries(current, entries, singleAddition, recordedIn, verifyFact)
         if (id)
             markerCounts.set(id, (markerCounts.get(id) ?? 0) + 1);
     }
+    const findTarget = (id) => ENTRY_ID.test(id) && markerCounts.get(id) === 1
+        ? existing.managed.find((item) => item.id === id) : undefined;
+    let candidates;
+    const verify = verifyFact && ((fact) => {
+        candidates ??= entries.length > 1 ? entries.flatMap((entry) => {
+            if (entry.operation === "remove")
+                return [];
+            const text = curatedFactText(entry.fact);
+            if (entry.operation !== "replace")
+                return [text];
+            const target = findTarget(entry.entryId);
+            return target && text !== target.fact ? [text] : [];
+        }) : [];
+        return verifyFact(fact, candidates.length > 1 ? candidates : undefined);
+    });
     const edits = new Map();
     const additions = [];
     const changedFacts = [];
@@ -138,15 +154,15 @@ function curateEntries(current, entries, singleAddition, recordedIn, verifyFact)
     for (const entry of entries) {
         if (entry.operation === undefined || entry.operation === "add") {
             const proposed = validateCuratedFact(entry.fact, singleAddition);
-            const fact = verifyFact ? validateCuratedFact(verifyFact(proposed)) : proposed;
+            const fact = verify ? validateCuratedFact(await verify(proposed)) : proposed;
             additions.push({ fact, sources: validateMemorySources(entry.sources) });
             continue;
         }
         if (entry.operation !== "replace" && entry.operation !== "remove")
             throw new Error("Unknown memory curation operation");
         const id = entry.entryId;
-        const target = ENTRY_ID.test(id) ? existing.managed.find((item) => item.id === id) : undefined;
-        if (!target || markerCounts.get(id) !== 1) {
+        const target = findTarget(id);
+        if (!target) {
             throw new Error("Memory conflict: the target marker does not identify one editable entry. Read MEMORY.md again.");
         }
         if (edits.has(id))
@@ -157,7 +173,7 @@ function curateEntries(current, entries, singleAddition, recordedIn, verifyFact)
         }
         else {
             const proposed = validateCuratedFact(entry.fact);
-            const fact = verifyFact && proposed !== target.fact ? validateCuratedFact(verifyFact(proposed)) : proposed;
+            const fact = verify && proposed !== target.fact ? validateCuratedFact(await verify(proposed)) : proposed;
             const changed = fact !== target.fact;
             const supplied = validateMemorySources(entry.sources);
             const incoming = verifyFact && !changed ? supplied.filter((source) => source !== recordedIn) : supplied;
@@ -224,13 +240,21 @@ function curateEntries(current, entries, singleAddition, recordedIn, verifyFact)
 function formatEntry(fact, sources, id, eol) {
     return `- ${fact} _(sources: ${sources.map((source) => `\`${source}\``).join(", ")})_${eol}  <!-- pSpore-memory-entry:${id} -->`;
 }
-function validateCuratedFact(value, singleAddition = false) {
+function curatedFactText(value, singleAddition = false) {
     // Revisioned writes historically accepted wrapped text and whitespace control characters by folding them.
     const preserveLiteral = singleAddition || (splitMemoryLines(value).length === 1 && !/[\t\v\f]/u.test(value));
-    return validateFact(value, preserveLiteral);
+    return factText(value, preserveLiteral);
+}
+function validateCuratedFact(value, singleAddition = false) {
+    return validateFactText(value, curatedFactText(value, singleAddition));
+}
+function factText(value, preserveInternalSpacing) {
+    return (preserveInternalSpacing ? value : value.replace(/\s+/g, " ")).trim();
 }
 function validateFact(value, preserveInternalSpacing = false) {
-    const fact = (preserveInternalSpacing ? value : value.replace(/\s+/g, " ")).trim();
+    return validateFactText(value, factText(value, preserveInternalSpacing));
+}
+function validateFactText(value, fact) {
     if (filterMemoryText(value) !== value || filterMemoryText(fact) !== fact) {
         throw new Error("Credential-like values cannot be stored in memory");
     }

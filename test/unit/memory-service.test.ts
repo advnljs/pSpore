@@ -14,6 +14,100 @@ const roots: string[] = [];
 afterEach(async () => Promise.all(roots.splice(0).map(async (root) => rm(root, { recursive: true, force: true }))));
 
 describe("memory service", () => {
+  test("verifies a mixed batch in source order and keeps an invalid batch atomic", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    const initial = "# Curated memory\n";
+    await writeFile(path, initial);
+    const memory = new MemoryService({ workspaceRoot: root });
+    const obsolete = "Keep the obsolete cover sheet.";
+    const previous = "Send the handoff in envelope A.";
+    const original = await memory.curate(digest(initial), [
+      { fact: obsolete, sources: ["session:older"] },
+      { fact: previous, sources: ["session:older"] },
+    ]);
+    const existing = await readFile(path, "utf8");
+    const [obsoleteId, previousId] = [...existing.matchAll(/pSpore-memory-entry:([a-f0-9]{64})/g)].map((match) => match[1]!);
+    assert.ok(obsoleteId && previousId);
+    const first = "For future meetups, use the Cafe\u0301 reference at the exhibit.";
+    const later = first.normalize();
+    const corrected = "Send the handoff in envelope B.";
+    let sourceRequests = 0;
+    const curate = createMemoryTools("main", memory, () => {
+      sourceRequests++;
+      return { recording: "main@new", text: `${first} Earlier visible fact.\n\n${later}\n\n${corrected}` };
+    }).find((tool) => tool.name === "memory_curate");
+    assert.ok(curate);
+    const invoke = (entries: unknown[]) => curate.execute("batch", { expectedSha256: original.sha256, entries }, undefined, undefined, {} as never);
+    await assert.rejects(invoke([{ fact: later }, { operation: "remove", entryId: obsoleteId }, { fact: "Send the handoff." }]),
+      /complete fact.*own words/);
+    assert.equal(await readFile(path, "utf8"), existing);
+    await assert.rejects(invoke([{ fact: "Send the handoff." }, { operation: "remove", entryId: "1".repeat(64) }]),
+      /complete fact.*own words/);
+    await assert.rejects(invoke([{ fact: later }, { fact: later }]), /Duplicate curated/);
+    assert.equal(await readFile(path, "utf8"), existing);
+    sourceRequests = 0;
+    const result = await invoke([
+      { fact: later },
+      { operation: "replace", entryId: previousId, fact: ` ${corrected}\t` },
+      { operation: "remove", entryId: obsoleteId },
+    ]);
+    const resultDetails = result.details as { added: number; replaced: number; removed: number };
+    assert.deepEqual([resultDetails.added, resultDetails.replaced, resultDetails.removed], [1, 1, 1]);
+    assert.equal(sourceRequests, 3, "initial source, after scanning, and before committing");
+    const saved = await readFile(path, "utf8");
+    assert.ok(saved.includes(first), "use the first canonically equal wording from the original source");
+    assert.ok(!saved.includes(later) && saved.includes(corrected) && !saved.includes(obsolete) && !saved.includes(previous));
+  });
+
+  test("can cancel a real curation while its fact scan is active", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    const initial = "# Existing curated notes\n";
+    await writeFile(path, initial);
+    const signal = new AbortController();
+    const facts = ["File my future catalogue under Exhibit.", "Keep the signed records in cabinet B."];
+    const text = "Log the latest inventory report. Check the sample notes.\n\n".repeat(700) + facts.join("\n\n");
+    let began = false;
+    const source = {
+      recording: "main@active",
+      get text() {
+        if (!began) {
+          began = true;
+          setImmediate(() => signal.abort());
+        }
+        return text;
+      },
+    };
+    const curate = createMemoryTools("main", new MemoryService({ workspaceRoot: root }), () => source)
+      .find((tool) => tool.name === "memory_curate");
+    assert.ok(curate);
+    const input = { expectedSha256: digest(initial), entries: facts.map((fact) => ({ fact })) };
+    await assert.rejects(curate.execute("cancel", input, signal.signal, undefined, {} as never), { name: "AbortError" });
+    assert.equal(began, true);
+    assert.equal(await readFile(path, "utf8"), initial);
+    assert.deepEqual(await readdir(root), ["MEMORY.md"]);
+  });
+
+  test("requires the same direct user source when committing an asynchronous batch", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    const initial = "# Existing curated notes\n";
+    await writeFile(path, initial);
+    const facts = ["Keep the red carton label for later sessions.", "Keep the blue carton on hold for later sessions."];
+    let calls = 0;
+    const curate = createMemoryTools("main", new MemoryService({ workspaceRoot: root }), () => ({
+      recording: ++calls < 3 ? "main@active" : "main@corrected", text: facts.join("\n\n"),
+    })).find((tool) => tool.name === "memory_curate");
+    assert.ok(curate);
+    await assert.rejects(curate.execute("changed-source", {
+      expectedSha256: digest(initial), entries: facts.map((fact) => ({ fact })),
+    }, undefined, undefined, {} as never), /user source changed/);
+    assert.equal(calls, 3);
+    assert.equal(await readFile(path, "utf8"), initial);
+    assert.deepEqual(await readdir(root), ["MEMORY.md"]);
+  });
+
   test("appends a sourced daily fact and rejects credential-like content", async () => {
     const root = await mkdtemp(join(tmpdir(), "pspore-memory-"));
     roots.push(root);
