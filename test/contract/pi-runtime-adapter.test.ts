@@ -847,6 +847,105 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.equal(Buffer.from(checkpoint).toString("utf8"), checkpoint);
   });
 
+  test("keeps a progress clear effective through replacement, restart, and an in-flight compaction", async () => {
+    const autoCompaction = { enabled: false, triggerTokens: 100_000, reserveTokens: 1_024, keepRecentTokens: 70 };
+    const { adapter, faux, root, modelRuntime } = await fixture({ autoCompaction });
+    const sessionsRoot = join(root, "sessions");
+    const { sessionFile } = await adapter.create(spec(root));
+    assert.ok(sessionFile);
+    const memory = await SessionWorkingMemory.forTranscript(sessionFile, sessionsRoot);
+    const checkpointPath = join(memory.directory, "checkpoint.md");
+    const record = async (runtime: PiRuntimeAdapter): Promise<string> => {
+      let input = "";
+      const before = faux.state.callCount;
+      faux.setResponses([(context) => {
+        input = JSON.stringify(context.messages);
+        return fauxAssistantMessage("Recorded the workshop update.");
+      }]);
+      await runtime.prompt("main", "Continue the inventory survey. " + "Check each shelf before recording the result. ".repeat(40));
+      await runtime.waitForIdle("main");
+      assert.equal(faux.state.callCount, before + 1);
+      return input;
+    };
+    const compact = async (runtime: PiRuntimeAdapter, summary: string) => {
+      const inputs: string[] = [];
+      faux.setResponses(Array.from({ length: 2 }, () => (context) => {
+        inputs.push(JSON.stringify(context.messages));
+        return fauxAssistantMessage(summary);
+      }));
+      await runtime.compact("main");
+      assert.ok(inputs.length >= 1 && inputs.length <= 2);
+      return inputs.join("\n");
+    };
+    await record(adapter);
+    await record(adapter);
+    await compact(adapter, "The old automatic summary proposes the copper label.");
+    assert.match(await record(adapter), /old automatic summary proposes the copper label/);
+
+    const first = await memory.replaceProgress("new", "Await the old copper label.");
+    const empty = await memory.clearProgress(first.revision);
+    assert.equal(await readFile(join(memory.directory, "progress.md"), "utf8"), "");
+    const replaced = await memory.replaceProgress(empty.revision, "Use the new silver label.");
+    const afterReplace = await record(adapter);
+    assert.doesNotMatch(afterReplace, /old automatic summary proposes the copper label|Await the old copper label/);
+    assert.match(afterReplace, /Use the new silver label/);
+    assert.match(await readFile(checkpointPath, "utf8"), /old automatic summary proposes the copper label/);
+    await adapter.dispose("main");
+
+    const resumed = await PiRuntimeAdapter.create({
+      agentDir: join(root, "agent"), sessionRoot: sessionsRoot, modelRuntime, autoCompaction, resolveModel: () => faux.getModel(),
+    });
+    cleanups.push(() => resumed.disposeAll());
+    await resumed.resume({ ...spec(root), sessionFile });
+    const afterRestart = await record(resumed);
+    assert.doesNotMatch(afterRestart, /old automatic summary proposes the copper label/);
+    assert.match(afterRestart, /Use the new silver label/);
+    const freshInput = await compact(resumed, "The fresh automatic summary documents the silver label.");
+    assert.doesNotMatch(freshInput, /old automatic summary proposes the copper label/);
+    assert.match(await record(resumed), /fresh automatic summary documents the silver label/);
+    const reviewed = await memory.replaceProgress(replaced.revision, "The silver label is now verified.");
+    const afterReview = await record(resumed);
+    assert.match(afterReview, /fresh automatic summary documents the silver label/);
+    assert.match(afterReview, /The silver label is now verified/);
+
+    let started!: () => void;
+    let release!: () => void;
+    const startedCompaction = new Promise<void>((resolve) => { started = resolve; });
+    const allowSummary = new Promise<void>((resolve) => { release = resolve; });
+    faux.setResponses(Array.from({ length: 2 }, () => async () => {
+      started();
+      await allowSummary;
+      return fauxAssistantMessage("The superseded compaction reuses the silver label.");
+    }));
+    const pending = resumed.compact("main");
+    await Promise.race([startedCompaction, pending]);
+    try {
+      const nextClear = await memory.clearProgress(reviewed.revision);
+      await memory.replaceProgress(nextClear.revision, "Switch to the verified green label.");
+    } finally {
+      release();
+      await pending;
+    }
+    const afterPending = await record(resumed);
+    assert.doesNotMatch(afterPending, /superseded compaction|fresh automatic summary/);
+    assert.match(afterPending, /Switch to the verified green label/);
+    await writeFile(checkpointPath, "User's correction: use the large green labels.");
+    const correction = await record(resumed);
+    assert.match(correction, /Session checkpoint \(checkpoint\.md\).*large green labels/s);
+    assert.doesNotMatch(correction, /superseded compaction/);
+
+    const firstEntry = resumed.transcript("main", { from: 0, limit: 1 }).messages[0]?.id;
+    assert.ok(firstEntry);
+    const fork = await resumed.fork("main", firstEntry);
+    assert.ok(fork.sessionFile && fork.sessionFile !== sessionFile);
+    assert.doesNotMatch(await record(resumed), /verified green label|large green labels/);
+    const forkedMemory = await SessionWorkingMemory.forTranscript(fork.sessionFile, sessionsRoot);
+    assert.equal((await forkedMemory.load()).progressClearRevision, undefined);
+    await resumed.dispose("main");
+    await resumed.resume({ ...spec(root), sessionFile });
+    assert.match(await record(resumed), /large green labels.*verified green label/s);
+  });
+
   test("broad handoffs can browse a middle user source after repeated compaction", async () => {
     const autoCompaction = { enabled: false, triggerTokens: 100_000, reserveTokens: 1_024, keepRecentTokens: 70 };
     const createTools: NonNullable<PiRuntimeAdapterOptions["createTools"]> = (_id, _models, _input, { workingMemory, evidence }) =>

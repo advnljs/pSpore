@@ -84,6 +84,38 @@ test("fact append shares the progress lock across writers and preserves an expli
   assert.equal((await memory.readProgress()).text, "");
 });
 
+test("recovers a legacy or interrupted progress clear before writing new progress", async (t) => {
+  const { memory, forSession } = await workingMemory(t);
+  const progress = join(memory.directory, "progress.md");
+  const marker = join(memory.directory, ".progress-clear");
+  await memory.replaceProgress("new", "Save an ordinary observation.");
+  assert.equal((await memory.load()).progressClearRevision, undefined);
+  await assert.rejects(access(marker), { code: "ENOENT" });
+
+  await writeFile(progress, "");
+  const legacyClear = await memory.readProgress();
+  await mkdir(marker);
+  const reopened = await forSession("main");
+  await assert.rejects(reopened.replaceProgress(legacyClear.revision, "Start a new observation."), /not readable within its limits/);
+  assert.equal(await readFile(progress, "utf8"), "");
+  await rm(marker, { recursive: true });
+  await reopened.replaceProgress(legacyClear.revision, "Start a new observation.");
+  assert.equal((await memory.load()).progressClearRevision, legacyClear.revision);
+
+  await writeFile(progress, "");
+  const observedClear = await memory.load();
+  assert.equal(observedClear.progressClearRevision, observedClear.progress?.revision);
+  assert.notEqual(observedClear.progressClearRevision, legacyClear.revision);
+  await writeFile(progress, "The editor saved new progress.");
+  const onDisk = await (await forSession("main")).load();
+  assert.equal(onDisk.progress?.text, "The editor saved new progress.");
+  assert.equal(onDisk.progressClearRevision, observedClear.progressClearRevision);
+  assert.equal((await (await forSession("another")).load()).progressClearRevision, undefined);
+
+  await memory.remove();
+  await assert.rejects(access(memory.directory), { code: "ENOENT" });
+});
+
 test("checkpoint append refuses credential assignments and reads safe parts of a legacy file", async (t) => {
   const { memory } = await workingMemory(t);
   const tool = createSessionCheckpointTool(memory);

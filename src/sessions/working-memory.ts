@@ -26,6 +26,7 @@ const PROGRESS_BUDGET = { bytes: 4_000, tokens: 850 };
 const MEMORY_TRUNCATION = "\n\n[Working memory truncated]\n\n";
 type Budget = typeof CHECKPOINT_BUDGET;
 const CHECKPOINT_HEADER = /^<!-- pSpore checkpoint: ([a-zA-Z0-9_.%-]+) -->(?:\n|$)/;
+const PROGRESS_CLEAR = ".progress-clear";
 type MemoryFile = { decoded: ReturnType<typeof decodeUnicodeText>; updatedAt: string; generation: string; digest: string };
 const progressWrites = new Map<string, Promise<void>>();
 
@@ -47,7 +48,8 @@ export interface WorkingMemorySnapshot {
   notes: string;
   notesUpdatedAt?: string;
   progress?: SessionProgress;
-  readIssues: readonly ("directory" | "checkpoint.md" | "notes.md" | "progress.md")[];
+  progressClearRevision?: string;
+  readIssues: readonly ("directory" | "checkpoint.md" | "notes.md" | "progress.md" | typeof PROGRESS_CLEAR)[];
 }
 
 export class SessionWorkingMemory {
@@ -98,6 +100,21 @@ export class SessionWorkingMemory {
     if (checkpoint.status === "rejected" || (checkpointFile && !checkpointFile.decoded)) readIssues.push(CHECKPOINT);
     if (notes.status === "rejected" || (notesFile && !notesFile.decoded)) readIssues.push(NOTES);
     if (progress.status === "rejected" || (progressFile && !progressFile.decoded)) readIssues.push(PROGRESS);
+    const current = progressFile?.decoded ? viewProgress(progressFile, true) : undefined;
+    // Read the marker after progress. A tool replacing an empty progress file
+    // saves the marker before making the replacement visible.
+    let progressClearRevision: string | undefined;
+    try {
+      progressClearRevision = await this.#readProgressClear();
+      if (current?.cleared && current.revision !== progressClearRevision) {
+        await this.#serializeProgress(async () => {
+          if ((await this.readProgress()).revision === current.revision) await this.#rememberProgressClear(current.revision);
+        });
+      }
+    } catch {
+      readIssues.push(PROGRESS_CLEAR);
+    }
+    if (current?.cleared) progressClearRevision = current.revision;
     return {
       checkpoint: boundCheckpoint(header ? rawCheckpoint.slice(header[0].length) : rawCheckpoint),
       checkpointId: header?.[1],
@@ -105,7 +122,8 @@ export class SessionWorkingMemory {
       ...(checkpointFile ? { checkpointUpdatedAt: checkpointFile.updatedAt, checkpointDigest: checkpointFile.digest } : {}),
       notes: boundMemory(notesFile?.decoded?.text ?? "", NOTES_BUDGET),
       ...(notesFile ? { notesUpdatedAt: notesFile.updatedAt } : {}),
-      ...(progressFile?.decoded ? { progress: viewProgress(progressFile, true) } : {}),
+      ...(current ? { progress: current } : {}),
+      ...(progressClearRevision ? { progressClearRevision } : {}),
       readIssues,
     };
   }
@@ -183,13 +201,14 @@ export class SessionWorkingMemory {
     change: (file: MemoryFile | undefined, current: SessionProgress) => string | undefined,
     signal: AbortSignal | undefined,
   ): Promise<{ progress: SessionProgress; changed: boolean }> {
-    const previous = progressWrites.get(this.directory) ?? Promise.resolve();
-    const write = previous.then(async () => {
+    return this.#serializeProgress(async () => {
       signal?.throwIfAborted();
       if (!await this.#directoryReady(true)) throw new Error("Session working memory directory is unavailable");
       const file = await this.#read(PROGRESS);
       const current = viewProgress(file);
       const content = change(file, current);
+      // Recover a legacy or interrupted clear before overwriting its empty file.
+      if (current.cleared) await this.#rememberProgressClear(current.revision);
       if (content === undefined || file?.decoded?.text === content) return { progress: current, changed: false };
       signal?.throwIfAborted();
       await atomicWriteFile(join(this.directory, PROGRESS), encodeUnicodeText(content, file?.decoded), 0o600, async () => {
@@ -201,13 +220,31 @@ export class SessionWorkingMemory {
       if (saved?.decoded?.text !== content) {
         throw new Error(`Session progress changed (revision ${progress.revision}); read it before writing again`);
       }
+      if (progress.cleared) await this.#rememberProgressClear(progress.revision);
       return { progress, changed: true };
     });
+  }
+
+  #serializeProgress<T>(update: () => Promise<T>): Promise<T> {
+    const previous = progressWrites.get(this.directory) ?? Promise.resolve();
+    const write = previous.then(update);
     const tail = write.then(() => undefined, () => undefined).finally(() => {
       if (progressWrites.get(this.directory) === tail) progressWrites.delete(this.directory);
     });
     progressWrites.set(this.directory, tail);
     return write;
+  }
+
+  async #readProgressClear(): Promise<string | undefined> {
+    const file = await this.#read(PROGRESS_CLEAR);
+    if (!file) return undefined;
+    const revision = file.decoded?.text.trim();
+    if (!revision || !/^[a-f0-9]{64}$/.test(revision)) throw new Error("Session progress clear revision is invalid");
+    return revision;
+  }
+
+  async #rememberProgressClear(revision: string): Promise<void> {
+    if (await this.#readProgressClear() !== revision) await atomicWriteFile(join(this.directory, PROGRESS_CLEAR), revision, 0o600);
   }
 
   /** Returns the saved digest, or undefined when newer edits keep control of the file. */
@@ -235,6 +272,7 @@ export class SessionWorkingMemory {
     await rm(join(this.directory, CHECKPOINT), { force: true });
     await rm(join(this.directory, NOTES), { force: true });
     await rm(join(this.directory, PROGRESS), { force: true });
+    await rm(join(this.directory, PROGRESS_CLEAR), { force: true });
     await rmdir(this.directory).catch((error: unknown) => {
       if (errorCode(error) !== "ENOTEMPTY" && errorCode(error) !== "EEXIST") onMissing(error);
     });

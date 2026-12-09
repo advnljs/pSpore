@@ -691,12 +691,15 @@ export class PiRuntimeAdapter {
                     return snapshot;
                 };
                 const checkpointForProgress = (snapshot, compaction = currentCompaction) => {
-                    // An in-flight summary started before the clear may finish afterwards.
-                    // Require the clear revision captured when that compaction actually started.
-                    if (snapshot.progress?.cleared
-                        && savedProgressCompaction !== `${markerPrefix}${compaction?.id}:${snapshot.progress.revision}`)
-                        return { text: "" };
-                    return checkpointForCompaction(snapshot, compaction, savedCheckpoint);
+                    const checkpoint = checkpointForCompaction(snapshot, compaction, savedCheckpoint);
+                    // A fresh progress write leaves the clear boundary in place. Only a
+                    // summary started after that clear can supply automatic memory again.
+                    const requiresNewSummary = snapshot.progressClearRevision !== undefined
+                        ? savedProgressCompaction !== `${markerPrefix}${compaction?.id}:${snapshot.progressClearRevision}`
+                        : snapshot.readIssues.includes(".progress-clear");
+                    if (!requiresNewSummary)
+                        return checkpoint;
+                    return { ...(checkpoint.fileSource ? checkpoint : { text: "" }), cleared: true };
                 };
                 const cacheWorkingMemoryEstimate = (checkpoint, notes, progress, excerpts = "") => {
                     const memoryMessage = checkpoint && currentCompaction ? convertToLlm([{
@@ -779,7 +782,7 @@ export class PiRuntimeAdapter {
                     });
                     pi.on("session_before_compact", async ({ preparation, branchEntries }) => {
                         const snapshot = await loadWorkingMemory(memory);
-                        compactingClearRevision = snapshot.progress?.cleared ? snapshot.progress.revision : undefined;
+                        compactingClearRevision = snapshot.progressClearRevision;
                         compactingCheckpointRevision = snapshot.checkpointRevision;
                         const previous = checkpointForProgress(snapshot).text;
                         if (previous)
@@ -834,7 +837,7 @@ export class PiRuntimeAdapter {
                             if (compactingCheckpointRevision === undefined)
                                 throw new Error("Could not verify the session checkpoint at compaction start");
                             const snapshot = carryCheckpoint ? await loadWorkingMemory(memory) : undefined;
-                            const sameClear = (snapshot?.progress?.cleared ? snapshot.progress.revision : undefined) === compactingClearRevision;
+                            const sameClear = snapshot?.progressClearRevision === compactingClearRevision;
                             const previous = snapshot && sameClear ? checkpointForProgress(snapshot, previousCompaction).text : "";
                             const digest = await memory.saveCheckpoint(latest.id, compactionMemoryText(latest.summary, latest.details), previous, compactingCheckpointRevision);
                             // Record the completed checkpoint or the choice to keep the user's edited file.

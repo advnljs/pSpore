@@ -1,4 +1,5 @@
 export declare const SESSION_PROGRESS_MAX_CHARS = 3000;
+declare const PROGRESS_CLEAR = ".progress-clear";
 export interface SessionProgress {
     revision: string;
     text: string;
@@ -16,7 +17,8 @@ export interface WorkingMemorySnapshot {
     notes: string;
     notesUpdatedAt?: string;
     progress?: SessionProgress;
-    readIssues: readonly ("directory" | "checkpoint.md" | "notes.md" | "progress.md")[];
+    progressClearRevision?: string;
+    readIssues: readonly ("directory" | "checkpoint.md" | "notes.md" | "progress.md" | typeof PROGRESS_CLEAR)[];
 }
 export declare class SessionWorkingMemory {
     #private;
@@ -41,4 +43,5 @@ export declare class SessionWorkingMemory {
 export declare function boundCheckpoint(text: string): string;
 export declare function boundCheckpointContext(checkpoint: string, label: string, reserveEvidence: boolean): string;
 export declare function boundEvidenceContext(excerpts: string): string;
+export {};
 //# sourceMappingURL=working-memory.d.ts.map
