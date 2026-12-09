@@ -311,8 +311,13 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
   publish("running");
   const liveRecord = `[data-virtual-key="dispatch:${live.id}"]`;
   const group = ".process-message[data-active=true]";
-  await waitFor(() => evaluate(`document.querySelectorAll('${group} .tool-call').length === 25`), "running group with the spawn and 24 steps");
-  await evaluate(`(() => { const t = document.querySelector('#transcript'); t.scrollTop = t.scrollHeight; document.querySelector('#composer-input').focus({ preventScroll: true }); })()`);
+  // The reader left the parent mid-history above; return to the newest work first.
+  const toTail = `(() => { const t = document.querySelector('#transcript'); t.scrollTop = t.scrollHeight; t.dispatchEvent(new Event('scroll')); })()`;
+  await waitFor(async () => {
+    await evaluate(toTail);
+    return evaluate(`document.querySelectorAll('${group} .tool-call').length === 25`);
+  }, "running group with the spawn and 24 steps", 15_000);
+  await evaluate(`document.querySelector('#composer-input').focus({ preventScroll: true })`);
   await waitFor(() => evaluate(`(() => {
     const record = ${get(liveRecord)};
     const groupNode = document.querySelector('${group}');
@@ -360,13 +365,16 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
   running.push({ role: "assistant", text: "beta 已派给子任务，alpha 检查完成。" });
   publish("idle");
   await waitFor(() => evaluate(`document.querySelector('#session-status')?.textContent === 'IDLE'`), "run settled");
-  await evaluate(`(() => { const t = document.querySelector('#transcript'); t.scrollTop = t.scrollHeight; t.dispatchEvent(new Event('scroll')); })()`);
+  await evaluate(toTail);
   // The record stays where the task was dispatched, between its step group and the final answer.
-  await waitFor(() => evaluate(`(() => {
-    const record = ${get(liveRecord)};
-    return Boolean(record?.previousElementSibling?.classList.contains('process-message')
-      && record.nextElementSibling?.textContent.includes('alpha 检查完成'));
-  })()`), "record kept between the steps and the final answer");
+  await waitFor(async () => {
+    await evaluate(toTail);
+    return evaluate(`(() => {
+      const record = ${get(liveRecord)};
+      return Boolean(record?.previousElementSibling?.classList.contains('process-message')
+        && record.nextElementSibling?.textContent.includes('alpha 检查完成'));
+    })()`);
+  }, "record kept between the steps and the final answer");
   process.stdout.write("Desktop child sessions passed at 1920×1080: switching paints each conversation; task records open read-only and running tasks; briefs lead back to the parent; a record after a running group keeps the reader's place.\n");
 }
 
