@@ -40,6 +40,7 @@ async function fixture(
   options: {
     tokensPerSecond?: number;
     tokenSize?: { min: number; max: number };
+    contextWindow?: number;
     toolGate?: ToolGate;
     createTools?: NonNullable<PiRuntimeAdapterOptions["createTools"]>;
     validateToolCall?: NonNullable<PiRuntimeAdapterOptions["validateToolCall"]>;
@@ -54,6 +55,7 @@ async function fixture(
     provider: `pspore-faux-${Math.random().toString(36).slice(2)}`,
     ...(options.tokensPerSecond === undefined ? {} : { tokensPerSecond: options.tokensPerSecond }),
     ...(options.tokenSize === undefined ? {} : { tokenSize: options.tokenSize }),
+    ...(options.contextWindow === undefined ? {} : { models: [{ id: "faux", contextWindow: options.contextWindow }] }),
   });
   const modelRuntime = await ModelRuntime.create({
     credentials: new InMemoryCredentialStore(),
@@ -944,6 +946,39 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     await resumed.dispose("main");
     await resumed.resume({ ...spec(root), sessionFile });
     assert.match(await record(resumed), /large green labels.*verified green label/s);
+  });
+
+  test("keeps the current progress without accumulating older projections on a small model", async () => {
+    const { adapter, faux, root } = await fixture({
+      contextWindow: 4_096,
+      createTools: (_id, _models, _input, { workingMemory, evidence }) => [createSessionCheckpointTool(workingMemory, evidence)],
+    });
+    const { sessionFile } = await adapter.create(spec(root));
+    assert.ok(sessionFile);
+    const memory = await SessionWorkingMemory.forTranscript(sessionFile, join(root, "sessions"));
+    const progress = (round: number) => `Survey status ${round}. ` + "The bench sheet has the reference output. ".repeat(18).trimEnd();
+    let previous = await memory.replaceProgress("new", progress(0));
+    for (let round = 1; round <= 3; round += 1) {
+      let supplied: string[] = [];
+      faux.setResponses([
+        fauxAssistantMessage(fauxToolCall("session_checkpoint", {
+          action: "replace", revision: previous.revision, text: progress(round),
+        }), { stopReason: "toolUse" }),
+        (context) => {
+          supplied = context.messages.flatMap((message) => Array.isArray(message.content)
+            ? message.content.flatMap((part) => part.type === "text" && part.text.includes("Working checkpoint (revision ") ? [part.text] : [])
+            : []);
+          return fauxAssistantMessage("Updated the survey status.");
+        },
+      ]);
+      await adapter.prompt("main", `Continue survey round ${round}.`);
+      await adapter.waitForIdle("main");
+      assert.equal(supplied.length, 1);
+      assert.ok(supplied[0]!.includes(progress(round)));
+      assert.ok(!supplied[0]!.includes(progress(round - 1)));
+      previous = await memory.readProgress();
+    }
+    assert.equal(faux.state.callCount, 6);
   });
 
   test("broad handoffs can browse a middle user source after repeated compaction", async () => {

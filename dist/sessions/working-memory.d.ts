@@ -17,6 +17,7 @@ export interface WorkingMemorySnapshot {
     notes: string;
     notesUpdatedAt?: string;
     progress?: SessionProgress;
+    progressAppendFrom?: string;
     progressClearRevision?: string;
     readIssues: readonly ("directory" | "checkpoint.md" | "notes.md" | "progress.md" | typeof PROGRESS_CLEAR)[];
 }

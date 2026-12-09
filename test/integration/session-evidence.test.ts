@@ -86,6 +86,8 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
     const memory = await SessionWorkingMemory.forTranscript(sessionFile, paths.sessions);
     const correction = "Use the manual circulation register for this session.";
     await writeFile(join(memory.directory, "notes.md"), correction);
+    const currentProgress = "The operator approved a fresh instrument reading.";
+    await writeFile(join(memory.directory, "progress.md"), currentProgress);
     const beforeUnrelated = api.requests.length;
     await prompt("Quasar pigment zephyr?");
     const unrelated = await api.next();
@@ -97,6 +99,7 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
     await prompt(firstQuestion);
     const recovered = await api.next();
     const recoveredMessages = requestMessages(api.requests.at(-1));
+    assert.equal(recoveredMessages.map(wireText).filter((text) => text.includes(currentProgress)).length, 1);
     const matchedPrefix = commonPrefixCount(noEvidenceMessages, recoveredMessages);
     assert.equal(matchedPrefix, noEvidenceMessages.length);
     assert.match(requestText(), /Original transcript excerpts/);
@@ -144,16 +147,18 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
     await prompt(nextQuestion);
     const nextReply = await api.next();
     const nextMessages = requestMessages(api.requests.at(-1));
+    assert.equal(nextMessages.map(wireText).filter((text) => text.includes(currentProgress)).length, 1);
     const nextEvidence = requestEvidence(api.requests.at(-1));
     assert.match(nextEvidence, /rutilant rotor needs a felt shim/);
     assert.notEqual(nextEvidence.length, evidence.length);
     assert.equal(wireText(nextMessages.at(-2)!), nextEvidence);
     assert.equal(wireText(nextMessages.at(-1)!), nextQuestion);
-    assert.equal(nextMessages.filter((message) => wireText(message).startsWith("Original transcript excerpts")).length, 1);
+    assert.deepEqual(nextMessages.map(wireText).filter((text) => text.startsWith("Original transcript excerpts")), [evidence, nextEvidence]);
     assert.ok(nextMessages.some((message) => message["tool_call_id"] === "recall-by-ref"),
       "historical source verification remains in provider history");
     const nextPrefix = commonPrefixCount(recoveredMessages, nextMessages);
-    assert.equal(nextPrefix, recoveredMessages.length - 2);
+    assert.equal(nextPrefix, recoveredMessages.length);
+    assert.deepEqual(nextMessages.slice(0, secondContinuation.length), secondContinuation);
     assert.ok(nextMessages.some((message) => wireText(message) === firstQuestion));
     t.diagnostic(`Shared provider messages: unrelated-to-match ${matchedPrefix}/${noEvidenceMessages.length}, `
       + `match-to-next-turn ${nextPrefix}/${recoveredMessages.length}, `
@@ -162,6 +167,14 @@ test("ordinary prompts stay lean and earlier source text survives two compaction
       + `${wirePrefixBytes(recoveredMessages, nextPrefix)}, ${wirePrefixBytes(recoveredMessages, recoveredMessages.length)}, `
       + `${wirePrefixBytes(firstContinuation, firstContinuation.length)}`);
     await replyTo(nextReply, "The rotor used the felt shim.");
+    const beforeRepeating = api.requests.length;
+    await prompt(nextQuestion);
+    const repeated = await api.next();
+    const repeatedMessages = requestMessages(api.requests.at(-1));
+    assert.deepEqual(repeatedMessages.slice(0, nextMessages.length), nextMessages);
+    assert.deepEqual(repeatedMessages.map(wireText).filter((text) => text.startsWith("Original transcript excerpts")), [evidence, nextEvidence]);
+    await replyTo(repeated, "The earlier rotor note is unchanged.");
+    assert.equal(api.requests.length, beforeRepeating + 1);
     const afterTools = await readFile(sessionFile, "utf8");
     assert.doesNotMatch(afterTools, /pspore-session-evidence|Original transcript excerpts/);
 
@@ -246,7 +259,7 @@ function wireText(message: Record<string, unknown>): string {
 }
 
 function requestEvidence(request: Record<string, unknown> | undefined): string {
-  return requestMessages(request).map(wireText).find((text) => text.startsWith("Original transcript excerpts\n")) ?? "";
+  return requestMessages(request).map(wireText).findLast((text) => text.startsWith("Original transcript excerpts\n")) ?? "";
 }
 
 function commonPrefixCount(left: readonly unknown[], right: readonly unknown[]): number {

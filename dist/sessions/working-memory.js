@@ -24,6 +24,7 @@ export class SessionWorkingMemory {
     directory;
     identity;
     #root;
+    #projectableWrite;
     constructor(root, identity) {
         this.#root = root;
         this.identity = identity;
@@ -98,6 +99,8 @@ export class SessionWorkingMemory {
             notes: boundMemory(notesFile?.decoded?.text ?? "", NOTES_BUDGET),
             ...(notesFile ? { notesUpdatedAt: notesFile.updatedAt } : {}),
             ...(current ? { progress: current } : {}),
+            ...(this.#projectableWrite && current?.revision === this.#projectableWrite.revision
+                ? { progressAppendFrom: this.#projectableWrite.parent } : {}),
             ...(progressClearRevision ? { progressClearRevision } : {}),
             readIssues,
         };
@@ -120,7 +123,7 @@ export class SessionWorkingMemory {
             if (section)
                 validateProgressText(content);
             return content;
-        }, signal);
+        }, signal, Boolean(trimmed));
         return progress;
     }
     async clearProgress(expectedRevision, signal) {
@@ -170,10 +173,10 @@ export class SessionWorkingMemory {
             const content = appendFactSection(original, section, fact);
             validateProgressText(content);
             return content;
-        }, signal);
+        }, signal, true);
         return { ...progress, added: changed };
     }
-    #updateProgress(change, signal) {
+    #updateProgress(change, signal, appendToProjection = false) {
         return this.#serializeProgress(async () => {
             signal?.throwIfAborted();
             if (!await this.#directoryReady(true))
@@ -198,6 +201,7 @@ export class SessionWorkingMemory {
             }
             if (progress.cleared)
                 await this.#rememberProgressClear(progress.revision);
+            this.#projectableWrite = appendToProjection ? { revision: progress.revision, parent: current.revision } : undefined;
             return { progress, changed: true };
         });
     }

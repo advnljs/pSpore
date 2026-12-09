@@ -48,6 +48,7 @@ export interface WorkingMemorySnapshot {
   notes: string;
   notesUpdatedAt?: string;
   progress?: SessionProgress;
+  progressAppendFrom?: string;
   progressClearRevision?: string;
   readIssues: readonly ("directory" | "checkpoint.md" | "notes.md" | "progress.md" | typeof PROGRESS_CLEAR)[];
 }
@@ -56,6 +57,7 @@ export class SessionWorkingMemory {
   readonly directory: string;
   readonly identity: string;
   readonly #root: string;
+  #projectableWrite: { revision: string; parent: string } | undefined;
 
   private constructor(root: string, identity: string) {
     this.#root = root;
@@ -123,6 +125,8 @@ export class SessionWorkingMemory {
       notes: boundMemory(notesFile?.decoded?.text ?? "", NOTES_BUDGET),
       ...(notesFile ? { notesUpdatedAt: notesFile.updatedAt } : {}),
       ...(current ? { progress: current } : {}),
+      ...(this.#projectableWrite && current?.revision === this.#projectableWrite.revision
+        ? { progressAppendFrom: this.#projectableWrite.parent } : {}),
       ...(progressClearRevision ? { progressClearRevision } : {}),
       readIssues,
     };
@@ -145,7 +149,7 @@ export class SessionWorkingMemory {
       const content = written + (section ? original.slice(section.start, section.end) : "");
       if (section) validateProgressText(content);
       return content;
-    }, signal);
+    }, signal, Boolean(trimmed));
     return progress;
   }
 
@@ -193,13 +197,14 @@ export class SessionWorkingMemory {
       const content = appendFactSection(original, section, fact);
       validateProgressText(content);
       return content;
-    }, signal);
+    }, signal, true);
     return { ...progress, added: changed };
   }
 
   #updateProgress(
     change: (file: MemoryFile | undefined, current: SessionProgress) => string | undefined,
     signal: AbortSignal | undefined,
+    appendToProjection = false,
   ): Promise<{ progress: SessionProgress; changed: boolean }> {
     return this.#serializeProgress(async () => {
       signal?.throwIfAborted();
@@ -221,6 +226,7 @@ export class SessionWorkingMemory {
         throw new Error(`Session progress changed (revision ${progress.revision}); read it before writing again`);
       }
       if (progress.cleared) await this.#rememberProgressClear(progress.revision);
+      this.#projectableWrite = appendToProjection ? { revision: progress.revision, parent: current.revision } : undefined;
       return { progress, changed: true };
     });
   }

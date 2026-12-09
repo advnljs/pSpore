@@ -15,7 +15,7 @@ import { articleApi, finishCompletion, finishTool, textChunk, waitFor } from "..
 type WireMessage = { role: string; content?: string | { text?: string }[]; tool_call_id?: string; tool_calls?: { id: string }[] };
 type ProgressResult = { revision: string; updatedAt?: string; text?: string; facts?: string; added?: boolean };
 
-test("changing progress preserves the compacted request prefix and projects only the latest working state", { timeout: 25_000 }, async (t) => {
+test("progress updates extend complete model requests with bounded, revocable state", { timeout: 25_000 }, async (t) => {
   const home = await mkdtemp(join(tmpdir(), "pspore-progress-prefix-"));
   const api = await articleApi();
   let daemon: PsporeDaemon | undefined;
@@ -48,10 +48,10 @@ test("changing progress preserves the compacted request prefix and projects only
       finishTool(response);
       const next = await api.next();
       const messages = request();
-      const output = messages.at(-1);
-      assert.equal(messages.at(-2)?.role, "assistant");
-      assert.equal(output?.role, "tool");
-      assert.equal(output.tool_call_id, id);
+      const outputIndex = messages.findLastIndex((message) => message.role === "tool" && message.tool_call_id === id);
+      assert.ok(outputIndex >= 1);
+      const output = messages[outputIndex]!;
+      assert.equal(messages[outputIndex - 1]?.role, "assistant");
       const result = JSON.parse(wireText(output)) as ProgressResult;
       return { next, messages, result, output };
     };
@@ -88,8 +88,8 @@ test("changing progress preserves the compacted request prefix and projects only
     let previousRevision = "new";
     let expectedCurrent = "";
     let expectedFacts: string | undefined;
-    for (const round of [1, 2, 3]) {
-      if (round === 3) {
+    for (const round of [1, 2, 3, 4]) {
+      if (round === 4) {
         await client!.close();
         await daemon!.stop();
         await connect();
@@ -105,19 +105,18 @@ test("changing progress preserves the compacted request prefix and projects only
       assert.ok(firstRequest.some((message) => wireText(message).startsWith("User-maintained notes") && wireText(message).includes(notes)));
       if (previousRevision === "new") assert.deepEqual(snapshots, []);
       else {
-        assert.equal(snapshots.length, 1);
-        assert.ok(snapshots[0]!.includes(expectedCurrent));
-        assert.ok(snapshots[0]!.includes(previousRevision));
-        assert.match(snapshots[0]!, /direct corrections and user-maintained notes priority/);
-        assert.equal(wireText(firstRequest.at(-2)!), snapshots[0]);
+        if (round === 4) assert.equal(snapshots.length, 1, "restart loads current progress without restoring the old projections");
+        const latest = snapshots.at(-1)!;
+        assert.ok(latest.includes(expectedCurrent));
+        assert.ok(latest.includes(previousRevision));
+        assert.match(latest, /direct corrections and user-maintained notes priority/);
       }
-      if (previousFirst) {
+      if (previousFirst && round !== 4) {
         const prefix = commonPrefix(previousFirst, firstRequest);
-        const oldProgressIndex = previousFirst.findIndex((message) => progress([message]).length > 0);
-        assert.equal(prefix, oldProgressIndex >= 0 ? oldProgressIndex : previousFirst.length);
+        assert.equal(prefix, previousFirst.length);
         prefixes.push(`round ${round}: ${prefix}/${previousFirst.length} messages, ${prefixBytes(previousFirst, prefix)} bytes`);
       }
-      if (previousStableHistory) {
+      if (previousStableHistory && round !== 4) {
         assert.deepEqual(firstRequest.slice(0, previousStableHistory.length), previousStableHistory);
         assert.ok(!firstRequest.some((message) => isRoundToolMessage(message, previousToolIds)));
       }
@@ -132,26 +131,29 @@ test("changing progress preserves the compacted request prefix and projects only
       const changed = await tool(before.next, `replace-${round}`, { action: "replace", revision: previousRevision, text: replacement });
       const nextRevision = changed.result.revision;
       assert.notEqual(nextRevision, previousRevision);
-      assert.equal(progress(changed.messages).length, 1);
-      assert.ok(progress(changed.messages)[0]!.includes(replacement));
-      assert.ok(progress(changed.messages)[0]!.includes(nextRevision));
-      assert.ok(changed.result.updatedAt && progress(changed.messages)[0]!.includes(changed.result.updatedAt));
-      assert.match(progress(changed.messages)[0]!, /Earlier tool replies reflect their own revisions/);
-      if (expectedCurrent) assert.ok(!progress(changed.messages)[0]!.includes(expectedCurrent));
-      if (expectedFacts) assert.ok(progress(changed.messages)[0]!.includes(expectedFacts));
+      const latest = progress(changed.messages).at(-1)!;
+      assert.equal(progress(changed.messages).length, snapshots.length + 1);
+      assert.ok(latest.includes(replacement));
+      assert.ok(latest.includes(nextRevision));
+      assert.ok(changed.result.updatedAt && latest.includes(changed.result.updatedAt));
+      assert.match(latest, /The newest progress revision in message order supersedes earlier snapshots/);
+      if (expectedCurrent) assert.ok(!latest.includes(expectedCurrent));
+      if (expectedFacts) assert.ok(latest.includes(expectedFacts));
       const firstChanged = commonPrefix(before.messages, changed.messages);
-      assert.equal(firstChanged, firstRequest.length - (previousRevision === "new" ? 1 : 2));
+      assert.equal(firstChanged, before.messages.length);
       prefixes.push(`round ${round} changed write: ${firstChanged}/${before.messages.length} messages, ${prefixBytes(before.messages, firstChanged)} bytes`);
       assert.deepEqual(changed.messages.find((message) => message.tool_call_id === `read-${round}`), before.output);
       const fact = `The drop gauge for stage ${round} was verified.`;
       const appended = await tool(changed.next, `append-${round}`, { action: "append", text: fact });
       assert.equal(appended.result.added, true);
-      assert.equal(progress(appended.messages).length, 1);
-      assert.ok(progress(appended.messages)[0]!.includes(fact));
-      assert.match(progress(appended.messages)[0]!, /## Confirmed session facts/);
-      assert.ok(progress(appended.messages)[0]!.includes(replacement));
-      assert.ok(progress(appended.messages)[0]!.includes(appended.result.revision));
-      assert.ok(!progress(appended.messages)[0]!.includes(nextRevision));
+      assert.equal(commonPrefix(changed.messages, appended.messages), changed.messages.length);
+      const appendedProgress = progress(appended.messages).at(-1)!;
+      assert.equal(progress(appended.messages).length, snapshots.length + 2);
+      assert.ok(appendedProgress.includes(fact));
+      assert.match(appendedProgress, /## Confirmed session facts/);
+      assert.ok(appendedProgress.includes(replacement));
+      assert.ok(appendedProgress.includes(appended.result.revision));
+      assert.ok(!appendedProgress.includes(nextRevision));
       assert.deepEqual(appended.messages.find((message) => message.tool_call_id === `replace-${round}`), changed.output);
       const after = await tool(appended.next, `verify-${round}`, { action: "read" });
       assert.equal(commonPrefix(appended.messages, after.messages), appended.messages.length);
@@ -164,21 +166,60 @@ test("changing progress preserves the compacted request prefix and projects only
       const toolIds = new Set([`read-${round}`, `replace-${round}`, `append-${round}`, `verify-${round}`]);
       assert.equal(after.messages.filter((message) => isRoundToolMessage(message, toolIds)).length, toolIds.size * 2);
       previousToolIds = toolIds;
-      previousStableHistory = after.messages.filter((message) => !isRoundToolMessage(message, toolIds) && !progress([message]).length);
+      previousStableHistory = after.messages.filter((message) => !isRoundToolMessage(message, toolIds));
       prefixes.push(`round ${round} unchanged read: ${appended.messages.length}/${appended.messages.length} messages, ${prefixBytes(appended.messages, appended.messages.length)} bytes`);
       await finish(after.next, `Workshop update ${round} finished.`);
     }
     assert.ok((await readFile(join(memory.directory, "progress.md"), "utf8")).includes("verified."));
 
+    await prompt("Correct the inspection fact in the working checkpoint.");
+    const correctedFact = "Only the mounting clamp is verified.";
+    const corrected = await tool(await api.next(), "correct-facts", {
+      action: "replace_facts", revision: previousRevision, text: `- ${correctedFact}`,
+    });
+    assert.equal(progress(corrected.messages).length, 1);
+    assert.ok(progress(corrected.messages)[0]!.includes(correctedFact));
+    assert.ok(expectedFacts && !corrected.messages.some((message) => wireText(message).includes(expectedFacts!)));
+    previousRevision = corrected.result.revision;
+    expectedFacts = correctedFact;
+    await finish(corrected.next, "The inspection fact is corrected.");
+
     await prompt("Clear this session's working checkpoint.");
-    const cleared = await tool(await api.next(), "clear-progress", { action: "clear", revision: previousRevision });
+    const beforeClear = await tool(await api.next(), "read-before-clear", { action: "read" });
+    const cleared = await tool(beforeClear.next, "clear-progress", { action: "clear", revision: previousRevision });
     assert.equal(progress(cleared.messages).length, 1);
     assert.match(progress(cleared.messages)[0]!, /Cleared\. Save new progress/);
     assert.ok(!progress(cleared.messages)[0]!.includes(expectedCurrent));
     assert.ok(expectedFacts && !progress(cleared.messages)[0]!.includes(expectedFacts));
     assert.ok(!cleared.messages.some((message) => wireText(message).includes("retained summary records")));
+    assert.ok(!cleared.messages.some((message) => wireText(message).includes(expectedCurrent) || wireText(message).includes(expectedFacts!)));
+    assert.ok(!cleared.messages.some((message) => isRoundToolMessage(message, new Set(["read-before-clear"]))));
     await finish(cleared.next, "The working checkpoint is clear.");
     assert.equal(await readFile(join(memory.directory, "progress.md"), "utf8"), "");
+    let budgetReset = false;
+    let priorSnapshots = 0;
+    let revision = cleared.result.revision;
+    for (let index = 1; index <= 16; index++) {
+      await prompt(`Log budget fixture ${index}.`);
+      const text = `Status ${index}. ` + "Mechanical bench readings were saved. ".repeat(65);
+      const updated = await tool(await api.next(), `budget-${index}`, { action: "replace", revision, text });
+      const snapshots = progress(updated.messages);
+      assert.ok(snapshots.at(-1)?.includes(text.trimEnd()));
+      assert.ok(snapshots.reduce((bytes, snapshot) => bytes + Buffer.byteLength(snapshot), 0) <= 18_000);
+      budgetReset ||= snapshots.length < priorSnapshots;
+      priorSnapshots = snapshots.length;
+      revision = updated.result.revision;
+      await finish(updated.next, `Budget fixture ${index} complete.`);
+    }
+    assert.ok(budgetReset, "a long run rebases the temporary projection at its byte limit");
+    const manual = "Manual correction: continue with the brass fixture.";
+    await writeFile(join(memory.directory, "progress.md"), manual);
+    await prompt("Continue with the editor's correction.");
+    const manualRequest = await api.next();
+    assert.equal(progress(request()).length, 1);
+    assert.ok(progress(request())[0]!.includes(manual));
+    assert.ok(!request().some((message) => wireText(message).includes("Mechanical bench readings were saved.")));
+    await finish(manualRequest, "The brass fixture is current.");
     assert.doesNotMatch(await readFile(sessionFile, "utf8"), /pspore-session-progress|Working checkpoint \(revision/);
     assert.deepEqual(api.errors, []);
     for (const prefix of prefixes) t.diagnostic(prefix);
