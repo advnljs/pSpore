@@ -1485,6 +1485,8 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.deepEqual(executions, ["earlier", "later"]);
     assert.equal(faux.state.callCount - firstCall, 5);
     assert.ok(finalInput.includes(request) && finalInput.includes("Second batch source"));
+    assert.equal(finalInput.split(request).length, 2);
+    assert.ok(finalInput.indexOf(request) < finalInput.indexOf("Second batch source"));
     assert.doesNotMatch(finalInput, /Completed tool batch|Continue the original user task after context compaction/);
     assert.equal(events.filter(({ type }) => type === "compaction.completed").length, 1);
     assert.equal(adapter.branch("main").at(-1)?.text, "The signed worksheet is ready.");
@@ -1581,6 +1583,7 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
       const responseInputs: string[] = [];
       let summaries = 0;
       let work = 0;
+      const restoredRequest = /Original user request for this in-progress turn/;
       const plan: Parameters<typeof faux.setResponses>[0][number] = async (context) => {
         const input = JSON.stringify(context.messages);
         if (!context.systemPrompt?.includes("summarization assistant")) {
@@ -1615,19 +1618,26 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
       assert.doesNotMatch(continued, /Continue the original user task after context compaction|Completed tool batch|fake-fixture-key-216/);
       if (change === "none") {
         assert.ok(continued.includes(original));
-        assert.match(continued, /Current direct user request, restored for this turn/);
+        assert.match(continued, restoredRequest);
+        assert.match(continued, /Continue from completed tool results/);
+        const source = adapter.branch("main").find((entry) => entry.role === "user" && entry.text === raw);
+        assert.ok(source);
+        assert.ok(continued.includes(`:${source.id})`));
+        const pastWork = continued.indexOf("Automatic checkpoint (model summary) · past work");
+        assert.ok(pastWork >= 0 && pastWork < continued.search(restoredRequest));
         assert.match(continued, /Some source text was withheld/);
-        assert.doesNotMatch(await readFile(sessionFile, "utf8"), /Current direct user request, restored for this turn/);
+        assert.doesNotMatch(await readFile(sessionFile, "utf8"), restoredRequest);
       } else if (change === "long") {
         assert.match(continued, /session_checkpoint recall with ref [a-f0-9]{16}:[a-f0-9]+/);
         assert.doesNotMatch(continued, /仅限内部审阅|公开的展品编号/);
       } else if (change === "steering" || change === "supplement") {
-        assert.doesNotMatch(continued, /Current direct user request, restored for this turn/);
+        assert.doesNotMatch(continued, restoredRequest);
         assert.ok(continued.includes(replacement));
         assert.match(continued, /Use as historical evidence/);
         assert.ok(continued.includes(original), "the earlier conditions retain historical provenance");
       } else {
-        assert.doesNotMatch(continued, /Liana Calder|Current direct user request, restored for this turn/);
+        assert.doesNotMatch(continued, restoredRequest);
+        assert.doesNotMatch(continued, /Liana Calder/);
         if (change === "notes") assert.match(continued, /corrected delivery tag/);
       }
     });

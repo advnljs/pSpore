@@ -152,6 +152,7 @@ interface SessionRecord {
   interruptedRequests: InterruptedRequests | undefined;
   interruptedReviewCommand?: string;
   userInput: string | undefined;
+  activeUser: ActiveUserSource | undefined;
   activePromptIds: string[];
   abortedPromptIds: Set<string>;
   respondedToPrompts: boolean;
@@ -195,8 +196,7 @@ type TurnMemoryMessage = {
 };
 type WorkingMemoryMarker = { compactionId: string; digest?: string; revisionHash?: string; historyFloor?: string; preserved?: true };
 type ActiveCheckpoint = { text: string; updatedAt?: string; cleared?: true; fileSource?: true };
-type ActiveUserSource = { timestamp: number; commandId: string | undefined };
-type ContinuationSource = ActiveUserSource & { entryId: string };
+type ActiveUserSource = { entryId: string; commandId: string };
 const ACTIVE_REQUEST_BYTES = 1_200;
 const ACTIVE_REQUEST_TOKENS = 300;
 const CONTEXT_RESUME_MESSAGE = "pspore-context-resume";
@@ -577,6 +577,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     record.acceptingQueuedInput = false;
     record.abortRequested = true;
     record.userInput = undefined;
+    record.activeUser = undefined;
     for (const id of record.activePromptIds) record.abortedPromptIds.add(id);
     if (record.startingPrompt?.commandId !== undefined) record.abortedPromptIds.add(record.startingPrompt.commandId);
     if (record.compaction?.status === "running") record.compactionStopRequested = true;
@@ -859,6 +860,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       persistingPrompts: new WeakMap(),
       interruptedRequests: undefined,
       userInput: undefined,
+      activeUser: undefined,
       activePromptIds: [],
       abortedPromptIds: new Set(),
       respondedToPrompts: false,
@@ -966,7 +968,8 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         throw new Error(`Configured model is unavailable: ${spec.model.provider}/${spec.model.model}`);
       }
       const currentUserCommand = () => currentUserInput() ? this.#sessions.get(spec.sessionId)?.activePromptIds.at(-1) : undefined;
-      const recordingSession = () => currentRecordingSession(sessionManager, currentUserInput());
+      const recordingSession = () => currentRecordingSession(sessionManager, currentUserInput(),
+        this.#sessions.get(spec.sessionId)?.activeUser);
       const inspectInterrupted = async () => {
         const command = currentUserCommand();
         const record = this.#sessions.get(spec.sessionId);
@@ -1041,9 +1044,8 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         let compactingCheckpointRevision: string | null | undefined;
         let compactingHistoryFloor: string | undefined;
         let carryCheckpoint = false;
-        let latestDirectUser: ActiveUserSource | undefined;
-        let compactingUser: ContinuationSource | undefined;
-        let continuationUser: ContinuationSource | undefined;
+        let compactingUser: ActiveUserSource | undefined;
+        let continuationUser: ActiveUserSource | undefined;
         let queriedEvidence: ContextAnchor | undefined;
         let progressWrite: { revision: string; verified: boolean } | undefined;
         let projectedMemory: TurnMemoryMessage[] = [];
@@ -1121,6 +1123,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             const automatic = checkpointForProgress(snapshot);
             const reservedEvidence = await reserveEvidence();
             const record = boundRecord();
+            const active = record?.activeUser;
             const userFingerprints = new WeakMap<ContextMessage, string>();
             const matchesAnchor = (anchor: ContextAnchor) => matchesContextAnchor(messages, anchor, userFingerprints);
             const currentWork = messages.findLast((message) => message.role === "user"
@@ -1164,9 +1167,10 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             let selectEvidence: ((retained: readonly TurnMemoryMessage[]) => PromptEvidence) | undefined;
             let newEvidence: PromptEvidence | undefined;
             const query = record?.userInput;
-            if (reservedEvidence && currentCompaction && evidence && currentWork?.role === "user"
-              && latestDirectUser?.timestamp === currentWork.timestamp && latestDirectUser.commandId === record?.activePromptIds.at(-1)
-              && query && visibleMessageText(currentWork.content) === query
+            const activeWork = active && active.commandId === record?.activePromptIds.at(-1) && currentWork?.role === "user"
+              && asRecord(currentWork)["psporeUserSource"] === true && query !== undefined && visibleMessageText(currentWork.content) === query
+              ? currentWork : undefined;
+            if (reservedEvidence && currentCompaction && evidence && activeWork && query
               && !automatic.cleared && !snapshot.progress?.cleared
               && !snapshot.readIssues.includes("directory") && !snapshot.readIssues.includes("checkpoint.md")
               && !snapshot.readIssues.includes("notes.md") && !snapshot.readIssues.includes("progress.md")) {
@@ -1196,17 +1200,38 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
                   });
               };
               const leaf = sessionManager.getLeafEntry();
-              if ((!queriedEvidence || !matchesAnchor(queriedEvidence) || messages[queriedEvidence.index] !== currentWork)
-                && leaf?.type === "message" && leaf.message.role === "user" && leaf.message.timestamp === currentWork.timestamp
-                && visibleMessageText(leaf.message.content) === query) {
-                queriedEvidence = contextAnchor(currentWork, messages.lastIndexOf(currentWork), userFingerprints);
+              if (leaf?.id === active?.entryId
+                && (!queriedEvidence || !matchesAnchor(queriedEvidence) || messages[queriedEvidence.index] !== activeWork)) {
+                queriedEvidence = contextAnchor(activeWork, messages.lastIndexOf(activeWork), userFingerprints);
                 newEvidence = selectEvidence(projectedMemory);
               }
             }
 
-            const focus = messages.at(-1);
+            const continued = continuationUser;
+            let restored: ContextMessage | undefined;
+            if (continued && currentCompaction && record?.activeTask && record.activeUser === continued && !record.abortRequested
+              && reservedEvidence && evidence && !automatic.cleared && !snapshot.readIssues.length
+              && !record.heldQueue.steering.length && !record.livePrompts.steering.length
+              && continued.commandId === record.activePromptIds.at(-1) && query !== undefined) {
+              const branch = sessionManager.getBranch();
+              const source = findOriginalUser(branch, continued, query);
+              const { firstKeptEntryId } = currentCompaction;
+              const retainedFrom = branch.findIndex((entry) => entry.id === firstKeptEntryId);
+              const clearIndex = progressClearBoundaryIndex(branch, markerPrefix, snapshot.progressClearRevision);
+              const editedAt = lastManualMemoryEdit(snapshot, automatic, memoryTimestamp(snapshot.notesUpdatedAt), () => branch);
+              if (source && source.index < retainedFrom && clearIndex !== undefined && source.index > clearIndex
+                && memoryTimestamp(source.entry.timestamp) > editedAt) {
+                restored = continuationRequest(source.entry, query, evidence, window);
+              }
+            }
+            // Start a recovered turn with its existing status, then the verified
+            // user input, then any surviving record of work on that input.
+            const recoveredStart = restored && projectedMemory.length === 0
+              ? messages.find((message) => message.role === "assistant" || message.role === "toolResult") : undefined;
+            const focus = recoveredStart ?? messages.at(-1);
             if (focus && (newEvidence?.text || projectedProgress !== revision || projectedFacts !== facts)) {
-              const anchor = contextAnchor(focus, messages.length - 1, userFingerprints);
+              const anchor = contextAnchor(focus, messages.lastIndexOf(focus), userFingerprints);
+              const before = focus === currentWork || focus === recoveredStart;
               const newFacts = facts === projectedFacts ? "" : facts.slice(projectedFacts ? projectedFacts.length + 1 : 0);
               const guidanceInProgress = !checkpoint && !notes;
               // Without a checkpoint or notes, the first retained progress
@@ -1214,7 +1239,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
               const firstProgress = guidanceInProgress && !projectedMemory.some(({ message }) => message.customType === SESSION_PROGRESS_MESSAGE);
               const reuseMilestone = projectedMilestone !== undefined && projectedMilestone === snapshot.progress?.text
                 && !factsMalformed && write?.action === "append" && write.parent === projectedProgress;
-              const appended = turnMemoryMessages(anchor, focus === currentWork, newEvidence,
+              const appended = turnMemoryMessages(anchor, before, newEvidence,
                 sessionFactsContext(newFacts, factsMalformed), facts.length,
                 projectedProgress === revision ? "" : sessionProgressContext(snapshot, firstProgress, reuseMilestone));
               const retained = [...projectedMemory, ...appended];
@@ -1222,7 +1247,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
               projectedMemory = retained.length > TURN_MEMORY_MAX_MESSAGES
                 || retained.reduce((total, item) => total + item.bytes, 0) > TURN_MEMORY_MAX_BYTES
                 || turnMemoryTokens(retained) > windowBudget
-                ? turnMemoryMessages(anchor, focus === currentWork, selectEvidence?.([]),
+                ? turnMemoryMessages(anchor, before, selectEvidence?.([]),
                     sessionFactsContext(facts, factsMalformed), facts.length, sessionProgressContext(snapshot, guidanceInProgress))
                 : retained;
               projectedProgress = revision;
@@ -1249,56 +1274,38 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
               notesStart = checkpoint ? 1 : 0;
             }
             const work = insertSessionNotes(projected, notes, notesStart).filter((message) => !isCompactionControl(message));
-            if (canInspectInterrupted && record?.interruptedRequests?.mayHaveRecovered && currentWork?.role === "user"
-              && latestDirectUser?.timestamp === currentWork.timestamp && latestDirectUser.commandId === record.activePromptIds.at(-1)
+            if (canInspectInterrupted && record?.interruptedRequests?.mayHaveRecovered && active && activeWork
               && !record.abortRequested && !snapshot.progress?.cleared && !automatic.cleared && !snapshot.readIssues.length
               && await canRecallEvidence()) {
-              const index = work.findLastIndex((message) => message.role === "user" && message.timestamp === currentWork.timestamp);
+              const index = work.lastIndexOf(activeWork);
               if (index !== -1) {
                 const review = record.interruptedReviewCommand !== undefined
-                  && record.interruptedReviewCommand === latestDirectUser.commandId;
+                  && record.interruptedReviewCommand === active.commandId;
                 if (review) delete record.interruptedReviewCommand;
                 const receipts = record.interruptedRequests;
                 const recovered = await receipts.recovered(review);
                 if (recovered.length && record.interruptedRequests === receipts && !record.abortRequested) {
-                  const message = review ? interruptedRequestContext(recovered, currentWork.timestamp)
-                    : interruptedRequestHint(recovered.length, currentWork.timestamp);
+                  const message = review ? interruptedRequestContext(recovered, activeWork.timestamp)
+                    : interruptedRequestHint(recovered.length, activeWork.timestamp);
                   work.splice(index, 0, message);
                 }
               }
             }
-            const continued = continuationUser;
-            const input = record?.userInput;
-            if (continued && record?.activeTask && !record.abortRequested && reservedEvidence && evidence
-              && !automatic.cleared && !snapshot.readIssues.length
-              && !record.heldQueue.steering.length && !record.livePrompts.steering.length
-              && continued.commandId === record.activePromptIds.at(-1) && input !== undefined
-              && !work.some((message) => message.role === "user" && message.timestamp === continued.timestamp
-                && visibleMessageText(message.content) === input)) {
-              const branch = sessionManager.getBranch();
-              const source = findOriginalUser(branch, continued, input);
-              const clearIndex = progressClearBoundaryIndex(branch, markerPrefix, snapshot.progressClearRevision);
-              const editedAt = lastManualMemoryEdit(snapshot, automatic, memoryTimestamp(snapshot.notesUpdatedAt), () => branch);
-              if (source?.entry.id === continued.entryId && clearIndex !== undefined
-                && source.index > clearIndex && memoryTimestamp(source.entry.timestamp) > editedAt) {
-                const original = continuationRequest(source.entry, input, evidence, window);
-                if (original) {
-                  const beforeRetained = work.findLastIndex((message) => message.role === "compactionSummary"
-                    || (message.role === "custom" && (message.customType === WORKING_MEMORY_ENTRY || message.customType === SESSION_NOTES_MESSAGE)));
-                  work.splice(beforeRetained + 1, 0, original);
-                }
-              }
+            if (restored && record && record.activeUser === continued && !record.abortRequested
+              && !record.heldQueue.steering.length && !record.livePrompts.steering.length) {
+              const firstRetained = work.findIndex((message) => message.role === "assistant" || message.role === "toolResult");
+              work.splice(firstRetained < 0 ? work.length : firstRetained, 0, restored);
             }
             return { messages: work };
           });
           pi.on("session_before_compact", async ({ preparation, branchEntries, willRetry }) => {
             compactingUser = undefined;
             const record = boundRecord();
-            const user = latestDirectUser ?? continuationUser;
+            const user = record?.activeUser;
             if (user && record?.activeTask && !record.abortRequested && (record.compactionPending || willRetry)
               && user.commandId === record.activePromptIds.at(-1) && record.userInput !== undefined) {
               const source = findOriginalUser(branchEntries, user, record.userInput);
-              if (source) compactingUser = { ...user, entryId: source.entry.id };
+              if (source) compactingUser = user;
             }
             const canRecall = await canRecallEvidence();
             const snapshot = await loadWorkingMemory(memory);
@@ -1353,9 +1360,8 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         pi.on("message_end", ({ message }) => {
           if (message.role !== "user" || !evidence) return;
           const record = boundRecord();
-          const input = record?.userInput;
+          const input = record?.persistingPrompts.get(message)?.userInput;
           const psporeUserSource = input !== undefined && input === visibleMessageText(message.content);
-          latestDirectUser = psporeUserSource ? { commandId: record?.activePromptIds.at(-1), timestamp: message.timestamp } : undefined;
           return { message: { ...message, psporeUserSource } };
         });
         pi.on("session_compact", async ({ compactionEntry }) => {
@@ -1367,7 +1373,6 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
           const latest = leaf?.type === "compaction" ? leaf : compactionEntry;
           currentCompaction = latest;
           continuationUser = compactingUser;
-          latestDirectUser = undefined;
           queriedEvidence = undefined;
           projectedMemory = [];
           projectedProgress = undefined;
@@ -1523,6 +1528,10 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
       if (identity) {
         record.persistingPrompts.delete(message);
         if (identity.receiptId !== undefined) record.interruptedRequests?.consume(identity.receiptId);
+        if (identity.commandId !== undefined && identity.commandId === record.activePromptIds.at(-1)
+          && asRecord(message)["psporeUserSource"] === true) {
+          record.activeUser = { entryId, commandId: identity.commandId };
+        }
         identity.onPersisted?.();
       }
       return entryId;
@@ -1550,6 +1559,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     delete record.interruptedReviewCommand;
     record.startingPrompt = undefined;
     record.userInput = undefined;
+    record.activeUser = undefined;
     record.activePromptIds = [];
     record.abortedPromptIds.clear();
     record.respondedToPrompts = false;
@@ -2006,6 +2016,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     }
     const commandId = identity?.commandId;
     record.userInput = identity?.userInput;
+    record.activeUser = undefined;
     record.startingPrompt = undefined;
     if (record.respondedToPrompts || record.activePromptIds.some((id) => record.abortedPromptIds.has(id))) {
       record.activePromptIds = [];
@@ -2035,6 +2046,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
     record.abortedPromptIds.clear();
     record.startingPrompt = undefined;
     record.userInput = undefined;
+    record.activeUser = undefined;
     record.respondedToPrompts = false;
   }
 
@@ -2081,25 +2093,17 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
   }
 }
 
-function currentRecordingSession(session: SessionManager, userInput: string | undefined): UserFactSource | undefined {
-  if (userInput === undefined || !session.getSessionFile() || !session.isPersisted()) return undefined;
-  let entry = session.getLeafEntry();
-  while (entry) {
-    if (entry.type === "message" && entry.message.role === "user") {
-      const message = entry.message;
-      if ("psporeUserSource" in message && message.psporeUserSource === true && visibleMessageText(message.content) === userInput) {
-        const recording = recordingSessionId(session.getSessionId(), entry.id);
-        if (recording?.endsWith(`@${entry.id}`)) return { recording, text: userInput };
-      }
-      break;
-    }
-    entry = entry.parentId ? session.getEntry(entry.parentId) : undefined;
-  }
-  return undefined;
+function currentRecordingSession(session: SessionManager, userInput: string | undefined,
+  active: ActiveUserSource | undefined): UserFactSource | undefined {
+  if (userInput === undefined || !active || !session.getSessionFile() || !session.isPersisted()) return undefined;
+  const entry = session.getEntry(active.entryId);
+  if (!matchesDirectUserEntry(entry, userInput)) return undefined;
+  const recording = recordingSessionId(session.getSessionId(), active.entryId);
+  return recording?.endsWith(`@${active.entryId}`) ? { recording, text: userInput } : undefined;
 }
 
 function sessionCheckpointContext(automatic: ActiveCheckpoint, reserveEvidence: boolean): string {
-  const automaticLabel = automatic.fileSource ? "Session checkpoint (checkpoint.md)" : "Automatic checkpoint (model summary)";
+  const automaticLabel = automatic.fileSource ? "Session checkpoint (checkpoint.md)" : "Automatic checkpoint (model summary) · past work";
   const label = automatic.updatedAt ? `${automaticLabel} · ${automatic.updatedAt}` : automaticLabel;
   const checkpoint = boundCheckpointContext(escapeMemoryBoundary(automatic.text), label, reserveEvidence);
   return checkpoint ? `${SESSION_MEMORY_GUIDANCE}\n\n${label}\n${checkpoint}` : "";
@@ -2327,24 +2331,27 @@ function compactionHistoryFloor(branch: readonly SessionEntry[], previous: strin
 }
 
 function findOriginalUser(branch: readonly SessionEntry[], user: ActiveUserSource, input: string) {
-  const index = branch.findLastIndex((entry) => entry.type === "message" && entry.message.role === "user");
+  const index = branch.findIndex((entry) => entry.id === user.entryId);
   const entry = branch[index];
-  if (entry?.type === "message" && entry.message.role === "user" && entry.message.timestamp === user.timestamp
-    && "psporeUserSource" in entry.message && entry.message.psporeUserSource === true
-    && visibleMessageText(entry.message.content) === input) return { entry, index };
-  return undefined;
+  return matchesDirectUserEntry(entry, input) ? { entry, index } : undefined;
+}
+
+function matchesDirectUserEntry(entry: SessionEntry | undefined, input: string): entry is Extract<SessionEntry, { type: "message" }> {
+  return entry?.type === "message" && entry.message.role === "user" && asRecord(entry.message)["psporeUserSource"] === true
+    && visibleMessageText(entry.message.content) === input;
 }
 
 function continuationRequest(entry: SessionEntry, input: string, evidence: SessionEvidence, window: number | undefined): ContextMessage | undefined {
   const original = visibleEvidence(entry);
   if (!original || original.role !== "user") return undefined;
-  const heading = "Current direct user request, restored for this turn. Honor later user corrections and existing permissions.";
+  const ref = evidence.refForEntry(entry.id);
+  const heading = `Original user request for this in-progress turn (ref ${ref}). Continue from completed tool results.`;
   const full = `${heading}\n${escapeMemoryBoundary(original.text)}${sourceRedactionNotice(input, original.text)}`;
   const budget = window && window > 0 ? Math.min(ACTIVE_REQUEST_TOKENS, Math.floor(window / TURN_MEMORY_WINDOW_DIVISOR)) : ACTIVE_REQUEST_TOKENS;
   const fits = (text: string) => Buffer.byteLength(text) <= ACTIVE_REQUEST_BYTES && estimateTextTokens(text) <= budget;
-  const content = fits(full) ? full : `${heading}\nUse session_checkpoint recall with ref ${evidence.refForEntry(entry.id)} for the complete available text.`;
+  const content = fits(full) ? full : `${heading}\nUse session_checkpoint recall with ref ${ref} for the complete available text.`;
   if (!fits(content)) return undefined;
-  return { role: "custom", customType: "pspore-active-user-request", content, display: false, timestamp: memoryTimestamp(entry.timestamp) };
+  return { role: "user", content, timestamp: memoryTimestamp(entry.timestamp) };
 }
 
 function progressClearBoundaryIndex(branch: readonly SessionEntry[], markerPrefix: string, clearRevision: string | undefined): number | undefined {
