@@ -13,6 +13,7 @@ const parameters = Type.Object({
     revision: Type.Optional(Type.String({ pattern: REVISION_PATTERN })),
     text: Type.Optional(Type.String({ maxLength: SESSION_PROGRESS_MAX_CHARS })),
     query: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
+    role: Type.Optional(Type.Enum(["assistant", "user"], { type: "string" })),
     ref: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
     offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
 }, { additionalProperties: false });
@@ -30,11 +31,11 @@ export function createSessionCheckpointTool(memory, evidence, inspectInterrupted
         label: "Session Checkpoint",
         description: [
             "Checkpoint multi-stage work within this session, including facts for later in the task. Skip routine checkpoints. Omit credentials.",
-            "read returns milestones, visible facts and revision. append saves one distinct fact. replace changes only milestones. replace_facts replaces a complete fact set.",
-            "read_facts searches or pages saved facts by query, ref or offset. edit_fact uses its revision and ref. Empty text withdraws that fact.",
-            `Facts store up to ${SESSION_FACT_STORAGE_BYTES} UTF-8 bytes. Each write has 3,000 UTF-16, 4,000 UTF-8 bytes and 850 estimated tokens. Capacity units count ASCII as 1 and other code points as 4.`,
+            "read returns milestones, visible facts and revision. append saves one distinct fact. replace changes only milestones. replace_facts replaces all facts.",
+            "read_facts searches or pages by query, ref or offset. edit_fact uses revision and ref. Empty text withdraws the fact.",
+            `Facts store up to ${SESSION_FACT_STORAGE_BYTES} UTF-8 bytes. Per write: 3,000 UTF-16, 4,000 UTF-8 bytes and 850 estimated tokens. Capacity units count ASCII as 1 and other code points as 4.`,
             "Reuse the current revision or read on conflict. Use new only when progress is absent. Use clear with the saved revision and omit text. It removes all milestones and facts, including facts outside the current view.",
-            "recall verifies history by query or ref, or browses with neither. Page by integer offset. Use recall for unsupported exact values or relationships. Report missing evidence.",
+            'recall history by query or ref. Use role "assistant" for earlier answers or "user" for user text. Browse without query/ref, newest first with role. Page by offset. Report missing evidence.',
             ...(inspectInterrupted ? [
                 "interrupted looks up previously received requests with unconfirmed execution. Use it only when the current user asks to continue interrupted work.",
             ] : []),
@@ -170,18 +171,27 @@ function parseIntent(input) {
     const ref = "ref" in input && typeof input.ref === "string" ? input.ref.trim() : "";
     const query = "query" in input && typeof input.query === "string" ? sanitizeEvidenceText(input.query) : "";
     const offset = "offset" in input ? input.offset : undefined;
+    const roleInput = "role" in input ? input.role : undefined;
+    const role = typeof roleInput === "string" ? roleInput.trim() : roleInput;
+    if (role != null && role !== "" && role !== "assistant" && role !== "user") {
+        throw new Error('Recall role must be "assistant" or "user". Omit role for mixed sources.');
+    }
+    const sourceRole = role ? { role } : {};
     if (SOURCE_REF.test(ref)) {
         const fallback = query && query.length <= 512 && tokenize(query).length ? { query } : {};
-        return { action: "recall", ref, ...recallOffset(offset), ...fallback };
+        return { action: "recall", ref, ...sourceRole, ...recallOffset(offset), ...fallback };
     }
     if (query.length > 512)
         throw new Error("Use a recall query of up to 512 characters or browse without a query.");
     if (query && tokenize(query).length)
-        return { action: "recall", query };
-    return { action: "recall", ...recallOffset(offset) };
+        return { action: "recall", query, ...sourceRole };
+    return { action: "recall", ...sourceRole, ...recallOffset(offset) };
 }
-function recallSession({ query, ref, offset }, evidence) {
-    const recall = (request) => evidence?.recall(request) ?? { status: "unavailable" };
+function recallSession({ query, ref, offset, role }, evidence) {
+    const sourceRole = role === undefined ? {} : { role };
+    const recall = (request) => evidence?.recall({ ...request, ...sourceRole }) ?? { status: "unavailable" };
+    const browseHint = role === undefined ? BROWSE_HINT
+        : `Use recall with role "${role}" and no query or ref to browse, or try a more specific query.`;
     if (ref !== undefined) {
         const result = recall({ ref, ...(offset === undefined ? {} : { offset }) });
         if (result.status === "source")
@@ -190,11 +200,11 @@ function recallSession({ query, ref, offset }, evidence) {
     if (query !== undefined) {
         const result = recall({ query });
         if (result.status === "no_match" || result.status === "unavailable")
-            return { ...result, hint: BROWSE_HINT };
+            return { ...result, hint: browseHint };
         return ref ? { ...result, hint: "The requested ref is unavailable. These matches are from this session's query." } : result;
     }
     if (ref !== undefined)
-        return { status: "unavailable", hint: BROWSE_HINT };
+        return { status: "unavailable", hint: browseHint };
     return recall(offset === undefined ? {} : { offset });
 }
 function recallOffset(value) {

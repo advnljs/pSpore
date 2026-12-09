@@ -36,9 +36,9 @@ interface PromptEvidenceOptions {
   fitsProjection?: (text: string) => boolean;
 }
 
-export type RecallRequest = { query?: string; ref?: string; offset?: number };
+export type RecallRequest = { query?: string; ref?: string; offset?: number; role?: EvidenceRole };
 type RecallResult =
-  | { status: "matched"; sources: Quote[] }
+  | { status: "matched"; sources: Quote[]; hint?: string }
   | { status: "source"; source: Quote }
   | { status: "directory"; total: number; nextOffset: number | null; sources: Quote[] }
   | { status: "no_match" | "unavailable" };
@@ -66,7 +66,7 @@ export class SessionEvidence {
   readonly #entries: BranchEntry[] = [];
   readonly #sources: Source[] = [];
   readonly #positions = new Map<string, number>();
-  #directory: { order: readonly Source[]; firstPageSize: number } | undefined;
+  readonly #directories = new Map<RecallRequest["role"], { order: readonly Source[]; firstPageSize: number }>();
 
   constructor(branch: Branch, identity: string) {
     this.#branch = branch;
@@ -77,20 +77,21 @@ export class SessionEvidence {
     return `${this.#refPrefix}${entryId}`;
   }
 
-  recall({ query, ref, offset }: RecallRequest): RecallResult {
+  recall({ query, ref, offset, role }: RecallRequest): RecallResult {
     if (!this.#refresh()) return { status: "unavailable" };
     if (ref !== undefined) {
       if (!ref.startsWith(this.#refPrefix)) return { status: "unavailable" };
       const position = this.#positions.get(ref.slice(this.#refPrefix.length));
       const source = position === undefined ? undefined : this.#entries[position]?.source;
-      const text = source && this.#sourceText(source);
-      if (!source || text === undefined || (offset ?? 0) >= text.length) return { status: "unavailable" };
+      if (!source || (role !== undefined && source.role !== role)) return { status: "unavailable" };
+      const text = this.#sourceText(source);
+      if (text === undefined || (offset ?? 0) >= text.length) return { status: "unavailable" };
       return { status: "source", source: this.#passageQuote(source, text, pageEvidence(text, offset ?? 0, PAGE_CHARS)) };
     }
     const sources = this.#sources;
     if (query !== undefined) {
       const tokens = new Set(tokenize(sanitizeEvidenceText(query)));
-      const { passages } = this.#rankedPassages(sources, tokens);
+      const { passages } = this.#rankedPassages(role === undefined ? sources : sources.filter((source) => source.role === role), tokens);
       const matches = passages.flatMap(({ source, text, passage }) => {
         const span = fitEvidencePassage(text, passage, tokens, RESULT_CONTEXT_CHARS, ({ start, end }) => {
           const quote = text.slice(start, end);
@@ -98,19 +99,31 @@ export class SessionEvidence {
         });
         return span ? [this.#passageQuote(source, text, span)] : [];
       }).slice(0, QUERY_LIMIT);
-      return matches.length ? { status: "matched", sources: matches } : { status: "no_match" };
+      if (!matches.length) return { status: "no_match" };
+      const suggestAssistant = role === undefined && matches.every((quote) => quote.role === "user")
+        && sources.some((source) => source.role === "assistant");
+      return { status: "matched", sources: matches, ...(suggestAssistant ? {
+        hint: 'For earlier answers, use role "assistant". Omit query to browse them newest first.',
+      } : {}) };
     }
     const start = offset ?? 0;
-    if (start === 0 || !this.#directory) {
-      const firstPage = chooseDirectorySources(sources, DIRECTORY_SIZE);
-      const representatives = new Set(firstPage);
-      this.#directory = {
-        order: [...firstPage, ...sources.filter((source) => !representatives.has(source))],
-        firstPageSize: firstPage.length,
-      };
+    let directory = this.#directories.get(role);
+    if (start === 0 || !directory) {
+      if (role === undefined) {
+        const firstPage = chooseDirectorySources(sources, DIRECTORY_SIZE);
+        const representatives = new Set(firstPage);
+        directory = {
+          order: [...firstPage, ...sources.filter((source) => !representatives.has(source))],
+          firstPageSize: firstPage.length,
+        };
+      } else {
+        const order = sources.filter((source) => source.role === role).reverse();
+        directory = { order, firstPageSize: Math.min(DIRECTORY_SIZE, order.length) };
+      }
+      this.#directories.set(role, directory);
     }
     // The first page fixes the order for this traversal, even as messages are appended.
-    const { order, firstPageSize } = this.#directory;
+    const { order, firstPageSize } = directory;
     const selected = order.slice(start, start + (start === 0 ? firstPageSize : DIRECTORY_SIZE));
     const nextOffset = start + selected.length;
     return {
@@ -223,7 +236,7 @@ export class SessionEvidence {
       id = entry.parentId;
     }
     const shared = id === null ? 0 : this.#positions.get(id)! + 1;
-    if (shared < this.#entries.length) this.#directory = undefined;
+    if (shared < this.#entries.length) this.#directories.clear();
     for (const removed of this.#entries.splice(shared)) this.#positions.delete(removed.id);
     while ((this.#sources.at(-1)?.position ?? -1) >= shared) this.#sources.pop();
     for (const entry of additions.reverse()) {

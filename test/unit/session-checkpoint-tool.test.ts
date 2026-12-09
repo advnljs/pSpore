@@ -34,6 +34,10 @@ test("interrupted review is a session read and its tool result contains no recov
   for (const variant of [ordinary, tool]) {
     assert.match(JSON.stringify(variant.parameters), /"read_facts"/);
     assert.match(JSON.stringify(variant.parameters), /"edit_fact"/);
+    const schema = JSON.parse(JSON.stringify(variant.parameters));
+    assert.deepEqual(schema.properties.role, { type: "string", enum: ["assistant", "user"] });
+    assert.deepEqual(schema.required, ["action"]);
+    assert.match(variant.description, /role "assistant" for earlier answers/);
   }
   const result = await tool.execute("review", { action: "interrupted" }, undefined, undefined, {} as never);
   assert.equal(reviewed, true);
@@ -78,6 +82,7 @@ test("session checkpoint serializes competing edits and rejects stale revisions 
   await assert.rejects(call(null), /Invalid session_checkpoint parameters/);
   await assert.rejects(call({ action: "overwrite", revision: "new", text: "Goal: avoid unrequested changes" }), /Invalid session_checkpoint parameters/);
   await assert.rejects(call({ action: "recall", offset: -1 }), /Invalid session_checkpoint parameters/);
+  await assert.rejects(call({ action: "recall", role: "tool", query: "inspect" }), /Recall role must be/);
   const absent = await call({ action: "recall", query: "inspect", ref: "source-1" });
   assert.deepEqual(JSON.parse(absent.content[0]?.type === "text" ? absent.content[0].text : "{}"),
     { historical: true, status: "unavailable", hint: "Use recall without query or ref to browse this session's sources. Open a returned ref or try a more specific query." });
@@ -395,7 +400,13 @@ test("session checkpoint follows read and write policy with a session-specific t
   });
   const permission = await PolicyEngine.create({ ...options, mode: "ask_risky", rules: [
     { capability: "memory.write", effect: "deny", target: "session:other" },
+    { capability: "memory.read", effect: "deny", target: "session:restricted" },
   ] });
+  for (const selection of [{ query: "earlier answer" }, {}, { ref: "a".repeat(16) + ":sample" }]) {
+    const recall = { ...read, input: { action: "recall", role: "assistant", ...selection } };
+    assert.equal((await permission.evaluate(recall)).capability, "memory.read");
+    assert.equal((await permission.evaluate({ ...recall, sessionId: "restricted" })).decision, "deny");
+  }
   assert.equal((await permission.evaluate(write)).decision, "deny");
   assert.equal((await permission.evaluate(append)).decision, "deny");
   for (const action of ["replace_facts", "clear"]) {

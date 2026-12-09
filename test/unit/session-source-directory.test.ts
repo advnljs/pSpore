@@ -76,3 +76,59 @@ test("source directory spans the branch, extracts an informative passage, and pa
   assert.doesNotMatch(JSON.stringify(fork), /钛垫圈|试验编号 N3/);
   assert.deepEqual(evidence.recall({ ref: middle.ref }), { status: "unavailable" });
 });
+
+test("a role directory pages completed answers newest first with an independent, branch-local snapshot", () => {
+  const branch = SessionManager.inMemory();
+  const user = (content: string) => branch.appendMessage({ role: "user", content, timestamp: 1 });
+  const answer = (text: string) => branch.appendMessage({
+    role: "assistant", timestamp: 1, api: "openai-completions", provider: "openai", model: "fixture", stopReason: "stop",
+    content: [{ type: "text", text }],
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+  });
+  const opening = user("Catalog the exhibition labels.");
+  const original = (number: number) => `Label proof ${number}.\n` + "A recorded photography angle follows. ".repeat(108) + `\nFinal label proof ${number} approved.`;
+  const ids = Array.from({ length: 9 }, (_, index) => {
+    user(`Which label is assigned to cabinet ${index}?`);
+    return answer(original(index));
+  });
+  answer("Password: fictional-label-secret");
+  user("Browse the earlier label proofs.");
+  const evidence = new SessionEvidence(branch, "exhibition-proof-fixture");
+  const refs = ids.map((id) => evidence.refForEntry(id)).reverse();
+
+  const first = evidence.recall({ role: "assistant" });
+  assert.ok(first.status === "directory");
+  assert.equal(first.total, 9);
+  assert.equal(first.nextOffset, 5);
+  assert.deepEqual(first.sources.map(({ ref }) => ref), refs.slice(0, 5));
+  assert.ok(first.sources.every(({ role, text }) => role === "assistant" && text.length <= 125));
+
+  const added = answer("An additional complete label proof.");
+  assert.equal(evidence.recall({}).status, "directory");
+  assert.equal(evidence.recall({ role: "user" }).status, "directory");
+  const second = evidence.recall({ role: "assistant", offset: first.nextOffset });
+  assert.ok(second.status === "directory");
+  assert.equal(second.total, first.total);
+  assert.equal(second.nextOffset, null);
+  assert.deepEqual(second.sources.map(({ ref }) => ref), refs.slice(5));
+  const fresh = evidence.recall({ role: "assistant", offset: 0 });
+  assert.ok(fresh.status === "directory");
+  assert.equal(fresh.sources[0]?.ref, evidence.refForEntry(added));
+
+  for (const [index, ref] of [[0, refs.at(-1)!], [8, refs[0]!]] as const) {
+    let whole = "";
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const next = evidence.recall({ role: "assistant", ref, offset });
+      assert.ok(next.status === "source");
+      assert.ok(next.source.text.length <= 1_800);
+      whole += next.source.text;
+      offset = next.source.nextOffset;
+    }
+    assert.equal(whole, original(index));
+  }
+  branch.branch(opening);
+  user("The draft branch was withdrawn.");
+  assert.deepEqual(evidence.recall({ role: "assistant", offset: 5 }), { status: "directory", total: 0, nextOffset: null, sources: [] });
+  assert.deepEqual(evidence.recall({ role: "assistant", ref: refs[0]! }), { status: "unavailable" });
+});

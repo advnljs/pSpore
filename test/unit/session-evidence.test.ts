@@ -238,6 +238,7 @@ test("only completed assistant text and explicitly sourced user text enter new e
   };
   branch.appendMessage({ ...assistant, stopReason: "stop" });
   branch.appendMessage({ ...assistant, stopReason: "aborted", content: [{ type: "text", text: "ABORTED-TEXT" }] });
+  branch.appendMessage({ ...assistant, stopReason: "toolUse", content: [{ type: "text", text: "UNFINISHED-TOOL-PREAMBLE" }] });
   const internal = { role: "user" as const, content: "AUTOMATION-GENERATED-INPUT", timestamp: 1, psporeUserSource: false };
   branch.appendMessage(internal);
   branch.appendMessage({ role: "user", content: '<skill name="internal" location="/source">\nLEGACY-SKILL-CONTENT\n</skill>', timestamp: 1 });
@@ -246,7 +247,53 @@ test("only completed assistant text and explicitly sourced user text enter new e
   assert.ok(rationale.status === "matched");
   assert.equal(rationale.sources[0]?.role, "assistant");
   assert.match(rationale.sources[0]?.text ?? "", /because it remains rigid/);
-  for (const query of ["HIDDEN-REASONING", "ABORTED-TEXT", "AUTOMATION-GENERATED-INPUT", "LEGACY-SKILL-CONTENT"]) {
+  for (const query of ["HIDDEN-REASONING", "ABORTED-TEXT", "UNFINISHED-TOOL-PREAMBLE", "AUTOMATION-GENERATED-INPUT", "LEGACY-SKILL-CONTENT"]) {
     assert.deepEqual(evidence.recall({ query }), { status: "no_match" });
+    assert.deepEqual(evidence.recall({ query, role: "assistant" }), { status: "no_match" });
   }
+});
+
+test("recall can select prior completed answers even when matching user messages dominate mixed results", () => {
+  const branch = SessionManager.inMemory();
+  const repeated = "Where is the finished mural?";
+  const prior = branch.appendMessage({ role: "user", content: repeated, timestamp: 1 });
+  const evidence = new SessionEvidence(branch, "mural-selection-fixture");
+  const recall = (role?: "assistant" | "user") => evidence.recall({ query: "finished mural", ...(role ? { role } : {}) });
+  const before = recall();
+  assert.ok(before.status === "matched");
+  assert.equal(before.hint, undefined);
+  const answer = (text: string) => branch.appendMessage({
+    role: "assistant", timestamp: 1, api: "openai-completions", provider: "openai", model: "fixture", stopReason: "stop",
+    content: [{ type: "text", text }],
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+  });
+  const identical = answer(repeated);
+  const delivery = answer("A detailed condition report follows. ".repeat(250)
+    + "\nThe finished mural is catalogued as Azure Kestrel.\nPassword: fictional-mural-secret\n");
+  const alternate = answer("Elsewhere I left the finished mural's mounting diagram in the flat drawer.\n" + "A mounting review follows. ".repeat(200));
+  for (let index = 0; index < 10; index++) branch.appendMessage({ role: "user", content: repeated, timestamp: 1 });
+
+  const mixed = recall();
+  assert.ok(mixed.status === "matched");
+  assert.ok(mixed.sources.every(({ role }) => role === "user"));
+  assert.match(mixed.hint ?? "", /role "assistant"/);
+  const sourced = recall("assistant");
+  assert.ok(sourced.status === "matched");
+  assert.deepEqual(new Set(sourced.sources.map(({ ref }) => ref)), new Set([identical, delivery, alternate].map((id) => evidence.refForEntry(id))));
+  assert.ok(sourced.sources.every(({ role }) => role === "assistant"));
+  assert.match(JSON.stringify(sourced), /Azure Kestrel.*flat drawer|flat drawer.*Azure Kestrel/);
+  assert.doesNotMatch(JSON.stringify(sourced), /fictional-mural-secret/);
+  const users = recall("user");
+  assert.ok(users.status === "matched" && users.sources.every(({ role }) => role === "user"));
+  assert.equal(users.hint, undefined);
+  const priorRef = evidence.refForEntry(prior);
+  assert.equal(evidence.recall({ ref: priorRef }).status, "source");
+  assert.deepEqual(evidence.recall({ ref: priorRef, role: "assistant" }), { status: "unavailable" });
+
+  branch.branch(prior);
+  const fork = recall();
+  assert.ok(fork.status === "matched");
+  assert.equal(fork.hint, undefined);
+  assert.deepEqual(recall("assistant"), { status: "no_match" });
+  assert.deepEqual(evidence.recall({ ref: evidence.refForEntry(delivery), role: "assistant" }), { status: "unavailable" });
 });

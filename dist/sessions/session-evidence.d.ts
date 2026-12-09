@@ -35,10 +35,12 @@ export type RecallRequest = {
     query?: string;
     ref?: string;
     offset?: number;
+    role?: EvidenceRole;
 };
 type RecallResult = {
     status: "matched";
     sources: Quote[];
+    hint?: string;
 } | {
     status: "source";
     source: Quote;
@@ -55,7 +57,7 @@ export declare class SessionEvidence {
     #private;
     constructor(branch: Branch, identity: string);
     refForEntry(entryId: string): string;
-    recall({ query, ref, offset }: RecallRequest): RecallResult;
+    recall({ query, ref, offset, role }: RecallRequest): RecallResult;
     forPrompt(query: string, firstKeptEntryId: string, currentMemory: string): string;
     selectForPrompt(query: string, firstKeptEntryId: string, currentMemory: string, options?: PromptEvidenceOptions): PromptEvidence;
 }

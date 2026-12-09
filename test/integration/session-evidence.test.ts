@@ -269,11 +269,11 @@ test("preserves the provider prefix while adding distinct excerpts and respects 
       textChunk(response, answer);
       finishCompletion(response);
     };
-    const prompt = async (input: string) => {
+    const prompt = async (input: string, answer = "Inspection reviewed. " + "A printed checklist is kept beside the lockbox. ".repeat(28)) => {
       await adapter!.prompt(spec.sessionId, input, undefined, "user");
       const response = await api.next();
       const request = api.requests.at(-1);
-      reply(response, "Inspection reviewed. " + "A printed checklist is kept beside the lockbox. ".repeat(28));
+      reply(response, answer);
       await adapter!.waitForIdle(spec.sessionId);
       return request;
     };
@@ -387,6 +387,25 @@ test("preserves the provider prefix while adding distinct excerpts and respects 
     assert.match(JSON.stringify(readCheckpointResult(api.requests.at(-1))), /JUNIPER-V700/);
     reply(researched, "The archive was checked.");
     await adapter.waitForIdle(spec.sessionId);
+
+    const earlierAnswer = "The tint comparison concluded that oyster gray works better in indirect light.";
+    await prompt("Prepare a comparison of two enclosure colors.", earlierAnswer);
+    await prompt("Review the existing workshop stages again.");
+    await compact();
+    await restart();
+    await adapter.prompt(spec.sessionId, "What did your tint comparison conclude?", undefined, "user");
+    const firstRecall = await api.next();
+    assert.doesNotMatch(requestMessages(api.requests.at(-1)).filter((message) => message["role"] === "assistant").map(wireText).join("\n"), /oyster gray/);
+    recall(firstRecall, { query: "tint comparison", role: "assistant" });
+    const tintMatch = await api.next();
+    const result = readCheckpointResult(api.requests.at(-1));
+    assert.equal(result["historical"], true);
+    const sources = result["sources"];
+    assert.ok(Array.isArray(sources) && sources.every((source) => isRecord(source) && source["role"] === "assistant"));
+    assert.ok(sources.some((source) => source["text"] === earlierAnswer));
+    assert.doesNotMatch(JSON.stringify(result), /What did your tint comparison conclude/);
+    reply(tintMatch, "That comparison was in my earlier answer.");
+    await adapter.waitForIdle(spec.sessionId);
     assert.deepEqual(api.errors, []);
   } finally {
     await adapter?.disposeAll();
@@ -395,7 +414,7 @@ test("preserves the provider prefix while adding distinct excerpts and respects 
   }
 });
 
-function recall(response: ServerResponse, input: { query?: string; ref?: string }, id = "recall-call"): void {
+function recall(response: ServerResponse, input: { query?: string; ref?: string; role?: "assistant" | "user" }, id = "recall-call"): void {
   sendCheckpointCall(response, { action: "recall", ...input }, id);
 }
 
