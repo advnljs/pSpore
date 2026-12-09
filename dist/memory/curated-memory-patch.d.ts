@@ -18,6 +18,8 @@ export declare function mayContainMultipleFacts(fact: string): boolean;
 export declare function preservesFactStructure(before: string, after: string): boolean;
 /** Recover a narrow edit when both versions retain the same literal frame around one value. */
 export declare function narrowWholeEntryEdit({ before, after }: MemoryPatchEdit): MemoryPatchEdit | undefined;
+/** Isolate one typed value while preserving every byte around it. The caller must verify the entire new statement. */
+export declare function narrowFramedLiteralEdit({ before, after }: MemoryPatchEdit): MemoryPatchEdit | undefined;
 export declare function applyMemoryPatch(fact: string, edits: readonly MemoryPatchEdit[], supplement: string | undefined): string;
 export declare function verifyMemoryPatchSource(input: string, fragments: readonly string[], supplements: readonly string[], signal?: AbortSignal): Promise<void>;
 //# sourceMappingURL=curated-memory-patch.d.ts.map

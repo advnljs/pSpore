@@ -107,6 +107,57 @@ export function narrowWholeEntryEdit({ before, after }) {
         after: after.slice(updated[first].index, updated[last + 1]?.index ?? after.length),
     };
 }
+/** Isolate one typed value while preserving every byte around it. The caller must verify the entire new statement. */
+export function narrowFramedLiteralEdit({ before, after }) {
+    if (before.length > MAX_MEMORY_PATCH_TEXT || after.length > MAX_MEMORY_PATCH_TEXT)
+        return undefined;
+    const previous = literalSlots(before);
+    const updated = literalSlots(after);
+    if (previous.length !== updated.length || previous.length === 0)
+        return undefined;
+    const differences = previous.flatMap((slot, index) => slot.value === updated[index]?.value ? [] : [index]);
+    if (differences.length !== 1)
+        return undefined;
+    const index = differences[0];
+    const old = previous[index];
+    const next = updated[index];
+    if (old.kind !== next.kind || old.start !== next.start || !/[\p{L}\p{N}]/u.test(before.slice(0, old.start))
+        || before.slice(0, old.start) !== after.slice(0, next.start)
+        || before.slice(old.start + old.value.length) !== after.slice(next.start + next.value.length))
+        return undefined;
+    return { before: old.value, after: next.value };
+}
+function literalSlots(text) {
+    const slots = [];
+    const add = (value, start, delimited = false) => {
+        const drive = /^[a-z]:[\\/]/iu.test(value);
+        const rooted = value.startsWith("/") || drive || value.startsWith("\\\\");
+        const path = drive ? value.slice(2) : value;
+        // Without delimiters, adjacent non-Latin prose can look like part of a
+        // filename. Keep that ambiguous case on the original verification path.
+        const pathCharacters = delimited ? /^[\p{L}\p{M}\p{N} ._%+~\\/-]+$/u : /^[A-Za-z0-9._%+~\\/-]+$/u;
+        if (rooted && pathCharacters.test(path) && /[\p{L}\p{N}]/u.test(path)) {
+            slots.push({ value, start, kind: "path" });
+        }
+        else if (/^v?\d+(?:\.\d+)+(?:[-+][a-z0-9]+(?:[.+-][a-z0-9]+)*)?$/iu.test(value)) {
+            slots.push({ value, start, kind: "version" });
+        }
+    };
+    const addPlain = (span, start) => {
+        for (const token of span.matchAll(/\S+/gu)) {
+            add(token[0].replace(/[.,;!?。、；，！？]+$/u, ""), start + token.index);
+        }
+    };
+    let cursor = 0;
+    for (const quote of text.matchAll(QUOTED_SPAN)) {
+        addPlain(text.slice(cursor, quote.index), cursor);
+        const literal = quote[0].slice(1, -1);
+        add(literal.trim(), quote.index + 1 + literal.length - literal.trimStart().length, true);
+        cursor = quote.index + quote[0].length;
+    }
+    addPlain(text.slice(cursor), cursor);
+    return slots;
+}
 function factParts(text) {
     const parts = [];
     for (const { segment, index } of SENTENCES.segment(maskQuotations(text))) {

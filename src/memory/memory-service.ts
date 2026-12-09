@@ -9,7 +9,7 @@ import { atomicWriteFile } from "../storage/atomic.js";
 import { PinnedContextLoader } from "./context-loader.js";
 import { inspectMemory, type ManagedEntry, normalizeFactForDedup } from "./curated-memory.js";
 import { applyMemoryPatch, type MemoryPatchEdit, MAX_MEMORY_PATCH_PARTS, mayContainMultipleFacts, MemoryPatchEditError,
-  MemoryPatchSourceError, narrowWholeEntryEdit, preservesFactStructure } from "./curated-memory-patch.js";
+  MemoryPatchSourceError, narrowFramedLiteralEdit, narrowWholeEntryEdit, preservesFactStructure } from "./curated-memory-patch.js";
 import { GLOBAL_MEMORY_FILE } from "./memory-paths.js";
 import { filterMemoryText, splitMemoryLines } from "./memory-privacy.js";
 import { UserFactSourceError } from "./user-fact-source.js";
@@ -34,6 +34,7 @@ interface CuratedFactVerifier {
   (fact: string, candidates?: readonly string[]): string | Promise<string>;
   confirmSource?(): void;
   verifyPatch?(fragments: readonly string[], supplements: readonly string[]): Promise<void>;
+  verifiesWholePatchStatement?(statement: string): boolean;
 }
 
 export interface MemoryServiceOptions {
@@ -182,7 +183,7 @@ async function curateEntries(current: string, entries: readonly CuratedEntry[], 
     return target;
   };
   const patches = entries.filter((entry) => entry.operation === "patch");
-  const normalizedPatches = new Map<CuratedEntry, { edit: MemoryPatchEdit; fullStatement: string }>();
+  const normalizedPatches = new Map<CuratedEntry, { edit: MemoryPatchEdit; statementToVerify?: string }>();
   if (patches.length) {
     for (const patch of patches) {
       const target = requireTarget(patch.entryId);
@@ -196,12 +197,20 @@ async function curateEntries(current: string, entries: readonly CuratedEntry[], 
       const [whole] = patch.edits;
       if (patch.edits.length === 1 && patch.supplement === undefined && whole?.before === target.fact) {
         const edit = narrowWholeEntryEdit(whole);
-        if (edit) normalizedPatches.set(patch, { edit, fullStatement: whole.after });
+        if (edit) {
+          normalizedPatches.set(patch, { edit, statementToVerify: whole.after });
+        } else {
+          const literal = narrowFramedLiteralEdit(whole);
+          if (literal && verifyFact?.verifiesWholePatchStatement?.(whole.after)) {
+            normalizedPatches.set(patch, { edit: literal });
+          }
+        }
       }
     }
     const fragments = patches.flatMap((patch) => {
       const normalized = normalizedPatches.get(patch);
-      return normalized ? [normalized.edit.after] : patch.edits.map(({ after }) => after);
+      if (!normalized) return patch.edits.map(({ after }) => after);
+      return normalized.statementToVerify === undefined ? [] : [normalized.edit.after];
     });
     const supplements = patches.flatMap(({ supplement }) => supplement === undefined ? [] : [supplement]);
     if (fragments.length + supplements.length > MAX_MEMORY_PATCH_PARTS) {
@@ -216,7 +225,10 @@ async function curateEntries(current: string, entries: readonly CuratedEntry[], 
       const supplementFields: string[] = [];
       for (const [index, entry] of entries.entries()) {
         if (entry.operation !== "patch") continue;
-        for (const [edit] of entry.edits.entries()) fragmentFields.push(`entries[${index}].edits[${edit}].after`);
+        const normalized = normalizedPatches.get(entry);
+        if (!normalized || normalized.statementToVerify !== undefined) {
+          for (const [edit] of entry.edits.entries()) fragmentFields.push(`entries[${index}].edits[${edit}].after`);
+        }
         if (entry.supplement !== undefined) supplementFields.push(`entries[${index}].supplement`);
       }
       const changedValue = error.invalid ? error.message : "Copy each changed value from the current user's own words.";
@@ -233,7 +245,7 @@ async function curateEntries(current: string, entries: readonly CuratedEntry[], 
       if (entry.operation === "remove") return [];
       if (entry.operation === "patch") {
         const normalized = normalizedPatches.get(entry);
-        return normalized ? [normalized.fullStatement] : [];
+        return normalized?.statementToVerify === undefined ? [] : [normalized.statementToVerify];
       }
       const text = curatedFactText(entry.fact);
       if (entry.operation !== "replace") return [text];
@@ -279,7 +291,7 @@ async function curateEntries(current: string, entries: readonly CuratedEntry[], 
       let replaceSources = false;
       if (entry.operation === "patch") {
         const normalized = normalizedPatches.get(entry);
-        if (normalized && verify) await verify(normalized.fullStatement, `${field}.edits[0].after`);
+        if (normalized?.statementToVerify !== undefined && verify) await verify(normalized.statementToVerify, `${field}.edits[0].after`);
         let patched: string;
         try {
           patched = applyMemoryPatch(target.fact, normalized ? [normalized.edit] : entry.edits, entry.supplement);

@@ -29,6 +29,7 @@ interface CuratedFactVerifier {
     (fact: string, candidates?: readonly string[]): string | Promise<string>;
     confirmSource?(): void;
     verifyPatch?(fragments: readonly string[], supplements: readonly string[]): Promise<void>;
+    verifiesWholePatchStatement?(statement: string): boolean;
 }
 export interface MemoryServiceOptions {
     workspaceRoot: string;

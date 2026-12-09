@@ -5,7 +5,7 @@ import { MAX_MEMORY_PATCH_TEXT, verifyMemoryPatchSource } from "./curated-memory
 import { ENTRY_ID_PATTERN, SOURCE_REFERENCE_PATTERN, validateMemorySources } from "./memory-service.js";
 import { MEMORY_REMEMBER_TOOL_NAME, REMEMBER_BOUNDARY_MAX_LENGTH, REMEMBER_BOUNDARY_MIN_LENGTH, REMEMBER_FACT_MAX_LENGTH, REMEMBER_INPUT_ERROR, rememberIntent, } from "./remember-intent.js";
 import { sessionFactAppendResult } from "./session-checkpoint-tool.js";
-import { createUserFactVerifier, selectUserFact, verifyUserFact } from "./user-fact-source.js";
+import { createUserFactVerifier, userProse, selectUserFact, verifyUserFact } from "./user-fact-source.js";
 const appendParameters = Type.Object({
     fact: Type.String({ minLength: 1, maxLength: 2_000 }),
     runId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
@@ -130,6 +130,13 @@ export function createMemoryTools(sessionId, memory, recordingSession, workingMe
             const confirmFactSource = verify.confirmSource;
             let patchVerified = false;
             const result = await memory.curate(prepared.expectedSha256, parseCurateEntries(prepared.entries, recordedIn), recordedIn, Object.assign(verify, {
+                verifiesWholePatchStatement: (statement) => {
+                    const input = recording.text.trim();
+                    if (statement !== input || /[?？؟]$/u.test(input))
+                        return false;
+                    const paragraphs = [...userProse(recording.text)];
+                    return paragraphs.length === 1 && paragraphs[0] === statement;
+                },
                 verifyPatch: async (fragments, supplements) => {
                     await verifyMemoryPatchSource(recording.text, fragments, supplements, signal);
                     assertCurrentSource();

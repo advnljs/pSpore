@@ -102,6 +102,55 @@ describe("memory service", () => {
     }
   });
 
+  test("updates a fully sourced literal value while keeping the existing entry and scope", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    const header = "# Handwritten routing notes\n";
+    const old = "将周报正式归档到「/项目/周报/上期」，核验清单按月保留。";
+    const refreshed = "将周报正式归档到「/项目/运营/本期/清单.json」，核验清单按月保留。";
+    const other = "Print draft labels in gray.";
+    await writeFile(path, header);
+    const memory = new MemoryService({ workspaceRoot: root });
+    await memory.curate(digest(header), [
+      { fact: old, sources: ["session:old", "file:verified-list.md"] },
+      { fact: other, sources: ["session:other"] },
+    ]);
+    const initial = await readFile(path, "utf8");
+    const identifiers = (text: string) => [...text.matchAll(/pSpore-memory-entry:([a-f0-9]{64})/g)].map((match) => match[1]);
+    const [id, otherId] = identifiers(initial);
+    assert.ok(id && otherId);
+    let user = refreshed;
+    const tool = createMemoryTools("main", memory, () => ({ recording: "main@current", text: user }))
+      .find((candidate) => candidate.name === "memory_curate");
+    assert.ok(tool);
+    const patch = { operation: "patch", entryId: id, edits: [{ before: old, after: refreshed }] };
+    const send = (entries: readonly unknown[], sha = digest(initial)) => tool.execute("framed-literal", {
+      expectedSha256: sha, entries,
+    }, undefined, undefined, {} as never);
+
+    await assert.rejects(send([patch], "0".repeat(64)), /Memory conflict/);
+    await assert.rejects(send([
+      patch,
+      { operation: "patch", entryId: otherId, edits: [{ before: "gray", after: "blue" }] },
+    ]), /entries\[1\]\.edits\[0\]\.after Copy each changed value/);
+    user = `${refreshed}\n\nThis applies only to the trial run.`;
+    await assert.rejects(send([patch]), /entries\[0\]\.edits\[0\]\.after/);
+    user = `> ${refreshed}`;
+    await assert.rejects(send([patch]), /entries\[0\]\.edits\[0\]\.after/);
+    assert.equal(await readFile(path, "utf8"), initial);
+
+    user = refreshed;
+    const result = await send([patch]);
+    assert.equal((result.details as { replaced: number }).replaced, 1);
+    const content = await readFile(path, "utf8");
+    assert.deepEqual(identifiers(content), [id, otherId]);
+    assert.ok(content.startsWith(header) && content.includes(other));
+    const correctedLine = content.split("\n").find((line) => line.startsWith(`- ${refreshed} `));
+    assert.ok(correctedLine?.includes("session:old") && correctedLine.includes("file:verified-list.md")
+      && correctedLine.includes("session:main@current"));
+    assert.ok(!content.includes(old));
+  });
+
   test("normalizes full-field patch and replace calls without authorizing source changes", async () => {
     const root = await workspace();
     const path = join(root, "MEMORY.md");

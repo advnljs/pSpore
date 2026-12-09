@@ -10,7 +10,7 @@ import {
   REMEMBER_INPUT_ERROR, rememberIntent, type UserFactBoundaries,
 } from "./remember-intent.js";
 import { sessionFactAppendResult } from "./session-checkpoint-tool.js";
-import { createUserFactVerifier, selectUserFact, type UserFactSource, verifyUserFact } from "./user-fact-source.js";
+import { createUserFactVerifier, userProse, selectUserFact, type UserFactSource, verifyUserFact } from "./user-fact-source.js";
 
 const appendParameters = Type.Object(
   {
@@ -150,6 +150,12 @@ export function createMemoryTools(
       let patchVerified = false;
       const result = await memory.curate(prepared.expectedSha256, parseCurateEntries(prepared.entries, recordedIn), recordedIn,
         Object.assign(verify, {
+          verifiesWholePatchStatement: (statement: string) => {
+            const input = recording.text.trim();
+            if (statement !== input || /[?？؟]$/u.test(input)) return false;
+            const paragraphs = [...userProse(recording.text)];
+            return paragraphs.length === 1 && paragraphs[0] === statement;
+          },
           verifyPatch: async (fragments: readonly string[], supplements: readonly string[]) => {
             await verifyMemoryPatchSource(recording.text, fragments, supplements, signal);
             assertCurrentSource();

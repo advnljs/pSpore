@@ -7,7 +7,7 @@ import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js
 import { atomicWriteFile } from "../storage/atomic.js";
 import { PinnedContextLoader } from "./context-loader.js";
 import { inspectMemory, normalizeFactForDedup } from "./curated-memory.js";
-import { applyMemoryPatch, MAX_MEMORY_PATCH_PARTS, mayContainMultipleFacts, MemoryPatchEditError, MemoryPatchSourceError, narrowWholeEntryEdit, preservesFactStructure } from "./curated-memory-patch.js";
+import { applyMemoryPatch, MAX_MEMORY_PATCH_PARTS, mayContainMultipleFacts, MemoryPatchEditError, MemoryPatchSourceError, narrowFramedLiteralEdit, narrowWholeEntryEdit, preservesFactStructure } from "./curated-memory-patch.js";
 import { GLOBAL_MEMORY_FILE } from "./memory-paths.js";
 import { filterMemoryText, splitMemoryLines } from "./memory-privacy.js";
 import { UserFactSourceError } from "./user-fact-source.js";
@@ -160,13 +160,22 @@ async function curateEntries(current, entries, singleAddition, recordedIn, verif
             const [whole] = patch.edits;
             if (patch.edits.length === 1 && patch.supplement === undefined && whole?.before === target.fact) {
                 const edit = narrowWholeEntryEdit(whole);
-                if (edit)
-                    normalizedPatches.set(patch, { edit, fullStatement: whole.after });
+                if (edit) {
+                    normalizedPatches.set(patch, { edit, statementToVerify: whole.after });
+                }
+                else {
+                    const literal = narrowFramedLiteralEdit(whole);
+                    if (literal && verifyFact?.verifiesWholePatchStatement?.(whole.after)) {
+                        normalizedPatches.set(patch, { edit: literal });
+                    }
+                }
             }
         }
         const fragments = patches.flatMap((patch) => {
             const normalized = normalizedPatches.get(patch);
-            return normalized ? [normalized.edit.after] : patch.edits.map(({ after }) => after);
+            if (!normalized)
+                return patch.edits.map(({ after }) => after);
+            return normalized.statementToVerify === undefined ? [] : [normalized.edit.after];
         });
         const supplements = patches.flatMap(({ supplement }) => supplement === undefined ? [] : [supplement]);
         if (fragments.length + supplements.length > MAX_MEMORY_PATCH_PARTS) {
@@ -185,8 +194,11 @@ async function curateEntries(current, entries, singleAddition, recordedIn, verif
             for (const [index, entry] of entries.entries()) {
                 if (entry.operation !== "patch")
                     continue;
-                for (const [edit] of entry.edits.entries())
-                    fragmentFields.push(`entries[${index}].edits[${edit}].after`);
+                const normalized = normalizedPatches.get(entry);
+                if (!normalized || normalized.statementToVerify !== undefined) {
+                    for (const [edit] of entry.edits.entries())
+                        fragmentFields.push(`entries[${index}].edits[${edit}].after`);
+                }
                 if (entry.supplement !== undefined)
                     supplementFields.push(`entries[${index}].supplement`);
             }
@@ -205,7 +217,7 @@ async function curateEntries(current, entries, singleAddition, recordedIn, verif
                 return [];
             if (entry.operation === "patch") {
                 const normalized = normalizedPatches.get(entry);
-                return normalized ? [normalized.fullStatement] : [];
+                return normalized?.statementToVerify === undefined ? [] : [normalized.statementToVerify];
             }
             const text = curatedFactText(entry.fact);
             if (entry.operation !== "replace")
@@ -256,8 +268,8 @@ async function curateEntries(current, entries, singleAddition, recordedIn, verif
             let replaceSources = false;
             if (entry.operation === "patch") {
                 const normalized = normalizedPatches.get(entry);
-                if (normalized && verify)
-                    await verify(normalized.fullStatement, `${field}.edits[0].after`);
+                if (normalized?.statementToVerify !== undefined && verify)
+                    await verify(normalized.statementToVerify, `${field}.edits[0].after`);
                 let patched;
                 try {
                     patched = applyMemoryPatch(target.fact, normalized ? [normalized.edit] : entry.edits, entry.supplement);
