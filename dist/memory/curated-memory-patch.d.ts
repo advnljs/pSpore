@@ -31,6 +31,11 @@ export declare function narrowWholeEntryEdit({ before, after }: MemoryPatchEdit)
 /** Isolate one typed value while preserving every byte around it. The caller must verify the entire new statement. */
 export declare function narrowFramedLiteralEdit({ before, after }: MemoryPatchEdit): MemoryPatchEdit | undefined;
 export declare function applyMemoryPatch(fact: string, edits: readonly MemoryPatchEdit[], supplement: string | undefined): string;
+export declare function applyMemoryPatchWithChanges(fact: string, edits: readonly MemoryPatchEdit[], supplement: string | undefined): {
+    text: string;
+    edited: boolean;
+    appended: boolean;
+};
 export declare function verifyMemoryPatchSource(input: string, fragments: readonly string[], supplements: readonly string[], signal?: AbortSignal): Promise<void>;
 export {};
 //# sourceMappingURL=curated-memory-patch.d.ts.map

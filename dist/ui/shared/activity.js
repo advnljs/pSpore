@@ -1,3 +1,4 @@
+import { verifiedCurationSummary } from "../../memory/curation-receipt.js";
 import { MEMORY_REMEMBER_TOOL_NAME, rememberIntent } from "../../memory/remember-intent.js";
 export function applyCoworkActivityEvent(current, event, maximum = 100) {
     if (event.type !== "tool.started" && event.type !== "tool.updated" && event.type !== "tool.completed") {
@@ -45,8 +46,14 @@ export function applyCoworkActivityEvent(current, event, maximum = 100) {
     else {
         const failed = payload["isError"] === true;
         const startedAt = previous?.ts ?? event.ts;
-        const detail = activityDetail(payload["result"], previous?.detail);
-        const resultDetails = asRecord(asRecord(payload["result"])["details"]);
+        const result = payload["result"];
+        const resultDetails = asRecord(asRecord(result)["details"]);
+        // Successful curation duplicates the receipt in content and details. Keep
+        // only its metadata in the activity detail when the summary field is present.
+        const detailResult = !failed && toolName === "memory_curate" && Object.hasOwn(resultDetails, "changeSummary")
+            ? { details: Object.fromEntries(Object.entries(resultDetails).filter(([key]) => key !== "changeSummary")) }
+            : result;
+        const detail = activityDetail(detailResult, previous?.detail);
         const summary = previous?.summary ?? toolTarget(toolName, {}, resultDetails);
         next = {
             ...(previous ?? {
@@ -314,6 +321,9 @@ function toolResultSummary(toolName, result, failed) {
         const removed = countValue(details["removed"]) ?? 0;
         const reportedMetadata = countValue(details["metadataOnlyUpdated"]) ?? 0;
         const metadata = reportedMetadata <= replaced ? reportedMetadata : 0;
+        const changeSummary = verifiedCurationSummary(details["changeSummary"], added, replaced, removed, metadata);
+        if (changeSummary)
+            return changeSummary;
         const changes = [[added, "added"], [replaced - metadata, "corrected"], [removed, "removed"]];
         const summaries = changes.filter(([count]) => count > 0)
             .map(([count, verb]) => `${count} ${count === 1 ? "fact" : "facts"} ${verb}`);

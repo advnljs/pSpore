@@ -138,6 +138,10 @@ function literalSlots(text: string): LiteralSlot[] {
 }
 
 export function applyMemoryPatch(fact: string, edits: readonly MemoryPatchEdit[], supplement: string | undefined): string {
+  return applyMemoryPatchWithChanges(fact, edits, supplement).text;
+}
+
+export function applyMemoryPatchWithChanges(fact: string, edits: readonly MemoryPatchEdit[], supplement: string | undefined) {
   const boundaries = wordBoundaries(fact);
   const ranges = edits.map(({ before, after }, index) => {
     if (completeClauses(before).length > 1) throw new MemoryPatchEditError("Use separate exact fragments to edit different parts of an entry.", index);
@@ -165,10 +169,12 @@ export function applyMemoryPatch(fact: string, edits: readonly MemoryPatchEdit[]
       edits.length === 1 ? 0 : undefined);
   }
   updated += tail;
+  const edited = updated !== fact;
   if (supplement && !updated.endsWith(` ${supplement}`) && !completeClauses(updated).includes(supplement)) {
-    updated += `${/[.?!。！？;；]$/u.test(updated) ? " " : "; "}${supplement}`;
+    const text = `${updated}${/[.?!。！？;；]$/u.test(updated) ? " " : "; "}${supplement}`;
+    return { text, edited, appended: true };
   }
-  return updated;
+  return { text: updated, edited, appended: false };
 }
 
 export async function verifyMemoryPatchSource(input: string, fragments: readonly string[], supplements: readonly string[],

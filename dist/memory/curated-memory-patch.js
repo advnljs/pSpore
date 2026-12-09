@@ -144,6 +144,9 @@ function literalSlots(text) {
     return slots;
 }
 export function applyMemoryPatch(fact, edits, supplement) {
+    return applyMemoryPatchWithChanges(fact, edits, supplement).text;
+}
+export function applyMemoryPatchWithChanges(fact, edits, supplement) {
     const boundaries = wordBoundaries(fact);
     const ranges = edits.map(({ before, after }, index) => {
         if (completeClauses(before).length > 1)
@@ -172,10 +175,12 @@ export function applyMemoryPatch(fact, edits, supplement) {
         throw new MemoryPatchEditError("A patch must preserve part of the existing fact. Put only the exact old value from MEMORY.md in edits.before and the user's new value in edits.after. Use replace only for an explicit whole-entry replacement.", edits.length === 1 ? 0 : undefined);
     }
     updated += tail;
+    const edited = updated !== fact;
     if (supplement && !updated.endsWith(` ${supplement}`) && !completeClauses(updated).includes(supplement)) {
-        updated += `${/[.?!。！？;；]$/u.test(updated) ? " " : "; "}${supplement}`;
+        const text = `${updated}${/[.?!。！？;；]$/u.test(updated) ? " " : "; "}${supplement}`;
+        return { text, edited, appended: true };
     }
-    return updated;
+    return { text: updated, edited, appended: false };
 }
 export async function verifyMemoryPatchSource(input, fragments, supplements, signal) {
     signal?.throwIfAborted();

@@ -8,8 +8,9 @@ import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js
 import { atomicWriteFile } from "../storage/atomic.js";
 import { PinnedContextLoader } from "./context-loader.js";
 import { inspectMemory, type ManagedEntry, normalizeFactForDedup } from "./curated-memory.js";
-import { applyMemoryPatch, type MemoryPatchEdit, MAX_MEMORY_PATCH_PARTS, MemoryPatchEditError,
+import { applyMemoryPatchWithChanges, type MemoryPatchEdit, MAX_MEMORY_PATCH_PARTS, MemoryPatchEditError,
   MemoryPatchSourceError, narrowFramedLiteralEdit, narrowWholeEntryEdit } from "./curated-memory-patch.js";
+import { describeCurationChanges, type CurationChangeCounts } from "./curation-receipt.js";
 import { GLOBAL_MEMORY_FILE } from "./memory-paths.js";
 import { filterMemoryText, splitMemoryLines } from "./memory-privacy.js";
 import { UserFactSourceError } from "./user-fact-source.js";
@@ -151,6 +152,7 @@ export class MemoryService {
       }
       return { path, previousSha256, sha256: sha256(content), added: update.added, replaced: update.replaced, removed: update.removed,
         ...(update.metadataOnlyUpdated ? { metadataOnlyUpdated: update.metadataOnlyUpdated } : {}),
+        ...(update.changeSummary ? { changeSummary: update.changeSummary } : {}),
         ...(verifyFact && recordedIn && (update.added || update.replacedFact) ? { recordedIn } : {}) };
     });
   }
@@ -269,6 +271,7 @@ async function curateEntries(current: string, entries: readonly CuratedEntry[], 
   const additions: SourcedFact[] = [];
   const changedFacts: string[] = [];
   let replaced = 0;
+  const changes: CurationChangeCounts = {};
   let metadataOnlyUpdated = 0;
   let removed = 0;
   let replacedFact = false;
@@ -293,18 +296,18 @@ async function curateEntries(current: string, entries: readonly CuratedEntry[], 
       let fact: string;
       let supplied: string[];
       let replaceSources = false;
+      let patched: ReturnType<typeof applyMemoryPatchWithChanges> | undefined;
       if (entry.operation === "patch") {
         const normalized = normalizedPatches.get(entry);
         if (normalized?.statementToVerify !== undefined && verify) await verify(normalized.statementToVerify, `${field}.edits[0].after`);
-        let patched: string;
         try {
-          patched = applyMemoryPatch(target.fact, normalized ? [normalized.edit] : entry.edits, entry.supplement);
+          patched = applyMemoryPatchWithChanges(target.fact, normalized ? [normalized.edit] : entry.edits, entry.supplement);
         } catch (error) {
           if (!(error instanceof MemoryPatchEditError)) throw error;
           const fragment = error.editIndex === undefined ? ".edits" : `.edits[${error.editIndex}].before`;
           throw curationRejected([`${field}${fragment} ${error.message}`]);
         }
-        fact = validateCuratedFact(patched);
+        fact = validateCuratedFact(patched.text);
         supplied = validateMemorySources(recordedIn ? [recordedIn] : []);
       } else {
         const proposed = validateCuratedFact(entry.fact);
@@ -336,7 +339,13 @@ async function curateEntries(current: string, entries: readonly CuratedEntry[], 
       edits.set(id, { target, content });
       if (current.slice(target.start, target.end) !== content) {
         replaced += 1;
-        if (!changed) metadataOnlyUpdated += 1;
+        if (!changed) {
+          metadataOnlyUpdated += 1;
+        } else {
+          const kind = !patched ? "whole" : patched.edited && patched.appended ? "editedAndAppended"
+            : patched.edited ? "edited" : patched.appended ? "appended" : "reformatted";
+          changes[kind] = (changes[kind] ?? 0) + 1;
+        }
       }
       if (changed) replacedFact = true;
       if (normalizeFactForDedup(fact) !== normalizeFactForDedup(target.fact)) changedFacts.push(fact);
@@ -377,7 +386,9 @@ async function curateEntries(current: string, entries: readonly CuratedEntry[], 
     const heading = updated.insertionPoint === undefined ? `## Entries${eol}${eol}` : "";
     content = prefix + spacing + heading + additionsText.join(eol) + eol + (suffix ? eol + suffix : "");
   }
-  return { content, added: additionsText.length, replaced, removed, replacedFact, metadataOnlyUpdated };
+  const added = additionsText.length;
+  const changeSummary = describeCurationChanges({ ...changes, added, removed, metadata: metadataOnlyUpdated });
+  return { content, added, replaced, removed, replacedFact, metadataOnlyUpdated, changeSummary };
 }
 
 function overlapsCurationFact(instruction: string, entries: readonly CuratedEntry[]): boolean {

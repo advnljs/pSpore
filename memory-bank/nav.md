@@ -2,6 +2,8 @@
 
 ## 长期记忆、历史交付与停滞处理
 
+- `src/memory/curation-receipt.ts` 汇总全局记忆的实际编辑动作，供整理工具和桌面、终端的共享活动视图使用。
+
 - `docs/long-run-memory.md` 说明用户如何查看或更正记忆、找回旧答复，以及如何接续已停止的工作。
 - `src/memory/user-fact-source.ts` 核对用户原话，`src/memory/curated-memory-patch.ts` 处理已存条目的局部更正。
 - `src/sessions/session-evidence.ts` 和 `src/memory/session-checkpoint-tool.ts` 提供同一会话按角色检索、列目录及翻页。

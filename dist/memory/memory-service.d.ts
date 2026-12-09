@@ -50,6 +50,7 @@ export declare class MemoryService {
     }>;
     curate(expectedSha256: string, entries: readonly CuratedEntry[], recordedIn?: string, verifyFact?: CuratedFactVerifier, signal?: AbortSignal): Promise<{
         recordedIn?: string;
+        changeSummary?: string;
         metadataOnlyUpdated?: number;
         path: string;
         previousSha256: string;
@@ -60,6 +61,7 @@ export declare class MemoryService {
     }>;
     rememberFact(fact: string, sessionId: string, signal?: AbortSignal, verifyFact?: (fact: string) => string, confirmSource?: () => void): Promise<{
         recordedIn?: string;
+        changeSummary?: string;
         metadataOnlyUpdated?: number;
         path: string;
         previousSha256: string;
