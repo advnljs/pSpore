@@ -28,7 +28,7 @@ describe("memory service", () => {
     const call = (input: unknown) => append.execute("append-test", input, undefined, undefined, {} as never);
     await assert.rejects(call({ fact: 12 }), /Invalid memory_append parameters/);
     await assert.rejects(call({ fact: "Use the desktop build.", runId: false }), /Invalid memory_append parameters/);
-    const result = await call({ fact: "用户明确选择 Electron 43。", runId: "run-1" });
+    const result = await call({ fact: "用户明确选择\n Electron   43。", runId: "run-1" });
     const { path } = result.details as { path: string };
     assert.equal(path, join(root, "memory", "2026", "08", "09.md"));
     const content = await readFile(path, "utf8");
@@ -134,6 +134,46 @@ describe("memory service", () => {
       await assert.rejects(memory.rememberFact(different, "second-thread"), /similar fact has different text.*Read MEMORY\.md/);
       assert.equal(await readFile(path, "utf8"), saved);
     }
+  });
+
+  test("preserves literal curation corrections and accepts legacy wrapped facts", async () => {
+    const root = await workspace();
+    const path = join(root, "MEMORY.md");
+    await writeFile(path, "# Memory\n");
+    const loader = new PinnedContextLoader({ workspaceRoot: root, pinnedFiles: ["MEMORY.md"], maxPinnedTokens: 500 });
+    const memory = new MemoryService({ workspaceRoot: root, pinnedContext: loader });
+    const original = "Use `Schedules/Eastern Review.txt` for durable reports.";
+    const corrected = "Use `Schedules/Eastern  Review.txt` for durable reports.";
+    const first = await memory.rememberFact(original, "earlier");
+    const initial = await readFile(path, "utf8");
+    const entryId = initial.match(/pSpore-memory-entry:([a-f0-9]{64})/)?.[1];
+    assert.ok(entryId);
+    await assert.rejects(memory.rememberFact(corrected, "later"), /similar fact has different text/);
+    assert.equal(await readFile(path, "utf8"), initial);
+
+    const added = "File approved reports under `Drafts/Third\u00a0 Review.txt`.";
+    const source = ["session:later"];
+    const updated = await memory.curate(first.sha256, [
+      { operation: "replace", entryId, fact: corrected, sources: source },
+      { fact: added, sources: source },
+      { fact: "Keep archive copies\n  in plain text.", sources: source },
+      { fact: "Run review\twith the checklist.", sources: source },
+    ]);
+    assert.deepEqual([updated.added, updated.replaced], [3, 1]);
+    const stored = await readFile(path, "utf8");
+    assert.match(stored, new RegExp(`pSpore-memory-entry:${entryId}`));
+    const [view] = (await loader.load()).files;
+    assert.ok(view);
+    assert.ok(view.content.includes(corrected));
+    assert.ok(view.content.includes(added));
+    assert.ok(view.content.includes("Keep archive copies in plain text."));
+    assert.ok(view.content.includes("Run review with the checklist."));
+    assert.ok(!view.content.includes(original));
+    const retry = await memory.rememberFact(corrected, "later");
+    assert.deepEqual([retry.added, retry.sha256], [0, updated.sha256]);
+    await assert.rejects(memory.rememberFact(original, "later"), /similar fact has different text/);
+    await assert.rejects(memory.rememberFact("Keep reports\tin plain text.", "later"), /without control characters/);
+    assert.equal(await readFile(path, "utf8"), stored);
   });
 
   test("records the live session while preserving declared and earlier sources on correction", async () => {

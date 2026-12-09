@@ -9,7 +9,7 @@ import { atomicWriteFile } from "../storage/atomic.js";
 import { PinnedContextLoader } from "./context-loader.js";
 import { inspectMemory, type ManagedEntry, normalizeFactForDedup } from "./curated-memory.js";
 import { GLOBAL_MEMORY_FILE } from "./memory-paths.js";
-import { filterMemoryText } from "./memory-privacy.js";
+import { filterMemoryText, splitMemoryLines } from "./memory-privacy.js";
 
 export interface MemorySource {
   sessionId: string;
@@ -97,7 +97,7 @@ export class MemoryService {
 
   async rememberFact(fact: string, sessionId: string, signal?: AbortSignal) {
     validateSourceId(sessionId, "sessionId");
-    if (/[\r\n\u0085\u2028\u2029]/u.test(fact)) throw new Error("Supply one concise fact on a single line.");
+    if (splitMemoryLines(fact).length > 1) throw new Error("Supply one concise fact on a single line.");
     return this.#writeCurated([{ fact, sources: [`session:${sessionId}`] }], undefined, signal);
   }
 
@@ -152,7 +152,7 @@ function curateEntries(current: string, entries: readonly CuratedEntry[], single
   let removed = 0;
   for (const entry of entries) {
     if (entry.operation === undefined || entry.operation === "add") {
-      additions.push({ fact: validateFact(entry.fact, singleAddition), sources: validateMemorySources(entry.sources) });
+      additions.push({ fact: validateCuratedFact(entry.fact, singleAddition), sources: validateMemorySources(entry.sources) });
       continue;
     }
     if (entry.operation !== "replace" && entry.operation !== "remove") throw new Error("Unknown memory curation operation");
@@ -166,7 +166,7 @@ function curateEntries(current: string, entries: readonly CuratedEntry[], single
       edits.set(id, { target, content: "" });
       removed += 1;
     } else {
-      const fact = validateFact(entry.fact);
+      const fact = validateCuratedFact(entry.fact);
       const incoming = validateMemorySources(entry.sources);
       if (recordedIn && !entry.replaceSources && entry.fact.trim() === target.fact.trim() &&
         incoming.every((source) => source === recordedIn || target.sources.includes(source))) {
@@ -224,6 +224,12 @@ function curateEntries(current: string, entries: readonly CuratedEntry[], single
 
 function formatEntry(fact: string, sources: readonly string[], id: string, eol: string): string {
   return `- ${fact} _(sources: ${sources.map((source) => `\`${source}\``).join(", ")})_${eol}  <!-- pSpore-memory-entry:${id} -->`;
+}
+
+function validateCuratedFact(value: string, singleAddition = false): string {
+  // Revisioned writes historically accepted wrapped text and whitespace control characters by folding them.
+  const preserveLiteral = singleAddition || (splitMemoryLines(value).length === 1 && !/[\t\v\f]/u.test(value));
+  return validateFact(value, preserveLiteral);
 }
 
 function validateFact(value: string, preserveInternalSpacing = false): string {

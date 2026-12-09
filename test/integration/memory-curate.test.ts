@@ -54,9 +54,9 @@ test("Pi curates operation-specific entries from model arguments and new session
     const curate = (id: string, bytes: Buffer, entries: Record<string, unknown>[], expectedError?: RegExp) =>
       submit(id, { expectedSha256: sha256(bytes), entries }, expectedError);
 
-    const original = "Use the northern review schedule for durable reports.";
-    const supplemental = "Keep approved summaries in plain text.";
-    const corrected = "Use the eastern review schedule for durable reports.";
+    const original = "Use `Schedules/Eastern Review.txt` for durable reports.";
+    const supplemental = "Keep approved summaries in `Reports/Approved  Archive.txt`.";
+    const corrected = "Use `Schedules/Eastern  Review.txt` for durable reports.";
     const unusedId = "f".repeat(64);
     const added = await curate("initial-add", await rawMemory(), [
       { fact: original, sources: ["session:main"], entryId: "generated but irrelevant", replaceSources: { ignored: true } },
@@ -103,6 +103,14 @@ test("Pi curates operation-specific entries from model arguments and new session
     assert.ok(!current.includes(original));
     assert.ok(!current.includes("session:main") && !current.includes(added!.recordedIn!));
     assert.ok(current.includes(replaced!.recordedIn!));
+    const observer = await protocol.command<SessionView>("session.create", { title: "Read the corrected path" });
+    await protocol.command("session.prompt", { text: "Read the exact current reporting paths." }, { sessionId: observer.sessionId });
+    const correctedInheritance = await api.next();
+    const correctedRequest = JSON.stringify(api.requests.at(-1));
+    assert.ok(correctedRequest.includes(corrected) && correctedRequest.includes(supplemental));
+    assert.ok(!correctedRequest.includes(original));
+    await finish(correctedInheritance, "Inherited the corrected paths.", observer.sessionId);
+
     const same = await submit("same-correction", { expectedSha256: sha256(current), entries: [
       { operation: "replace", fact: corrected, sources: ["session:current", "run:correction"], entryId: marker },
     ] });
@@ -140,12 +148,12 @@ test("Pi curates operation-specific entries from model arguments and new session
     assert.ok(!final.includes(original) && !final.includes(corrected) && !final.includes(mistaken) && !final.includes("Unused extra fact."));
 
     const third = await protocol.command<SessionView>("session.create", { title: "Read the remaining durable entry" });
-    await protocol.command("session.prompt", { text: "Read the current file format preference." }, { sessionId: third.sessionId });
+    await protocol.command("session.prompt", { text: "Read the current archive path." }, { sessionId: third.sessionId });
     const finalInheritance = await api.next();
     const request = JSON.stringify(api.requests.at(-1));
     assert.ok(request.includes(supplemental) && request.includes(oneFact));
     assert.ok(!request.includes(original) && !request.includes(corrected));
-    await finish(finalInheritance, "Inherited the remaining format preference.", third.sessionId);
+    await finish(finalInheritance, "Inherited the remaining archive path.", third.sessionId);
     await protocol.close();
     client = undefined;
     await currentDaemon.stop();
