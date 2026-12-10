@@ -255,6 +255,9 @@ function validateSessionMetadata(value, path) {
     if (status !== "idle" && status !== "running" && status !== "failed")
         throw new Error(`${path}.status is invalid`);
     nonNegativeInteger(snapshot["messageCount"], `${path}.messageCount`);
+    if (snapshot["interruptedRequestCount"] !== undefined) {
+        nonNegativeInteger(snapshot["interruptedRequestCount"], `${path}.interruptedRequestCount`);
+    }
     if (snapshot["rootSession"] !== undefined) {
         const root = record(snapshot["rootSession"], `${path}.rootSession`);
         boundedString(root["title"], `${path}.rootSession.title`, 120);

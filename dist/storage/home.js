@@ -6,7 +6,7 @@ import { atomicWriteJson } from "./atomic.js";
 const WORKSPACE_TEMPLATES = {
     "AGENTS.md": "# Workspace Rules\n\nAdd workspace-specific operating rules here.\n",
     "SOUL.md": "# Agent Style\n\nBe clear, direct, and careful with side effects.\n",
-    "USER.md": "# User Preferences\n\nRecord explicit, durable user preferences here.\n",
+    "USER.md": "# User Background\n\nUser-maintained background and settings.\n",
     "MEMORY.md": "# Curated Memory\n\nOnly high-value, sourced long-term memory belongs here.\n",
     "TOOLS.md": "# Local Tools\n\nDocument trusted local tools and environment conventions here.\n",
     "BOOT.md": "# Startup Tasks\n\n",

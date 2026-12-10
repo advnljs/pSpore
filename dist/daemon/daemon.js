@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { createPsporeModelRuntime } from "../settings/managed-model-credentials.js";
+import { modelConfigurationIdentity } from "../memory/inline-literal-review.js";
 import { AgentManager } from "../agents/agent-manager.js";
 import { createAgentTools } from "../agents/agent-tools.js";
 import { AgentApplication } from "../application/agent-application.js";
@@ -15,6 +16,7 @@ import { KernelLoop } from "../kernel/loop.js";
 import { PinnedContextLoader } from "../memory/context-loader.js";
 import { MemoryService } from "../memory/memory-service.js";
 import { createMemoryTools } from "../memory/memory-tools.js";
+import { createSessionCheckpointTool } from "../memory/session-checkpoint-tool.js";
 import { SearchService } from "../memory/search-service.js";
 import { McpManager } from "../mcp/mcp-manager.js";
 import { createMcpTools } from "../mcp/mcp-tools.js";
@@ -192,11 +194,19 @@ export class PsporeDaemon {
                 sessionsRoot: paths.sessions,
                 cachePath: join(paths.cache, "index.json"),
             });
-            const memory = new MemoryService({ workspaceRoot: paths.workspace, clock, idFactory });
+            const pinnedContext = new PinnedContextLoader({
+                workspaceRoot: paths.workspace,
+                sessionsRoot: paths.sessions,
+                pinnedFiles: config.context.pinnedFiles,
+                maxPinnedTokens: config.context.maxPinnedTokens,
+            });
+            const memory = new MemoryService({ workspaceRoot: paths.workspace, pinnedContext, clock, idFactory });
             const articles = new ArticleStore(join(paths.workspace, "articles"));
             await articles.ready();
             const coreToolOptions = {
                 workspaceRoot: paths.workspace,
+                sessionsRoot: paths.sessions,
+                pinnedContext,
                 shell,
                 defaultShellTimeoutMs: config.shell.defaultTimeoutMs,
                 maxShellOutputBytes: config.shell.maxOutputBytes,
@@ -229,7 +239,16 @@ export class PsporeDaemon {
                         }),
                     })] : []),
                 ...createArticleTools(sessionId, articles, models),
-                ...createMemoryTools(sessionId, memory),
+                ...createMemoryTools(sessionId, memory, context?.recordingSession, context?.workingMemory, context?.offerInlineLiteralReview ? {
+                    offer: context.offerInlineLiteralReview,
+                    generation: (provider) => modelConfigurationIdentity(paths, provider),
+                    canRead: async () => (await policy.evaluate({
+                        sessionId, toolCallId: "inline-memory-review", toolName: "read", input: { path: join(paths.workspace, "MEMORY.md") },
+                    })).decision === "allow",
+                } : undefined),
+                ...(!context || context.workingMemory ? [
+                    createSessionCheckpointTool(context?.workingMemory, context?.evidence, context?.inspectInterrupted),
+                ] : []),
                 ...createNotificationTools(sessionId, notifications),
                 ...createAutomationTools(automationControl),
                 ...createAgentTools(sessionId, agentControl),
@@ -248,6 +267,10 @@ export class PsporeDaemon {
                     toolGate,
                     createTools: toolsFor,
                     validateToolCall: validateCoreToolCall,
+                    canRecallHistory: async (sessionId) => (await policy.evaluate({
+                        sessionId, toolCallId: "session-checkpoint-evidence", toolName: "session_checkpoint", input: { action: "recall" },
+                    })).decision === "allow",
+                    onWarning: logWarning,
                     createSkillPaths: () => extensions?.skillPaths() ?? [],
                     createSkills: () => extensions?.sessionSkills() ?? [],
                     autoCompaction: config.context.autoCompaction,
@@ -272,11 +295,9 @@ export class PsporeDaemon {
                     },
                 });
             };
-            const context = await new PinnedContextLoader({
-                workspaceRoot: paths.workspace,
-                pinnedFiles: config.context.pinnedFiles,
-                maxPinnedTokens: config.context.maxPinnedTokens,
-            }).load();
+            const loadContextFiles = () => pinnedContext.load();
+            // Keep startup validation even when there is no session to restore.
+            await loadContextFiles();
             const currentWorkspaceId = workspaceId(paths.workspace);
             const sessionCatalog = await SessionCatalog.open({
                 path: paths.sessionCatalog,
@@ -314,8 +335,8 @@ export class PsporeDaemon {
                             thinking: config.model.thinking,
                         }),
                     systemPrompt: coreToolSystemPrompt(),
-                    contextFiles: context.files,
                 },
+                loadContextFiles,
                 clock,
                 idFactory,
                 onError: (error) => void markDegraded(kernel, event, error),

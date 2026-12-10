@@ -3,11 +3,14 @@ import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { decodeUnicodeText } from "../documents/plain-text.js";
-import { localPathKey, matchesLocalPathGlob, readOnlyOpenFlags } from "../platform/local-filesystem.js";
+import { matchesLocalPathGlob, readOnlyOpenFlags } from "../platform/local-filesystem.js";
 import { atomicWriteJson } from "../storage/atomic.js";
 import { rankBm25 } from "./bm25.js";
+import { memoryFileKind, memoryPathMatcher } from "./memory-paths.js";
+import { filterMemoryText, MEMORY_REDACTION, splitMemoryLines } from "./memory-privacy.js";
 import { estimateTokens, tokenize } from "./tokenizer.js";
-const SEARCH_CACHE_VERSION = 2;
+// Cached chunks must be rebuilt when their text filtering policy changes.
+const SEARCH_CACHE_VERSION = 4;
 const SKIP_DIRECTORIES = new Set([
     ".git",
     "node_modules",
@@ -155,18 +158,22 @@ export class SearchService {
     }
     async #refresh(signal) {
         const previous = this.#cache ?? (await loadCache(this.#options.cachePath));
+        const classifyMemory = await memoryPathMatcher(this.#options);
         const candidates = await discoverCandidates(this.#options, signal);
         const files = {};
-        let changed = Object.keys(previous.files).length !== candidates.length;
+        const previousFiles = previous?.files ?? {};
+        let changed = !previous || Object.keys(previousFiles).length !== candidates.length;
         for (const candidate of candidates) {
             const file = await readBoundedTextFile(candidate.path, this.#options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES, signal);
             if (!file)
                 continue;
             const { content, metadata } = file;
             const contentSha256 = createHash("sha256").update(content).digest("hex");
-            const cached = previous.files[candidate.path];
+            const filtered = candidate.scope === "sessions" || classifyMemory(candidate.path, candidate.path, metadata) !== undefined;
+            const cached = previousFiles[candidate.path];
             if (cached &&
                 cached.scope === candidate.scope &&
+                cached.filtered === filtered &&
                 cached.size === metadata.size &&
                 cached.mtimeMs === metadata.mtimeMs &&
                 cached.contentSha256 === contentSha256) {
@@ -180,21 +187,22 @@ export class SearchService {
             const chunks = chunkDocument(candidate, decoded.text, contentSha256, metadata.mtimeMs, {
                 targetTokens: this.#options.chunkTargetTokens ?? 600,
                 overlapTokens: this.#options.chunkOverlapTokens ?? 80,
-            });
+            }, filtered);
             files[candidate.path] = {
                 path: candidate.path,
                 scope: candidate.scope,
                 size: metadata.size,
                 mtimeMs: metadata.mtimeMs,
                 contentSha256,
+                filtered,
                 chunks,
             };
         }
         const next = { version: SEARCH_CACHE_VERSION, files };
-        this.#cache = next;
-        if (changed || Object.keys(files).length !== Object.keys(previous.files).length || !(await cacheExists(this.#options.cachePath))) {
+        if (changed || Object.keys(files).length !== Object.keys(previousFiles).length || !(await cacheExists(this.#options.cachePath))) {
             await atomicWriteJson(this.#options.cachePath, next, 0o600);
         }
+        this.#cache = next;
     }
 }
 /** File/line exact matching for standalone tools on hosts without ripgrep. */
@@ -266,11 +274,8 @@ async function discoverCandidates(options, signal) {
     const found = new Map();
     for (const { root, defaultScope } of roots) {
         for await (const canonical of walkSearchFiles(root, root, signal)) {
-            const relativePath = relative(root, canonical).split(sep).join("/");
-            const memoryPath = localPathKey(relativePath);
-            const scope = defaultScope === "workspace" && (memoryPath === localPathKey("MEMORY.md") || memoryPath.startsWith("memory/"))
-                ? "memory"
-                : defaultScope;
+            const kind = memoryFileKind({ workspaceRoot: workspace }, canonical);
+            const scope = defaultScope === "workspace" && (kind === "curated" || kind === "history") ? "memory" : defaultScope;
             const existing = found.get(canonical);
             if (!existing || scopePriority(scope) < scopePriority(existing.scope))
                 found.set(canonical, { path: canonical, scope });
@@ -352,9 +357,13 @@ function fileUnavailable(error) {
 function hasSensitivePath(path) {
     return path.split(sep).some((part) => SENSITIVE_FILE.test(part) || [".ssh", ".gnupg"].includes(part.toLowerCase()));
 }
-function chunkDocument(candidate, text, contentSha256, mtimeMs, budget) {
+function chunkDocument(candidate, text, contentSha256, mtimeMs, budget, filtered) {
     const extension = extname(candidate.path).toLowerCase();
-    const units = extension === ".jsonl" ? jsonlUnits(text) : textUnits(text, extension === ".md");
+    const units = extension === ".jsonl"
+        ? jsonlUnits(text, filtered)
+        : textUnits(filtered
+            ? splitMemoryLines(filterMemoryText(text, { preserveLineNumbers: true })).map((line) => line === MEMORY_REDACTION ? "" : line)
+            : text.split(/\r?\n/), extension === ".md");
     const chunks = [];
     let current = [];
     let currentTokens = 0;
@@ -399,8 +408,7 @@ function chunkDocument(candidate, text, contentSha256, mtimeMs, budget) {
     flush();
     return chunks;
 }
-function textUnits(text, markdown) {
-    const lines = text.split(/\r?\n/);
+function textUnits(lines, markdown) {
     const units = [];
     let heading;
     let paragraph = [];
@@ -433,7 +441,7 @@ function textUnits(text, markdown) {
     flush();
     return units;
 }
-function jsonlUnits(text) {
+function jsonlUnits(text, filtered) {
     const lines = text.split("\n");
     const lastContentIndex = lines.findLastIndex((line) => Boolean(line?.trim()));
     const units = [];
@@ -451,8 +459,12 @@ function jsonlUnits(text) {
             throw new Error(`Malformed JSONL at line ${index + 1}`);
         }
         const rendered = renderJsonlEntry(value);
-        if (rendered)
-            units.push({ line: index + 1, heading: rendered.heading, text: rendered.text });
+        if (!rendered)
+            continue;
+        const message = filtered ? filterMemoryText(rendered.text) : rendered.text;
+        const heading = filtered ? filterMemoryText(rendered.heading) : rendered.heading;
+        if (message.trim())
+            units.push({ line: index + 1, ...(heading ? { heading } : {}), text: message });
     }
     return units;
 }
@@ -489,12 +501,10 @@ function makeSnippet(text, query, maxCharacters) {
 async function loadCache(path) {
     try {
         const value = JSON.parse(await readFile(path, "utf8"));
-        if (!isSearchCache(value))
-            return { version: SEARCH_CACHE_VERSION, files: {} };
-        return value;
+        return isSearchCache(value) ? value : undefined;
     }
     catch {
-        return { version: SEARCH_CACHE_VERSION, files: {} };
+        return undefined;
     }
 }
 async function cacheExists(path) {

@@ -10,6 +10,7 @@ import type {
   AgentRuntimePort,
   AgentSessionSpec,
   ArticleDraftView,
+  PinnedContextFiles,
   RootSessionMetadata,
   RuntimeEvent,
   SessionForkPoint,
@@ -49,6 +50,7 @@ export interface AgentApplicationOptions {
   notifications: Pick<NotificationService, "list">;
   sessionCatalog: SessionCatalog;
   sessionTemplate: Omit<AgentSessionSpec, "sessionId">;
+  loadContextFiles?: () => Promise<PinnedContextFiles>;
   modelConfigured: boolean;
   /**
    * The fixed tools every session is given. Supplied as a list rather than read
@@ -157,6 +159,7 @@ export class AgentApplication implements AgentSessionHost {
   readonly #notifications: Pick<NotificationService, "list">;
   readonly #sessionCatalog: SessionCatalog;
   readonly #sessionTemplate: Omit<AgentSessionSpec, "sessionId">;
+  readonly #loadContextFiles: AgentApplicationOptions["loadContextFiles"];
   readonly #modelConfigured: boolean;
   readonly #builtinTools: readonly BuiltinToolSummary[];
   readonly #onShutdownRequested: (() => void) | undefined;
@@ -186,6 +189,7 @@ export class AgentApplication implements AgentSessionHost {
     this.#notifications = options.notifications;
     this.#sessionCatalog = options.sessionCatalog;
     this.#sessionTemplate = options.sessionTemplate;
+    this.#loadContextFiles = options.loadContextFiles;
     this.#modelConfigured = options.modelConfigured;
     this.#builtinTools = options.builtinTools.map((tool) => ({
       name: tool.name,
@@ -205,9 +209,27 @@ export class AgentApplication implements AgentSessionHost {
         exactPayload(command.payload, [], command.type);
         return boundSnapshotTranscripts(this.#kernel.snapshot());
       case "session.snapshot": {
-        exactPayload(command.payload, [], command.type);
+        const payload = exactPayload(command.payload, ["interruptedOnly"], command.type);
+        const interruptedOnly = payload["interruptedOnly"];
+        if (interruptedOnly !== undefined && typeof interruptedOnly !== "boolean") throw new Error("payload.interruptedOnly must be boolean");
         const sessionId = requiredSessionId(command);
-        return this.#sessions.has(sessionId) ? this.#view(sessionId) : null;
+        if (!this.#sessions.has(sessionId)) return null;
+        const requests = await this.#runtime.interruptedRequests?.(sessionId) ?? [];
+        if (!this.#sessions.has(sessionId)) return null;
+        const view = interruptedOnly ? undefined : this.#view(sessionId);
+        return interruptedOnly ? { interruptedRequests: requests }
+          : requests.length ? { ...view, interruptedRequests: requests } : view;
+      }
+      case "session.interrupted.dismiss": {
+        const payload = exactPayload(command.payload, ["id"], command.type);
+        const id = nonEmptyString(payload["id"], "payload.id");
+        const sessionId = requiredSessionId(command);
+        return this.#serializeSession(sessionId, async () => {
+          this.#assertRootSession(sessionId);
+          const dismissed = await this.#runtime.dismissInterruptedRequest?.(sessionId, id) ?? false;
+          if (dismissed) await this.#publishSnapshot(this.#view(sessionId));
+          return { dismissed };
+        });
       }
       case "session.transcript": {
         // Broadcasts carry only a bounded tail, so scrolling back through a long
@@ -286,6 +308,16 @@ export class AgentApplication implements AgentSessionHost {
           if (this.#sessions.has(id)) await this.#publishSnapshot(this.#view(id));
         }
         return rootMetadata(record);
+      }
+      case "session.memory.init": {
+        exactPayload(command.payload, [], command.type);
+        const sessionId = requiredSessionId(command);
+        return this.#serializeSession(sessionId, async () => {
+          if (this.#deletingSessions.has(sessionId)) throw new CommandError("session_busy", `Session is being deleted: ${sessionId}`);
+          const directory = await this.#sessionCatalog.initializeNotes(sessionId);
+          if (!directory) throw new CommandError("session_not_found", `Session is not in the persistent catalog: ${sessionId}`);
+          return { directory };
+        });
       }
       case "session.delete": {
         exactPayload(command.payload, [], command.type);
@@ -368,13 +400,14 @@ export class AgentApplication implements AgentSessionHost {
         // A manual compaction holds this session's lock while the model writes
         // the summary. Stop has to reach it now, not after the summary it is
         // meant to cancel; the serialized abort below then finds nothing left.
-        if (this.#sessions.has(sessionId) && this.#runtime.snapshot(sessionId).compaction?.status === "running") {
-          await this.#runtime.abort(sessionId, reason);
+        if (this.#sessions.has(sessionId) && (this.#runtime.snapshot(sessionId).compaction?.status === "running"
+          || this.#runtime.isAdmittingPrompt?.(sessionId))) {
+          await this.#runtime.abort(sessionId, reason, true);
         }
         return this.#serializeSession(sessionId, async () => {
           this.#assertSession(sessionId);
           await this.#stopDependents(sessionId, reason);
-          await this.#runtime.abort(sessionId, reason);
+          await this.#runtime.abort(sessionId, reason, true);
           return { aborted: true };
         });
       }
@@ -848,8 +881,7 @@ export class AgentApplication implements AgentSessionHost {
     this.#assertModelConfigured();
     const runtime = await this.#readyRuntime();
     const handle = await runtime.create({
-      sessionId,
-      ...this.#sessionTemplate,
+      ...await this.#sessionSpec(sessionId),
       ...(cwd === undefined ? {} : { cwd }),
       ...(authorization === undefined ? {} : { authorization }),
       ...(forkFrom === undefined ? {} : { forkFrom }),
@@ -880,7 +912,7 @@ export class AgentApplication implements AgentSessionHost {
     }
     this.#assertModelConfigured();
     const runtime = await this.#readyRuntime();
-    const handle = await runtime.create({ sessionId, ...this.#sessionTemplate });
+    const handle = await runtime.create(await this.#sessionSpec(sessionId));
     let rootRegistered = false;
     try {
       const now = this.#clock().toISOString();
@@ -953,8 +985,7 @@ export class AgentApplication implements AgentSessionHost {
     this.#assertModelConfigured();
     const runtime = await this.#readyRuntime();
     await runtime.resume({
-      sessionId: record.id,
-      ...this.#sessionTemplate,
+      ...await this.#sessionSpec(record.id),
       cwd: record.cwd,
       sessionFile: record.sessionFile,
     });
@@ -970,6 +1001,16 @@ export class AgentApplication implements AgentSessionHost {
       await this.#runtime.dispose(record.id).catch(() => undefined);
       throw error;
     }
+  }
+
+  async #sessionSpec(sessionId: SessionId): Promise<AgentSessionSpec> {
+    const spec = { sessionId, ...this.#sessionTemplate };
+    if (this.#loadContextFiles) {
+      const { files, refreshMemory } = await this.#loadContextFiles();
+      spec.contextFiles = files;
+      if (refreshMemory) spec.refreshPinnedMemory = refreshMemory;
+    }
+    return spec;
   }
 
   get #runtime(): AgentRuntimePort {

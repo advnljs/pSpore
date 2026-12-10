@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { access, open, readFile, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { basename, isAbsolute, normalize, resolve } from "node:path";
+import { basename, isAbsolute, join, normalize, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -14,6 +14,8 @@ import { PROMPT_CORRELATION_CAPABILITY } from "../protocol/schema.js";
 import { resolvePsporeHome } from "../config/config.js";
 import { portableWindowsDesktop, serviceLaunchSpec } from "../service/service-launch.js";
 import { createUserService, runUserDaemon } from "../service/user-service.js";
+import { locateSessionMemorySource } from "../sessions/memory-source.js";
+import { SessionWorkingMemory } from "../sessions/working-memory.js";
 import {} from "../config/config.js";
 import { defaultModelFor, MODEL_APIS, PERMISSION_MODES, permissionModeSummary, PROVIDER_OPTIONS, THINKING_LEVELS, } from "../settings/llm-settings.js";
 import { MAX_SESSION_CONTEXT_WINDOW, MIN_SESSION_CONTEXT_WINDOW } from "../settings/compaction-settings.js";
@@ -1083,12 +1085,54 @@ async function printSessions(home) {
         await client.close();
     }
 }
+const SESSION_MEMORY_USAGE = "session usage: session memory ID [--init-notes]";
 const SESSION_USAGE = "session usage: session new [TITLE] | session rename ID TITLE | session pin ID | session unpin ID"
-    + " | session window ID TOKENS|model | session delete ID";
+    + " | session window ID TOKENS|model | session memory ID [--init-notes] | session source REF"
+    + " | session interrupted ID | session dismiss ID REQUEST_ID | session delete ID";
 async function runSessionCommand(home, args) {
     const [action, sessionId] = args;
     if (action === "new")
         return createSession(home, args.slice(1).join(" ").trim());
+    if (action === "interrupted" || action === "dismiss") {
+        const receipt = args[2];
+        if (!sessionId || (action === "interrupted" ? args.length !== 2 : args.length !== 3 || !receipt))
+            throw new CliError(SESSION_USAGE);
+        const client = await connectFromEndpoint(home, `session-${action}`);
+        try {
+            if (action === "dismiss") {
+                const { dismissed } = await client.command("session.interrupted.dismiss", { id: receipt }, { sessionId });
+                if (!dismissed)
+                    throw new CliError("Interrupted request was not found in this session.");
+                return 0;
+            }
+            const detail = await client.command("session.snapshot", { interruptedOnly: true }, { sessionId });
+            if (!detail)
+                throw new CliError("Session was not found.");
+            for (const entry of detail.interruptedRequests ?? []) {
+                const text = entry.preview ?? "Text unavailable. Provide the request again if needed.";
+                process.stdout.write(`${entry.id}\t${entry.receivedAt}\tReceived; execution unconfirmed\n${text}\n`);
+            }
+            return 0;
+        }
+        finally {
+            await client.close();
+        }
+    }
+    if (action === "memory") {
+        const initialize = args.length === 3 && args[2] === "--init-notes";
+        if (!sessionId || (args.length !== 2 && !initialize))
+            throw new CliError(SESSION_MEMORY_USAGE);
+        return printSessionMemory(home, sessionId, initialize);
+    }
+    if (action === "source") {
+        if (!sessionId || args.length !== 2)
+            throw new CliError("session usage: session source REF");
+        const source = await locateSessionMemorySource(psporePaths(home).sessions, sessionId);
+        if (!source)
+            throw new CliError("No stored recording matches this memory source.");
+        process.stdout.write(`${JSON.stringify(source, null, 2)}\n`);
+        return 0;
+    }
     if (action === "delete") {
         if (!sessionId || args.length !== 2)
             throw new CliError("session usage: session delete ID");
@@ -1129,6 +1173,36 @@ async function runSessionCommand(home, args) {
         }
     }
     throw new CliError(SESSION_USAGE);
+}
+async function printSessionMemory(home, sessionId, initialize) {
+    const client = await connectFromEndpoint(home, "session-memory");
+    try {
+        const config = await loadConfig(home);
+        const paths = psporePaths(home, config.runtime.workspace);
+        let directory;
+        if (initialize) {
+            ({ directory } = await client.command("session.memory.init", {}, { sessionId }));
+        }
+        else {
+            const status = await client.command("status.get", {});
+            const session = status.sessions[sessionId];
+            if (!session?.rootSession || !session.sessionFile)
+                throw new CliError(`No persistent root session found with ID ${JSON.stringify(sessionId)}`);
+            ({ directory } = await SessionWorkingMemory.forTranscript(session.sessionFile, paths.sessions));
+        }
+        process.stdout.write(`${JSON.stringify({
+            sessionId,
+            directory,
+            checkpoint: join(directory, "checkpoint.md"),
+            progress: join(directory, "progress.md"),
+            notes: join(directory, "notes.md"),
+            globalMemory: join(paths.workspace, "MEMORY.md"),
+        }, null, 2)}\n`);
+        return 0;
+    }
+    finally {
+        await client.close();
+    }
 }
 async function createSession(home, title) {
     const client = await connectFromEndpoint(home, "session-new");
@@ -1403,7 +1477,7 @@ function helpText() {
     const windows = process.platform === "win32";
     const platform = windows ? "Windows" : "Linux";
     const install = windows ? "Register and start the current user's sign-in task" : "Install, enable, and start the systemd user service";
-    return `pSpore ${PSPORE_VERSION} — ${platform} local agent core\n\nUsage: ${resolveInvokedName(process.argv[1])} [--home PATH] <command>\n\nCommands:\n  setup            Guided model setup (provider, model, thinking, API key, cookie)\n  init             Initialize private config/workspace/state directories\n  service install  ${install}\n  service enable   Enable the per-user service and start the Agent\n  service start    Start the shared background Agent\n  service status   Show service status and startup behavior\n  service logs     Show recent background Agent logs\n  service restart  Restart the full background service\n  service stop     Stop the shared background Agent\n  service uninstall  Remove the local service registration\n  daemon           Run the Agent in the foreground for diagnostics\n  tui              Open the reconnecting terminal shell; service stays running after exit\n  desktop          Open the secure Electron 43 shell\n  config wizard    Same guided setup as the setup command\n  config show      Show model settings without exposing the API key or cookie\n  config set ...   Configure DeepSeek, OpenAI, or a custom OpenAI endpoint\n  config permissions MODE\n                   Set the approval policy: ask_risky | ask_all | allow_all (bypass) | deny\n  config compact on|off [RESERVE] [KEEP] [TRIGGER]\n                   Configure automatic context compaction thresholds\n  config indexing ...\n                   show | on | off | add DIR | remove DIR | interval MINUTES | ext a,b,c\n  config key       Read an API key from hidden TTY input or stdin\n  config clear-key Remove the current provider's managed API key\n  config cookie    Read an LLM proxy Cookie header from hidden TTY input or stdin\n  config clear-cookie Remove the current provider's managed Cookie header\n  config header NAME\n                   Add or replace one custom request header; the value is read securely\n  config clear-header NAME\n                   Remove one custom request header and its stored value\n  sessions         List persistent root sessions\n  session new [TITLE]\n                   Create a persistent root session\n  session rename ID TITLE\n                   Rename a root session\n  session pin|unpin ID\n                   Pin or unpin a root session\n  session window ID TOKENS|model\n                   Cap a root session's context window, or follow the model again\n  session delete ID\n                   Delete a root session and its stored transcript\n  prompt [--session ID] TEXT\n                   Send normally; if busy, continue queuing and wait\n  jobs             List loaded cron jobs\n  runs             List durable automation runs\n  notifications    List durable local notifications\n  agents           List child agents and their current status\n  agent spawn TEXT Spawn a bounded shared-read child agent\n  agent send ID TEXT\n                   Send a queued message to a child agent\n  agent join ID... Wait for one or more child agents\n  agent cancel ID  Cancel a child agent and its descendants\n  mcp list         List configured MCP health without connecting\n  mcp tools        List schemas activated in this service process\n  mcp discover ID  Lazily connect and activate one trusted server\n  mcp ping ID      Check one trusted MCP server connection\n  resources        List trusted skills and host plugins\n  skills           List installed, bundled, and workspace skills, and why any is not loaded\n  plugins          List trusted host plugins and activation state\n  resource inspect PATH\n                   Inspect one directory under workspace/staging without executing it\n  resource install PATH SHA256\n                   Trust and install only the exact inspected content digest\n  resource disable KIND NAME SHA256\n                   Revoke trust without deleting installed content\n  schedule put FILE\n                   Atomically create/update a cron job from JSON\n  run JOB_ID       Trigger one job now and wait for completion\n  cancel RUN_ID    Cancel a queued or active run\n  status           Show service and session status\n  doctor           Check Node, config, model, shell, search, resource trust, MCP, and service\n  version          Print pinned runtime versions\n  help             Show this help\n`;
+    return `pSpore ${PSPORE_VERSION} — ${platform} local agent core\n\nUsage: ${resolveInvokedName(process.argv[1])} [--home PATH] <command>\n\nCommands:\n  setup            Guided model setup (provider, model, thinking, API key, cookie)\n  init             Initialize private config/workspace/state directories\n  service install  ${install}\n  service enable   Enable the per-user service and start the Agent\n  service start    Start the shared background Agent\n  service status   Show service status and startup behavior\n  service logs     Show recent background Agent logs\n  service restart  Restart the full background service\n  service stop     Stop the shared background Agent\n  service uninstall  Remove the local service registration\n  daemon           Run the Agent in the foreground for diagnostics\n  tui              Open the reconnecting terminal shell; service stays running after exit\n  desktop          Open the secure Electron 43 shell\n  config wizard    Same guided setup as the setup command\n  config show      Show model settings without exposing the API key or cookie\n  config set ...   Configure DeepSeek, OpenAI, or a custom OpenAI endpoint\n  config permissions MODE\n                   Set the approval policy: ask_risky | ask_all | allow_all (bypass) | deny\n  config compact on|off [RESERVE] [KEEP] [TRIGGER]\n                   Configure automatic context compaction thresholds\n  config indexing ...\n                   show | on | off | add DIR | remove DIR | interval MINUTES | ext a,b,c\n  config key       Read an API key from hidden TTY input or stdin\n  config clear-key Remove the current provider's managed API key\n  config cookie    Read an LLM proxy Cookie header from hidden TTY input or stdin\n  config clear-cookie Remove the current provider's managed Cookie header\n  config header NAME\n                   Add or replace one custom request header; the value is read securely\n  config clear-header NAME\n                   Remove one custom request header and its stored value\n  sessions         List persistent root sessions\n  session new [TITLE]\n                   Create a persistent root session\n  session rename ID TITLE\n                   Rename a root session\n  session pin|unpin ID\n                   Pin or unpin a root session\n  session window ID TOKENS|model\n                   Cap a root session's context window, or follow the model again\n  session memory ID [--init-notes]\n                   Locate memory files. Add --init-notes to create missing editable notes\n  session interrupted ID\n                   Review received requests with unconfirmed execution\n  session dismiss ID REQUEST_ID\n                   Withdraw one interrupted request\n  session source REF\n                   Locate a recorded memory source by transcript and line\n  session delete ID\n                   Delete a root session and its stored transcript and memory\n  prompt [--session ID] TEXT\n                   Send normally; if busy, continue queuing and wait\n  jobs             List loaded cron jobs\n  runs             List durable automation runs\n  notifications    List durable local notifications\n  agents           List child agents and their current status\n  agent spawn TEXT Spawn a bounded shared-read child agent\n  agent send ID TEXT\n                   Send a queued message to a child agent\n  agent join ID... Wait for one or more child agents\n  agent cancel ID  Cancel a child agent and its descendants\n  mcp list         List configured MCP health without connecting\n  mcp tools        List schemas activated in this service process\n  mcp discover ID  Lazily connect and activate one trusted server\n  mcp ping ID      Check one trusted MCP server connection\n  resources        List trusted skills and host plugins\n  skills           List installed, bundled, and workspace skills, and why any is not loaded\n  plugins          List trusted host plugins and activation state\n  resource inspect PATH\n                   Inspect one directory under workspace/staging without executing it\n  resource install PATH SHA256\n                   Trust and install only the exact inspected content digest\n  resource disable KIND NAME SHA256\n                   Revoke trust without deleting installed content\n  schedule put FILE\n                   Atomically create/update a cron job from JSON\n  run JOB_ID       Trigger one job now and wait for completion\n  cancel RUN_ID    Cancel a queued or active run\n  status           Show service and session status\n  doctor           Check Node, config, model, shell, search, resource trust, MCP, and service\n  version          Print pinned runtime versions\n  help             Show this help\n`;
 }
 class CliError extends Error {
     constructor(message) {

@@ -1,5 +1,11 @@
 import { constants } from "node:fs";
-import { posix, sep, win32 } from "node:path";
+import { realpath } from "node:fs/promises";
+import { basename, dirname, join, posix, sep, win32 } from "node:path";
+
+/** Atomic replacement follows parent-directory links and replaces the leaf entry. */
+export async function atomicWriteTarget(absolutePath: string): Promise<string> {
+  return join(await realpath(dirname(absolutePath)), basename(absolutePath));
+}
 
 /** Preserve case on POSIX hosts and share file keys across Windows case aliases. */
 export function localPathKey(path: string, platform = process.platform): string {

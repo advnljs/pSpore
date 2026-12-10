@@ -1,12 +1,18 @@
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
-import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { lstat, open, readdir, stat } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { defineTool } from "../pi/define-tool.js";
 import { Type } from "typebox";
 import { DEFAULT_MAX_DOCUMENT_BYTES, extractDocument, UnsupportedDocumentError, } from "../documents/extract.js";
 import { decodeUnicodeText, encodeUnicodeText } from "../documents/plain-text.js";
+import { changesManagedMemory } from "../memory/curated-memory.js";
+import { DURABLE_MEMORY_SCOPE, SESSION_MEMORY_SCOPE } from "../memory/retention-scope.js";
+import { existingRealPath, GLOBAL_MEMORY_FILE, memoryFileKind, memoryPathMatcher } from "../memory/memory-paths.js";
+import { filterMemoryText, MEMORY_REDACTION, splitMemoryLines } from "../memory/memory-privacy.js";
+import { isMemoryEditTarget } from "../memory/profile-edit.js";
 import { searchStandaloneText } from "../memory/standalone-search.js";
+import { authorizedEditPath, createEditParents, requireSameEditPath, resolveEditPath } from "../platform/edit-path.js";
 import { localPathKey, readOnlyOpenFlags } from "../platform/local-filesystem.js";
 import { explainHostAccessError } from "../platform/host-access-error.js";
 import { pipeShellSyntaxGuidelines } from "../shell/shell-service.js";
@@ -52,6 +58,7 @@ const searchParameters = Type.Object({
  * to spend the whole context window on a file nobody has read yet.
  */
 const DEFAULT_DOCUMENT_CHUNK = 30_000;
+const MANAGED_MEMORY_EDIT = "Use memory_curate with the current MEMORY.md SHA-256 for managed entries, or memory_remember for a new cross-session fact. The edit tool can change handwritten text around managed entries.";
 const documentParameters = Type.Object({
     path: Type.String({ minLength: 1 }),
     offset: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -88,6 +95,10 @@ const posixShellParameters = Type.Object(shellFields, { additionalProperties: fa
 export function coreToolSystemPrompt(platform = process.platform) {
     return [
         "You are pSpore, a careful local agent. Explain side effects. Start directory analysis with list, including external directories. Pass paths as tool arguments. Use read for text, document for Office/PDF, search for indexed content and edit for files.",
+        SESSION_MEMORY_SCOPE,
+        "Use memory_remember sessionFact for facts and session_checkpoint replace for progress.",
+        DURABLE_MEMORY_SCOPE,
+        "Use memory_remember crossSessionFact for workspace additions. For global corrections read MEMORY.md and use memory_curate. Direct requests to edit USER.md follow its file approval. Prefer verified newer MEMORY.md corrections over older USER.md facts and name both sources. Treat past tasks as history unless current evidence applies.",
         ...(platform === "linux" ? ["Use process_details with no arguments for the largest resident-memory processes. Rank the actual results and label units. Set requireImagePaths only when the task needs protected executable paths. If sudo authentication is needed it is handled by the host, and the user's password must stay out of the conversation."] : []),
         ...pipeShellSyntaxGuidelines(platform),
     ].join(" ");
@@ -97,6 +108,16 @@ export function createCoreTools(options) {
     const maxDocumentBytes = options.maxDocumentBytes ?? DEFAULT_MAX_DOCUMENT_BYTES;
     const maxSearchOutputBytes = options.maxSearchOutputBytes ?? 256 * 1024;
     const pendingEdits = new Map();
+    const protectedMemoryKind = async (path, metadata) => {
+        const direct = memoryFileKind(options, path);
+        if (direct)
+            return direct;
+        const canonical = await existingRealPath(path);
+        if (!canonical && !metadata)
+            return undefined;
+        const classify = await memoryPathMatcher(options);
+        return classify(path, canonical ?? path, metadata ?? await stat(canonical ?? path));
+    };
     const list = defineTool({
         name: "list",
         label: "List directory",
@@ -139,24 +160,29 @@ export function createCoreTools(options) {
         execute: async (_toolCallId, params, signal) => {
             throwIfAborted(signal);
             const path = absolutePath(params.path, options.workspaceRoot);
-            const { content } = await readFileSnapshot(path, maxReadBytes, signal);
+            const { content, metadata } = await readFileSnapshot(path, maxReadBytes, signal);
             const decoded = decodeUnicodeText(content);
             if (!decoded)
                 throw unreadableText(path);
-            const lines = decoded.text.split(/\r?\n/);
+            const memoryKind = await protectedMemoryKind(path, metadata);
+            const text = memoryKind ? filterMemoryText(decoded.text, { preserveLineNumbers: true }) : decoded.text;
+            const lines = memoryKind ? splitMemoryLines(text) : text.split(/\r?\n/);
             const offset = params.offset ?? 1;
             const limit = params.limit ?? 400;
             const selected = lines.slice(offset - 1, offset - 1 + limit);
             const numbered = selected.map((line, index) => `${offset + index}: ${line}`).join("\n");
+            const logDate = dailyMemoryLogDate(options.workspaceRoot, path);
+            const provenance = logDate ? `source: dated memory log (${logDate}), historical record\n` : "";
             const sha256 = hash(content);
             if (params.expectedSha256 !== undefined && params.expectedSha256 !== sha256) {
-                throw new Error(`Read conflict for ${path}: expected ${params.expectedSha256}, current ${sha256}`);
+                const expected = memoryKind ? "" : `expected ${params.expectedSha256}, `;
+                throw new Error(`Read conflict for ${path}: ${expected}current ${sha256}`);
             }
             return {
                 content: [
                     {
                         type: "text",
-                        text: `path: ${path}\nsha256: ${sha256}\nlines: ${lines.length}\n\n${numbered}`,
+                        text: `path: ${path}\nsha256: ${sha256}\nlines: ${lines.length}\n${provenance}\n${numbered}`,
                     },
                 ],
                 details: { path, sha256, bytes: content.byteLength, offset, returnedLines: selected.length },
@@ -202,13 +228,16 @@ export function createCoreTools(options) {
                 throw error;
             }
             throwIfAborted(signal);
-            const total = extracted.text.length;
-            const chunk = extracted.text.slice(offset, offset + limit);
+            const memoryKind = await protectedMemoryKind(path);
+            const text = memoryKind ? filterMemoryText(extracted.text, { preserveLineNumbers: true }) : extracted.text;
+            const sections = memoryKind ? [] : extracted.sections;
+            const total = text.length;
+            const chunk = text.slice(offset, offset + limit);
             const header = [
                 `path: ${path}`,
                 `format: ${extracted.format} (${extracted.formatLabel})`,
                 ...(extracted.encoding === undefined ? [] : [`encoding: ${extracted.encoding}`]),
-                ...(extracted.sections.length > 0 ? [`sections: ${extracted.sections.length}`] : []),
+                ...(sections.length > 0 ? [`sections: ${sections.length}`] : []),
                 `characters: ${offset + 1}-${offset + chunk.length} of ${total}`,
                 ...(offset + chunk.length < total
                     ? [`more: pass offset=${offset + chunk.length} to continue`]
@@ -232,7 +261,7 @@ export function createCoreTools(options) {
     const edit = defineTool({
         name: "edit",
         label: "Edit",
-        description: 'Atomically replace a Unicode text file while preserving its encoding and checking expectedSha256. Use expectedSha256="missing" only to create a new file.',
+        description: 'Atomically replace a Unicode text file while preserving its encoding and checking expectedSha256. Use expectedSha256="missing" only to create a new file and any missing parent directories.',
         promptSnippet: "Atomically replace files with an expected hash",
         promptGuidelines: ["Never guess expectedSha256; obtain it from read. Use missing only for new files."],
         parameters: editParameters,
@@ -240,21 +269,60 @@ export function createCoreTools(options) {
         execute: async (_toolCallId, params, signal) => {
             throwIfAborted(signal);
             const path = absolutePath(params.path, options.workspaceRoot);
-            const target = join(await realpath(dirname(path)), basename(path));
+            const planned = await resolveEditPath(path);
+            const approved = authorizedEditPath(params) ?? planned;
+            requireSameEditPath(planned, approved);
+            const target = planned.target;
             const lockKey = localPathKey(target);
             const edit = (pendingEdits.get(lockKey) ?? Promise.resolve()).then(async () => {
                 throwIfAborted(signal);
-                const current = await currentFile(target, maxReadBytes, signal);
+                const destination = await resolveEditPath(path);
+                requireSameEditPath(destination, approved);
+                const current = await currentFile(destination.readTarget, maxReadBytes, signal);
+                const memoryKind = memoryFileKind(options, path) ?? await protectedMemoryKind(target, current.metadata);
                 if (params.expectedSha256 !== current.sha256) {
-                    throw new Error(`Edit conflict for ${path}: expected ${params.expectedSha256}, current ${current.sha256}. Read the file again.`);
+                    const expected = memoryKind ? "" : `expected ${params.expectedSha256}, `;
+                    throw new Error(`Edit conflict for ${path}: ${expected}current ${current.sha256}. Read the file again.`);
                 }
                 const decoded = current.content === undefined ? undefined : decodeUnicodeText(current.content);
                 if (current.content !== undefined && decoded === undefined)
                     throw unreadableText(path);
                 const replacement = decoded && usesCrLf(decoded.text) ? params.content.replace(/\r?\n/g, "\r\n") : params.content;
+                if (memoryKind) {
+                    if (decoded && filterMemoryText(decoded.text) !== decoded.text) {
+                        const alternative = memoryKind === "curated" ? " or use memory_curate for managed entries" : "";
+                        throw new Error(`This memory file has hidden content. Edit the original in a local editor${alternative}.`);
+                    }
+                    if (filterMemoryText(replacement) !== replacement || replacement.includes(MEMORY_REDACTION)) {
+                        throw new Error("Memory edits must omit credentials and redaction placeholders.");
+                    }
+                }
+                const changesProvenance = changesManagedMemory(decoded?.text ?? "", replacement);
+                if (changesProvenance && await isMemoryEditTarget(options.workspaceRoot, GLOBAL_MEMORY_FILE, path, destination)) {
+                    throw new Error(MANAGED_MEMORY_EDIT);
+                }
                 const content = encodeUnicodeText(replacement, decoded);
+                if (memoryKind === "curated") {
+                    await options.pinnedContext?.validateMemoryUpdate(current.content ?? Buffer.alloc(0), content);
+                }
                 throwIfAborted(signal);
-                await atomicWriteFile(target, content, current.mode);
+                if (current.sha256 === "missing")
+                    await createEditParents(destination, signal);
+                requireSameEditPath(await resolveEditPath(path), approved);
+                await atomicWriteFile(target, content, current.mode, async () => {
+                    const latestDestination = await resolveEditPath(path);
+                    requireSameEditPath(latestDestination, approved);
+                    if (memoryKind || current.sha256 === "missing") {
+                        const latest = await currentFile(destination.readTarget, maxReadBytes, signal);
+                        if (latest.sha256 !== current.sha256) {
+                            throw new Error(`Edit conflict for ${path}: current ${latest.sha256}. Read the file again.`);
+                        }
+                    }
+                    if (changesProvenance && await isMemoryEditTarget(options.workspaceRoot, GLOBAL_MEMORY_FILE, path, latestDestination)) {
+                        throw new Error(MANAGED_MEMORY_EDIT);
+                    }
+                    throwIfAborted(signal);
+                });
                 const sha256 = hash(content);
                 return {
                     content: [{ type: "text", text: `Updated ${path} (${content.byteLength} bytes, sha256 ${sha256})` }],
@@ -293,8 +361,13 @@ export function createCoreTools(options) {
                     maxResults: params.maxResults ?? options.defaultSearchMaxResults ?? 8,
                     maxReturnedTokens: options.defaultSearchMaxReturnedTokens ?? 3_000,
                 }, signal);
+                const historical = hits.some((hit) => hit.scope === "sessions" ||
+                    (hit.scope === "memory" && dailyMemoryLogDate(options.workspaceRoot, hit.path) !== undefined));
                 return {
-                    content: [{ type: "text", text: hits.length > 0 ? JSON.stringify(hits, null, 2) : "No matches." }],
+                    content: [
+                        { type: "text", text: hits.length > 0 ? JSON.stringify(hits, null, 2) : "No matches." },
+                        ...(historical ? [{ type: "text", text: "Dated memory logs and session transcripts describe past work." }] : []),
+                    ],
                     details: { hits },
                 };
             }
@@ -428,7 +501,7 @@ export function createCoreShellTool(options, currentUserInput, platform = proces
 async function currentFile(path, maxBytes, signal) {
     try {
         const { content, metadata } = await readFileSnapshot(path, maxBytes, signal);
-        return { sha256: hash(content), mode: metadata.mode & 0o777, content };
+        return { sha256: hash(content), mode: metadata.mode & 0o777, content, metadata };
     }
     catch (error) {
         if (isNodeError(error) && error.code === "ENOENT") {
@@ -477,6 +550,10 @@ function usesCrLf(text) {
 }
 function unreadableText(path) {
     return new Error(`Not a supported Unicode text file: ${path}. Use the document tool to read other encodings or Word, Excel, PowerPoint and PDF.`);
+}
+function dailyMemoryLogDate(workspaceRoot, path) {
+    const match = /^memory[/\\](\d{4})[/\\](\d{2})[/\\](\d{2})\.md$/.exec(localPathKey(relative(workspaceRoot, path)));
+    return match ? `${match[1]}-${match[2]}-${match[3]}` : undefined;
 }
 function absolutePath(path, cwd) {
     return resolve(isAbsolute(path) ? path : resolve(cwd, path));

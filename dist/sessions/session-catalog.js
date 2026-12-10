@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { MAX_SESSION_CONTEXT_WINDOW, MIN_SESSION_CONTEXT_WINDOW } from "../settings/compaction-settings.js";
 import { atomicWriteJson } from "../storage/atomic.js";
 import { resolveSessionFile } from "./session-file.js";
+import { SessionWorkingMemory } from "./working-memory.js";
 export class SessionCatalog {
     #path;
     #sessionsRoot;
@@ -50,12 +51,17 @@ export class SessionCatalog {
             createdAt: now,
             updatedAt: now,
         };
-        await this.#mutate((next) => {
+        await this.#mutate(async (next) => {
             if (next.has(id))
                 throw new Error(`Root session already exists: ${id}`);
+            await this.#initializeNotes(sessionFile);
             next.set(id, record);
         });
         return structuredClone(record);
+    }
+    async initializeNotes(id) {
+        const record = this.#records.get(id);
+        return record ? this.#initializeNotes(record.sessionFile) : undefined;
     }
     /**
      * Forgets a root session and deletes the transcript it owns.
@@ -78,6 +84,8 @@ export class SessionCatalog {
             const path = await this.resolveTranscript(record.sessionFile);
             await rm(path, { force: true });
             transcriptRemoved = true;
+            const memory = await SessionWorkingMemory.forTranscript(path, this.#sessionsRoot);
+            await memory.remove();
         }
         catch {
             // The record is gone either way; an unreachable or out-of-root transcript
@@ -91,6 +99,8 @@ export class SessionCatalog {
         if (target !== path || [...this.#records.values()].some((record) => record.sessionFile === path)) {
             throw new Error("Child task transcript no longer matches its recorded path");
         }
+        const memory = await SessionWorkingMemory.forTranscript(target, this.#sessionsRoot, true);
+        await memory.remove();
         await rm(path, { force: true });
     }
     async touch(id, options = {}) {
@@ -214,10 +224,15 @@ export class SessionCatalog {
     async resolveTranscript(path) {
         return resolveSessionFile(path, { root: this.#sessionsRoot, allowMissing: true });
     }
+    async #initializeNotes(sessionFile) {
+        const memory = await SessionWorkingMemory.forTranscript(sessionFile, this.#sessionsRoot);
+        await memory.initializeNotes();
+        return memory.directory;
+    }
     #mutate(operation) {
         const task = this.#tail.then(async () => {
             const next = new Map([...this.#records].map(([id, record]) => [id, structuredClone(record)]));
-            if (operation(next) === false)
+            if (await operation(next) === false)
                 return;
             await this.#write(next);
             this.#records = next;

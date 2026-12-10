@@ -25,6 +25,7 @@ export declare class SessionCatalog {
         cwd: string;
         title?: string;
     }): Promise<RootSessionRecord>;
+    initializeNotes(id: string): Promise<string | undefined>;
     /**
      * Forgets a root session and deletes the transcript it owns.
      *

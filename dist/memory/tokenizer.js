@@ -1,5 +1,6 @@
 const WORD_PATTERN = /[\p{L}\p{N}_]+/gu;
 const HAN_PATTERN = /\p{Script=Han}/u;
+let chineseWordSegmenter;
 export function tokenize(text, options = {}) {
     const normalized = text.normalize("NFKC").toLocaleLowerCase("und");
     const tokens = [];
@@ -9,7 +10,7 @@ export function tokenize(text, options = {}) {
             tokens.push(value);
             continue;
         }
-        tokens.push(...tokenizeCjk(value, options.forceCjkBigramFallback ?? false));
+        appendCjkTokens(tokens, value, options.forceCjkBigramFallback ?? false);
     }
     return tokens;
 }
@@ -24,19 +25,26 @@ export function estimateTokens(text) {
     }
     return Math.max(1, cjk + Math.ceil(other / 4));
 }
-function tokenizeCjk(value, forceFallback) {
+function appendCjkTokens(tokens, value, forceFallback) {
+    const start = tokens.length;
     if (!forceFallback && typeof Intl.Segmenter === "function") {
-        const segments = new Intl.Segmenter("zh", { granularity: "word" }).segment(value);
-        const words = [...segments]
-            .filter((segment) => segment.isWordLike)
-            .map((segment) => segment.segment)
-            .filter(Boolean);
-        if (words.length > 0)
-            return words;
+        chineseWordSegmenter ??= new Intl.Segmenter("zh", { granularity: "word" });
+        for (const { isWordLike, segment } of chineseWordSegmenter.segment(value)) {
+            if (isWordLike && segment)
+                tokens.push(segment);
+        }
+        if (tokens.length > start)
+            return;
     }
-    const characters = [...value].filter((character) => HAN_PATTERN.test(character));
-    if (characters.length <= 1)
-        return characters;
-    return characters.slice(0, -1).map((character, index) => `${character}${characters[index + 1] ?? ""}`);
+    let previousHan;
+    for (const character of value) {
+        if (!HAN_PATTERN.test(character))
+            continue;
+        if (previousHan)
+            tokens.push(previousHan + character);
+        previousHan = character;
+    }
+    if (previousHan && tokens.length === start)
+        tokens.push(previousHan);
 }
 //# sourceMappingURL=tokenizer.js.map

@@ -156,6 +156,8 @@ export type DesktopCommand =
   | { action: "session.context-window"; sessionId: string; tokens: number | null }
   | { action: "session.delete"; sessionId: string }
   | { action: "session.transcript"; sessionId: string; from?: number; limit?: number }
+  | { action: "session.interrupted"; sessionId: string }
+  | { action: "session.interrupted.dismiss"; sessionId: string; id: string }
   | { action: "session.message"; sessionId: string; id?: string; index?: number; offset?: number; limit?: number }
   | { action: "queue.send-now"; sessionId: string; index: number }
   | { action: "queue.cancel"; sessionId: string; mode: "steering" | "followUp"; index: number; revision: number }
@@ -271,8 +273,12 @@ export function decodeDesktopCommand(value: unknown): DesktopCommand {
     case "abort":
     case "compact":
     case "session.delete":
+    case "session.interrupted":
       exactKeys(input, ["action", "sessionId"], action);
       return { action, sessionId: identifier(input["sessionId"], `${action}.sessionId`) };
+    case "session.interrupted.dismiss":
+      exactKeys(input, ["action", "sessionId", "id"], action);
+      return { action, sessionId: identifier(input["sessionId"], `${action}.sessionId`), id: identifier(input["id"], `${action}.id`) };
     case "session.create": {
       exactKeys(input, ["action", "title"], action, ["title"]);
       const title = input["title"];
@@ -487,6 +493,10 @@ export function toProtocolInvocation(
         },
         sessionId: command.sessionId,
       };
+    case "session.interrupted":
+      return { type: "session.snapshot", payload: { interruptedOnly: true }, sessionId: command.sessionId };
+    case "session.interrupted.dismiss":
+      return { type: command.action, payload: { id: command.id }, sessionId: command.sessionId };
     case "session.message":
       return {
         type: "session.message",

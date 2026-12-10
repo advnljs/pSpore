@@ -370,7 +370,7 @@ token/turn/tool/child 限额始终可本地执行。只有 provider 返回可靠
 ### 9.2 记忆写入
 
 - 普通事实先通过 `memory_append` 追加到当日日志，包含时间、来源 session/run 和简短事实。
-- 修改 `MEMORY.md` 使用 `memory_curate`，必须去重、保留来源引用，并通过原子替换完成。
+- `memory_remember` 以 `sessionFact` 追加本次会话事实，以 `crossSessionFact` 向 `MEMORY.md` 新增长期事实。两个字段只能选一个，旧 `fact` 调用仍写全局。带文件修订的更正、删除和批量整理使用 `memory_curate`。两条路径都必须去重、保留来源引用，并通过原子替换完成。
 - Agent 不得把工具原始大输出、secret、完整二进制/base64 或未经选择的整段聊天写入常驻记忆。
 - 可配置周期性 consolidation job，但它只能提出 patch；默认需要用户批准后修改 pinned memory。
 - 删除记忆默认移动到 workspace 内 `trash/` 并写审计，避免不可恢复删除。

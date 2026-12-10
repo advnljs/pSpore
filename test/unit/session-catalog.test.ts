@@ -6,6 +6,7 @@ import { afterEach, test } from "node:test";
 
 import { summaryFromCompaction, titleFromCompaction } from "../../src/sessions/compaction-metadata.js";
 import { SessionCatalog } from "../../src/sessions/session-catalog.js";
+import { SessionWorkingMemory } from "../../src/sessions/working-memory.js";
 
 const cleanups: string[] = [];
 
@@ -40,6 +41,25 @@ test("retains a safe missing Pi JSONL path so the runtime can recreate it", asyn
     catalog.add({ id: "outside-missing", sessionFile: join(fixture.root, "outside-missing.jsonl"), cwd: fixture.cwd }),
     /inside the session root/,
   );
+});
+
+test("initializes editable notes only on root creation and preserves existing notes", async () => {
+  const fixture = await catalogFixture();
+  const catalog = await SessionCatalog.open(fixture.options);
+  const sessionFile = join(fixture.workspaceSessions, "existing-notes.jsonl");
+  const memory = await SessionWorkingMemory.forTranscript(sessionFile, fixture.options.sessionsRoot);
+  const notes = join(memory.directory, "notes.md");
+  await memory.initializeNotes();
+  assert.equal(await readFile(notes, "utf8"), "");
+  if (process.platform !== "win32") assert.equal((await stat(notes)).mode & 0o777, 0o600);
+  await writeFile(notes, "Keep the original correction.\n");
+  await catalog.add({ id: "main", sessionFile, cwd: fixture.cwd });
+  assert.equal(await readFile(notes, "utf8"), "Keep the original correction.\n");
+
+  await rm(notes);
+  assert.ok((await SessionCatalog.open(fixture.options)).get("main"));
+  await memory.saveCheckpoint("first-compaction", "A new checkpoint.", "", null);
+  await assert.rejects(stat(notes), { code: "ENOENT" });
 });
 
 test("uses the summary's title or goal and keeps an explicit rename through compaction", async () => {
@@ -124,16 +144,44 @@ test("removing a session drops its record and deletes only the transcript it own
   await writeFile(survivor, "{}\n", { mode: 0o600 });
   await catalog.add({ id: "doomed", sessionFile, cwd: fixture.cwd });
   await catalog.add({ id: "kept", sessionFile: survivor, cwd: fixture.cwd });
+  const doomedMemory = await SessionWorkingMemory.forTranscript(sessionFile, fixture.options.sessionsRoot);
+  const keptMemory = await SessionWorkingMemory.forTranscript(survivor, fixture.options.sessionsRoot);
+  await doomedMemory.saveCheckpoint("doomed-compaction", "obsolete fixture work", "", null);
+  await keptMemory.saveCheckpoint("kept-compaction", "retained fixture work", "", null);
+  await writeFile(join(doomedMemory.directory, "notes.md"), "doomed fixture note\n");
 
   const removed = await catalog.remove("doomed");
   assert.equal(removed?.record.id, "doomed");
   assert.equal(removed?.transcriptRemoved, true);
   assert.equal(catalog.get("doomed"), undefined);
   await assert.rejects(stat(sessionFile), /ENOENT/);
+  await assert.rejects(stat(doomedMemory.directory), /ENOENT/);
   assert.equal((await stat(survivor)).isFile(), true);
+  assert.equal((await keptMemory.load()).checkpoint, "retained fixture work");
   // The deletion is durable, not just in memory.
   assert.deepEqual((await SessionCatalog.open(fixture.options)).list().map((record) => record.id), ["kept"]);
   assert.equal(await catalog.remove("doomed"), undefined);
+});
+
+test("removing a child transcript also removes its memory, while preserving the root's notes", async () => {
+  const fixture = await catalogFixture();
+  const catalog = await SessionCatalog.open(fixture.options);
+  const parent = join(fixture.workspaceSessions, "parent.jsonl");
+  const child = join(fixture.workspaceSessions, "child.jsonl");
+  await writeFile(parent, "{}\n");
+  await writeFile(child, "{}\n");
+  const record = await catalog.add({ id: "parent", sessionFile: parent, cwd: fixture.cwd });
+  const parentMemory = await SessionWorkingMemory.forTranscript(parent, fixture.options.sessionsRoot);
+  const childMemory = await SessionWorkingMemory.forTranscript(child, fixture.options.sessionsRoot);
+  await childMemory.initializeNotes();
+  await writeFile(join(parentMemory.directory, "notes.md"), "Keep the parent notes.\n");
+
+  await assert.rejects(catalog.removeChildTranscript(record.sessionFile), /no longer matches/);
+  await catalog.removeChildTranscript(child);
+  assert.equal(await readFile(parent, "utf8"), "{}\n");
+  assert.equal(await readFile(join(parentMemory.directory, "notes.md"), "utf8"), "Keep the parent notes.\n");
+  await assert.rejects(stat(child), { code: "ENOENT" });
+  await assert.rejects(stat(childMemory.directory), { code: "ENOENT" });
 });
 
 test("removing a session whose transcript is already gone still drops the record", async () => {

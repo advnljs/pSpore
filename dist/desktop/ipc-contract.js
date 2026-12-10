@@ -49,8 +49,12 @@ export function decodeDesktopCommand(value) {
         case "abort":
         case "compact":
         case "session.delete":
+        case "session.interrupted":
             exactKeys(input, ["action", "sessionId"], action);
             return { action, sessionId: identifier(input["sessionId"], `${action}.sessionId`) };
+        case "session.interrupted.dismiss":
+            exactKeys(input, ["action", "sessionId", "id"], action);
+            return { action, sessionId: identifier(input["sessionId"], `${action}.sessionId`), id: identifier(input["id"], `${action}.id`) };
         case "session.create": {
             exactKeys(input, ["action", "title"], action, ["title"]);
             const title = input["title"];
@@ -265,6 +269,10 @@ export function toProtocolInvocation(command, paths) {
                 },
                 sessionId: command.sessionId,
             };
+        case "session.interrupted":
+            return { type: "session.snapshot", payload: { interruptedOnly: true }, sessionId: command.sessionId };
+        case "session.interrupted.dismiss":
+            return { type: command.action, payload: { id: command.id }, sessionId: command.sessionId };
         case "session.message":
             return {
                 type: "session.message",

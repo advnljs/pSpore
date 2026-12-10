@@ -8,6 +8,10 @@ import { atomicWriteFile } from "../storage/atomic.js";
 export const MAX_TOOL_RESULT_CHARS = 24_000;
 /** Pi's compaction serializes only the first 2000 characters of a tool result. */
 const SUMMARY_TAIL_PREVIEW_CHARS = 512;
+const TOOL_EXCERPT_PREFIX = "[pSpore: tool output excerpt;";
+const END_PREVIEW = "\n\n[End of output preview]\n";
+const BEGIN_OUTPUT = "\n\n[Beginning of output]\n";
+const OMITTED_MIDDLE = "\n\n[... middle omitted ...]\n\n";
 
 /** Keep complete results locally; only the bounded excerpt enters model history. */
 export async function boundToolResult(
@@ -32,12 +36,11 @@ export async function boundToolResult(
   // Keep the retrieval reference and a brief tail *before* the large excerpt.
   // Otherwise Pi's own summary truncation would drop both and make a completed
   // action's evidence unavailable to the next turn after compaction.
-  const prefix = `[pSpore: tool output excerpt; ${text.length} characters total. ${location}]\n\n[End of output preview]\n${safeSlice(text, Math.max(0, text.length - SUMMARY_TAIL_PREVIEW_CHARS), text.length)}\n\n[Beginning of output]\n`;
-  const marker = "\n\n[... middle omitted ...]\n\n";
-  const budget = Math.max(0, MAX_TOOL_RESULT_CHARS - prefix.length - marker.length);
+  const prefix = `${TOOL_EXCERPT_PREFIX} ${text.length} characters total. ${location}]${END_PREVIEW}${safeSlice(text, Math.max(0, text.length - SUMMARY_TAIL_PREVIEW_CHARS), text.length)}${BEGIN_OUTPUT}`;
+  const budget = Math.max(0, MAX_TOOL_RESULT_CHARS - prefix.length - OMITTED_MIDDLE.length);
   const head = Math.floor(budget * 2 / 3);
   const tail = text.length - (budget - head);
-  const excerpt = `${prefix}${safeSlice(text, 0, head)}${marker}${safeSlice(text, tail, text.length)}`;
+  const excerpt = `${prefix}${safeSlice(text, 0, head)}${OMITTED_MIDDLE}${safeSlice(text, tail, text.length)}`;
   // Keep images and their order; replace text blocks with one bounded excerpt.
   let replaced = false;
   return content.flatMap((block): (TextContent | ImageContent)[] => {
@@ -46,6 +49,18 @@ export async function boundToolResult(
     replaced = true;
     return [{ type: "text", text: excerpt }];
   });
+}
+
+/** The work model sees the real tail. Keep the early duplicate for Pi's summary and the stored excerpt. */
+export function withoutDuplicateToolPreview(text: string): string {
+  if (!text.startsWith(TOOL_EXCERPT_PREFIX)) return text;
+  const start = text.indexOf(END_PREVIEW);
+  if (start < 0) return text;
+  const preview = start + END_PREVIEW.length;
+  const end = text.indexOf(BEGIN_OUTPUT, preview);
+  if (end < 0 || end - preview > SUMMARY_TAIL_PREVIEW_CHARS || !text.includes(OMITTED_MIDDLE, end)) return text;
+  const duplicate = text.slice(preview, end);
+  return duplicate && text.endsWith(duplicate) ? text.slice(0, start) + text.slice(end) : text;
 }
 
 function safeSlice(text: string, start: number, end: number): string {

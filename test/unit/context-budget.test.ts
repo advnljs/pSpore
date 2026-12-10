@@ -3,7 +3,7 @@ import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { boundToolResult, estimateTextTokens, MAX_TOOL_RESULT_CHARS } from "../../src/pi/context-budget.js";
+import { boundToolResult, estimateTextTokens, MAX_TOOL_RESULT_CHARS, withoutDuplicateToolPreview } from "../../src/pi/context-budget.js";
 
 test("large multi-block tool output is bounded while full content remains privately readable", async () => {
   const root = await mkdtemp(join(tmpdir(), "pspore-context-"));
@@ -19,6 +19,13 @@ test("large multi-block tool output is bounded while full content remains privat
     assert.match(excerpt, /Full output:/);
     assert.match(excerpt.slice(0, 2_000), /Full output:/);
     assert.match(excerpt.slice(0, 2_000), /END evidence/);
+    const workingExcerpt = withoutDuplicateToolPreview(excerpt);
+    assert.match(workingExcerpt, /Full output:/);
+    assert.match(workingExcerpt, /\[Beginning of output\]\nBEGIN/);
+    assert.match(workingExcerpt, /END evidence$/);
+    assert.equal(workingExcerpt.split("END evidence").length - 1, 1);
+    const differingTail = excerpt.replace(/END evidence$/, "Different recent evidence");
+    assert.equal(withoutDuplicateToolPreview(differingTail), differingTail);
     assert.equal(result[1], image);
     const [name] = await readdir(root);
     assert.ok(name);

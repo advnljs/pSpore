@@ -110,7 +110,7 @@ test("real daemon/UDS bounds tool results, compacts and drains queues, restores 
     assert.equal(events.filter((event) => event.type === "run.settled").length, 1);
     assert.equal(events.filter((event) => event.type === "tool.started").length, 1);
     assert.equal(events.filter((event) => event.type === "runtime.error").length, 0);
-    assert.equal(syncCount, 4, "one summary and three completed prompt groups");
+    assert.equal(syncCount, 5, "one summary, its working-memory marker and three completed prompt groups");
     const session = store.snapshot().kernel.sessions["main"];
     assert.ok(session);
     assert.equal(session.compaction?.status, "succeeded");

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,15 +10,17 @@ import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { PsporeDaemon } from "../../src/daemon/daemon.js";
+import type { SessionView } from "../../src/domain/runtime.js";
 import { initialKernelState } from "../../src/kernel/state.js";
 import { platformAgentToolCapabilities, requiresAgentToolUpgrade } from "../../src/platform/agent-tool-contract.js";
 import { listenLocalTransport } from "../../src/platform/local-transport.js";
 import { ProtocolClient } from "../../src/protocol/client.js";
 import { decodeClientFrame, encodeFrame, type EventEnvelope } from "../../src/protocol/schema.js";
+import { SessionWorkingMemory } from "../../src/sessions/working-memory.js";
 import { atomicWriteJson } from "../../src/storage/atomic.js";
 import { writeEndpoint } from "../../src/storage/daemon-lock.js";
 import { initializePsporeHome, loadConfig, type PsporePaths } from "../../src/storage/home.js";
-import { articleApi, finishCompletion, textChunk, waitFor } from "../fixtures/article-api.js";
+import { articleApi, finishCompletion, finishTool, textChunk, waitFor } from "../fixtures/article-api.js";
 import { interceptTranscriptSync, syncGate } from "../fixtures/transcript-sync.js";
 
 const cli = fileURLToPath(new URL("../../src/cli/main.ts", import.meta.url));
@@ -54,6 +56,83 @@ test("SIGTERM cleans up the Agent after Pi was loaded by its first session", { s
     await exited;
   }
 });
+
+for (const signal of ["SIGKILL", "SIGTERM"] as const) {
+  test(`${signal} preserves received follow-ups without replay and keeps review out of ordinary prompts`,
+    { skip: process.platform !== "linux", timeout: 30_000 }, async (t) => {
+      const home = await temporaryHome(t);
+      const api = await articleApi();
+      t.after(() => api.close());
+      const paths = await api.configure(home);
+      const initial = "Verify the shipping labels for the exhibit.";
+      const pending = "Keep the blue carton on hold until the desk approves.";
+      let connection = 0;
+      const launch = async () => {
+        const child = spawn(process.execPath, ["--import", tsx, cli, "--home", home, "daemon"], {
+          stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, PI_OFFLINE: "1" },
+        });
+        const exited = once(child, "exit");
+        const client = new ProtocolClient({ socketPath: paths.socket, clientId: `interrupted-${++connection}` });
+        t.after(async () => {
+          await client.close();
+          if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+          await exited;
+        });
+        let output = "";
+        child.stdout.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
+        child.stderr.resume();
+        await waitFor(() => output.includes("service process ready"), "daemon ready");
+        return { child, client, hello: await client.connect(), exited };
+      };
+
+      const first = await launch();
+      const created = await first.client.command<SessionView>("session.create", { title: "Packing" });
+      const sessionId = created.sessionId;
+      assert.ok(created.sessionFile);
+      await first.client.command("session.prompt", { text: initial }, { sessionId });
+      const blocked = await api.next();
+      const onDisk = await readFile(created.sessionFile, "utf8");
+      assert.ok(onDisk.includes(initial) && !onDisk.includes('"role":"assistant"'));
+      const memory = await SessionWorkingMemory.forTranscript(created.sessionFile, paths.sessions);
+      assert.equal(await memory.readInterruptedRequests(), undefined);
+      textChunk(blocked, "A partial response");
+      await first.client.command("session.prompt", { text: pending, mode: "follow_up" }, { sessionId });
+      assert.ok((await memory.readInterruptedRequests())?.text.includes(pending));
+      assert.ok(first.child.kill(signal));
+      await waitFor(() => first.child.exitCode !== null || first.child.signalCode !== null, "first daemon exits");
+      assert.deepEqual(await first.exited, signal === "SIGKILL" ? [null, "SIGKILL"] : [0, null]);
+      await first.client.close();
+
+      const second = await launch();
+      assert.notEqual(second.hello.instanceId, first.hello.instanceId);
+      assert.equal(api.requests.length, 1, "the active queue was not executed during stop or restart");
+      assert.doesNotMatch(JSON.stringify(second.hello.snapshot), /blue carton/);
+      const view = await second.client.command<SessionView>("session.snapshot", {}, { sessionId });
+      assert.deepEqual(view.queue, { steering: [], followUp: [] });
+      assert.equal(view.interruptedRequests?.length, 1);
+      const receipt = view.interruptedRequests[0]!;
+      assert.equal(receipt.preview, pending);
+
+      await second.client.command("session.prompt", { text: "Continue the exhibit work." }, { sessionId });
+      const inspect = await api.next();
+      assert.doesNotMatch(JSON.stringify(api.requests.at(-1)), /blue carton/);
+      inspect.write(`data: ${JSON.stringify({ id: "inspect-interrupted", object: "chat.completion.chunk",
+        model: "article-fixture", choices: [{ index: 0, finish_reason: null, delta: { tool_calls: [{
+          index: 0, id: "inspect", type: "function", function: { name: "session_checkpoint", arguments: '{"action":"interrupted"}' },
+        }] } }] })}\n\n`);
+      finishTool(inspect);
+      const next = await api.next();
+      assert.match(JSON.stringify(api.requests.at(-1)), /blue carton/);
+      const page = await second.client.command("session.transcript", {}, { sessionId });
+      assert.doesNotMatch(JSON.stringify(page), /blue carton/);
+      textChunk(next, "I found the previous request.");
+      finishCompletion(next);
+      await waitFor(async () => (await second.client.command<SessionView>("session.snapshot", {}, { sessionId })).status === "idle",
+        "reply settled");
+      assert.deepEqual(await second.client.command("session.interrupted.dismiss", { id: receipt.id }, { sessionId }), { dismissed: true });
+      assert.equal((await second.client.command<SessionView>("session.snapshot", {}, { sessionId })).interruptedRequestCount, undefined);
+    });
+}
 
 test("CLI ignores replay still arriving after hello and accepts a reply before the command acknowledgement", { timeout: 30_000 }, async (t) => {
   const home = await temporaryHome(t);
@@ -102,6 +181,56 @@ test("CLI ignores replay still arriving after hello and accepts a reply before t
   t.after(close);
   await writeEndpoint(paths.endpoint, { instanceId: "fixture", socket: paths.socket, pid: process.pid, startedAt, state: "ready" });
   assert.deepEqual(await startPrompt(t, home, "new question").done, { code: 0, stdout: "new answer\n", stderr: "" });
+});
+
+test("CLI locates the selected root session's memory files without creating them", { timeout: 30_000 }, async (t) => {
+  const home = await temporaryHome(t);
+  const { paths } = await initializePsporeHome(home);
+  const workspaceSessions = join(paths.sessions, "workspace-fixture");
+  await mkdir(workspaceSessions);
+  const sessionFile = join(workspaceSessions, "demo.jsonl");
+  const memory = await SessionWorkingMemory.forTranscript(sessionFile, paths.sessions);
+  const startedAt = new Date().toISOString();
+  const close = await listenLocalTransport(paths.socket, (socket) => {
+    createInterface({ input: socket }).on("line", (line) => {
+      const frame = decodeClientFrame(Buffer.from(line));
+      if (frame.kind === "hello") {
+        socket.write(encodeFrame({
+          v: 1, kind: "hello_ack", id: "hello", protocolVersion: 1, instanceId: "fixture",
+          streamId: "stream", latestSeq: 0, replayFromSeq: 1, snapshot: initialKernelState(),
+        }));
+      } else if (frame.type === "session.memory.init") {
+        assert.equal(frame.sessionId, "demo");
+        socket.write(encodeFrame({ v: 1, kind: "response", id: "memory", commandId: frame.id, ok: true,
+          payload: { directory: memory.directory } }));
+      } else {
+        assert.equal(frame.type, "status.get");
+        socket.write(encodeFrame({ v: 1, kind: "response", id: "status", commandId: frame.id, ok: true,
+          payload: { sessions: { demo: { sessionFile, rootSession: { title: "Fixture session" } } } } }));
+      }
+    });
+  });
+  t.after(close);
+  await writeEndpoint(paths.endpoint, { instanceId: "fixture", socket: paths.socket, pid: process.pid, startedAt, state: "ready" });
+
+  const found = await startCli(t, home, ["session", "memory", "demo"]).done;
+  assert.equal(found.code, 0);
+  assert.equal(found.stderr, "");
+  assert.deepEqual(JSON.parse(found.stdout), {
+    sessionId: "demo",
+    directory: memory.directory,
+    checkpoint: join(memory.directory, "checkpoint.md"),
+    progress: join(memory.directory, "progress.md"),
+    notes: join(memory.directory, "notes.md"),
+    globalMemory: join(paths.workspace, "MEMORY.md"),
+  });
+  await assert.rejects(access(memory.directory), { code: "ENOENT" });
+  const initialized = await startCli(t, home, ["session", "memory", "demo", "--init-notes"]).done;
+  assert.deepEqual(initialized, found);
+  const missing = await startCli(t, home, ["session", "memory", "unknown"]).done;
+  assert.equal(missing.code, 1);
+  assert.equal(missing.stdout, "");
+  assert.match(missing.stderr, /No persistent root session found with ID "unknown"/);
 });
 
 test("a new CLI requires an upgraded daemon before it submits the prompt", { timeout: 30_000 }, async (t) => {
@@ -472,13 +601,20 @@ test("prompt cancellation still finds a queued copy when the direct input has th
 test("session Stop aborts the active reply and leaves the SDK's queued continuation live", {
   timeout: 20_000,
 }, async (t) => {
-  const { home, api, daemon, observer } = await fixture(t);
+  const { home, api, daemon, observer, paths } = await fixture(t);
   const active = startPrompt(t, home, "stop this live answer");
   const response = await api.next();
   textChunk(response, "answer to stop");
   await waitFor(() => active.stdout() === "answer to stop", "active reply streamed");
   const queued = startPrompt(t, home, "other answer after active Stop");
   await waitFor(() => daemon.kernel.snapshot().sessions["main"]?.queue.followUp.length === 1, "continuation queued");
+  const sessionFile = daemon.kernel.snapshot().sessions["main"]?.sessionFile;
+  assert.ok(sessionFile);
+  const memory = await SessionWorkingMemory.forTranscript(sessionFile, paths.sessions);
+  const saved = await memory.readInterruptedRequests();
+  assert.ok(saved);
+  const receipt = JSON.parse(saved.text).entries[0].id as string;
+  assert.ok(receipt);
 
   const stopping = observer.command("session.abort", {}, { sessionId: "main" });
   const continuation = await api.next();
@@ -489,6 +625,10 @@ test("session Stop aborts the active reply and leaves the SDK's queued continuat
   assert.equal(result.stdout, "answer to stop");
   assert.match(result.stderr, /prompt aborted/i);
   assert.deepEqual(await queued.done, { code: 0, stdout: "the unaffected continuation\n", stderr: "" });
+  const lines = (await readFile(sessionFile, "utf8")).trim().split("\n");
+  const consumed = lines.filter((line) => line.includes("other answer after active Stop") && line.includes('"role":"user"'));
+  assert.equal(consumed.length, 1);
+  assert.ok(consumed[0]?.includes(`"psporeReceiptId":"${receipt}"`));
 });
 
 test("session Stop reports an interrupted summary and retains the waiting CLI for its queued reply", {
@@ -554,7 +694,11 @@ function reply(response: ServerResponse, text: string): void {
 }
 
 function startPrompt(t: TestContext, home: string, text: string, sessionId = "main") {
-  const child = spawn(process.execPath, ["--import", tsx, cli, "--home", home, "prompt", "--session", sessionId, text], {
+  return startCli(t, home, ["prompt", "--session", sessionId, text]);
+}
+
+function startCli(t: TestContext, home: string, args: string[]) {
+  const child = spawn(process.execPath, ["--import", tsx, cli, "--home", home, ...args], {
     stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
   });
   let stdout = "";

@@ -29,7 +29,7 @@ if (!process.versions.electron) {
     void rm(temporary, { recursive: true, force: true });
   });
 } else {
-  void run().catch(async (error) => {
+  void run().then(async () => (await import("electron")).app.quit()).catch(async (error) => {
     console.error(error);
     (await import("electron")).app.exit(1);
   });
@@ -71,6 +71,8 @@ async function run() {
     await waitFor(() => bridge.bootstrap().connection.phase === "connected", "bridge");
     ipcMain.handle("pspore:desktop:bootstrap", () => bridge.bootstrap());
     ipcMain.handle("pspore:desktop:dispatch", (_event, command) => bridge.dispatch(command));
+    let selectedSession = "";
+    ipcMain.handle("pspore:desktop:session:selected", (_event, sessionId) => { selectedSession = sessionId; });
     target = new BrowserWindow(desktopWindowOptions(resolve(root, "dist/desktop/preload.cjs")));
     target.setContentSize(1920, 1080);
     target.webContents.on("console-message", (_event, level, message) => { if (level >= 3) errors.push(message); });
@@ -123,6 +125,68 @@ async function run() {
     };
     await ready();
     await delay(800);
+    if (process.env.PSPORE_CONTEXT_INTERRUPTED === "1") {
+      const sourceTitle = "Exhibit handoff";
+      const preview = "Keep the north exhibit on hold. Map label INTERUPTED-CASE-52.";
+      const secret = "placeholder-fake-credential-84";
+      const correction = "The north exhibit is cleared. Use correction label MAP-FINAL-26.";
+      const text = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).textContent`);
+      const queueText = () => text("#message-queue");
+      const interruptedRow = '.queue-message[data-queue-mode="interrupted"]';
+      const { sessionId } = await bridge.dispatch({ action: "session.create", title: sourceTitle });
+      const sourceButton = `button.session-item:has(.session-name[title="${sourceTitle}"])`;
+      await waitFor(() => evaluate(`!!document.querySelector(${JSON.stringify(sourceButton)})`), "source session row");
+      await click(sourceButton);
+      await waitFor(() => selectedSession === sessionId, "source session selected");
+      await send("Review the exhibit package before delivery.");
+      await nextResponse();
+      await send(preview);
+      await send(`api_key="${secret}"`);
+      await waitFor(() => daemon.kernel.snapshot().sessions[sessionId]?.queue.followUp.length === 2, "both requests queued");
+      const oldInstance = bridge.bootstrap().connection.instanceId;
+      const requestsBeforeRestart = api.requests.length;
+      await daemon.stop();
+      daemon = await PsporeDaemon.start({ home });
+      await waitFor(() => {
+        const state = bridge.bootstrap().connection;
+        return state.phase === "connected" && state.instanceId !== oldInstance;
+      }, "desktop reconnected to restarted daemon");
+      await ready();
+      await waitFor(async () => (await queueText()).includes(preview), "selected session shows interrupted request");
+      const selected = await queueText();
+      assert.equal((await evaluate(`document.querySelectorAll(${JSON.stringify(interruptedRow)}).length`)), 2);
+      assert.match(selected, /已接收，执行未确认|Received, execution unconfirmed/);
+      assert.match(selected, /原文不可用|Text unavailable/);
+      assert.ok(!selected.includes(secret));
+      assert.equal(api.requests.length, requestsBeforeRestart, "restart did not replay received work");
+      await capture("10-interrupted-selected");
+
+      await click("#new-session-button");
+      await waitFor(() => selectedSession !== sessionId, "other root selected");
+      await waitFor(() => evaluate("document.querySelector('#message-queue').hidden"), "new session has no interrupted rows");
+      assert.ok(!(await text("body")).includes(preview), "new session has no recovered text anywhere");
+      await capture("11-interrupted-other-session");
+      await click(sourceButton);
+      await waitFor(async () => (await queueText()).includes(preview), "return to the original session");
+      await click(`${interruptedRow} .queue-cancel`);
+      await waitFor(async () => !(await queueText()).includes(preview) && (await queueText()).match(/原文不可用|Text unavailable/),
+        "dismiss only the chosen received request");
+      await send(correction);
+      const corrected = await nextResponse();
+      const correctedRequest = JSON.stringify(api.requests.at(-1));
+      assert.ok(correctedRequest.includes(correction) && !correctedRequest.includes(preview) && !correctedRequest.includes(secret));
+      reply(corrected, "The corrected exhibit label was recorded.");
+      await waitFor(() => daemon.kernel.snapshot().sessions[sessionId].status === "idle", "corrected request settled");
+      await capture("12-interrupted-corrected");
+      assert.deepEqual(errors, []);
+      assert.deepEqual(api.errors, []);
+      Object.assign(report, { rendererErrors: errors, restartedDaemon: true, acceptedRecordsVisible: true,
+        incompleteTextMarked: true, inaccessibleFromNewSession: true, selectedDismissed: true,
+        correctedRequestReceived: true, noReplayOnRestart: true });
+      await writeFile(join(output, "report.json"), JSON.stringify(report, null, 2));
+      console.log(`Interrupted requests GUI passed: ${output}`);
+      return;
+    }
     await capture("00-ready");
     await send("请核对演示材料，整理项目进展与下一步。保留关键事实。");
     const first = await nextResponse();
@@ -223,7 +287,6 @@ async function run() {
     await api.close();
     console.log(`GUI artifacts retained: ${output}`);
   }
-  app.quit();
 }
 
 function chunk(response, delta, finishReason = null) {

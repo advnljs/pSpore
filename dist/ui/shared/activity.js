@@ -1,3 +1,5 @@
+import { verifiedCurationSummary } from "../../memory/curation-receipt.js";
+import { MEMORY_REMEMBER_TOOL_NAME, rememberIntent } from "../../memory/remember-intent.js";
 export function applyCoworkActivityEvent(current, event, maximum = 100) {
     if (event.type !== "tool.started" && event.type !== "tool.updated" && event.type !== "tool.completed") {
         const generic = genericActivity(current, event);
@@ -17,6 +19,7 @@ export function applyCoworkActivityEvent(current, event, maximum = 100) {
     const previous = index >= 0 ? current[index] : undefined;
     let next;
     if (event.type === "tool.started") {
+        const summary = toolTarget(toolName, asRecord(payload["input"]));
         const detail = activityDetail(payload["input"], undefined);
         next = {
             id: toolCallId,
@@ -24,8 +27,8 @@ export function applyCoworkActivityEvent(current, event, maximum = 100) {
             ...(sessionId ? { sessionId } : {}),
             toolName,
             status: "running",
-            label: toolLabel(toolName, "running"),
-            summary: toolTarget(toolName, asRecord(payload["input"])),
+            label: toolLabel(toolName, "running", summary),
+            summary,
             ts: event.ts,
             ...(detail ? { detail } : {}),
         };
@@ -43,18 +46,26 @@ export function applyCoworkActivityEvent(current, event, maximum = 100) {
     else {
         const failed = payload["isError"] === true;
         const startedAt = previous?.ts ?? event.ts;
-        const detail = activityDetail(payload["result"], previous?.detail);
+        const result = payload["result"];
+        const resultDetails = asRecord(asRecord(result)["details"]);
+        // Successful curation duplicates the receipt in content and details. Keep
+        // only its metadata in the activity detail when the summary field is present.
+        const detailResult = !failed && toolName === "memory_curate" && Object.hasOwn(resultDetails, "changeSummary")
+            ? { details: Object.fromEntries(Object.entries(resultDetails).filter(([key]) => key !== "changeSummary")) }
+            : result;
+        const detail = activityDetail(detailResult, previous?.detail);
+        const summary = previous?.summary ?? toolTarget(toolName, {}, resultDetails);
         next = {
             ...(previous ?? {
                 id: toolCallId,
                 ...(sessionId ? { sessionId } : {}),
                 toolName,
-                summary: toolTarget(toolName, {}),
+                summary,
                 ts: startedAt,
             }),
             type: event.type,
             status: failed ? "failed" : "succeeded",
-            label: toolLabel(toolName, failed ? "failed" : "succeeded"),
+            label: toolLabel(toolName, failed ? "failed" : "succeeded", summary),
             completedAt: event.ts,
             durationMs: elapsedMs(startedAt, event.ts),
             resultSummary: toolResultSummary(toolName, payload["result"], failed),
@@ -203,7 +214,7 @@ function compactionReason(payload) {
         ? "configured token threshold"
         : compactText(reason ?? "conversation context", 100);
 }
-export function toolLabel(toolName, status) {
+export function toolLabel(toolName, status, target) {
     const labels = {
         list: ["Listing directory", "Listed directory"],
         read: ["Reading file", "Read file"],
@@ -213,6 +224,9 @@ export function toolLabel(toolName, status) {
         search: ["Searching workspace", "Searched workspace"],
         shell: ["Running command", "Ran command"],
         memory_append: ["Saving daily memory", "Saved daily memory"],
+        [MEMORY_REMEMBER_TOOL_NAME]: target === "session progress" ? ["Saving session fact", "Saved session fact"]
+            : target === "memory destination unspecified" ? ["Saving memory fact", "Saved memory fact"]
+                : ["Saving long-term memory", "Saved long-term memory"],
         memory_curate: ["Curating long-term memory", "Curated long-term memory"],
         notify: ["Sending notification", "Sent notification"],
         schedule: ["Updating automation", "Updated automation"],
@@ -250,7 +264,7 @@ export function formatDuration(durationMs) {
     const seconds = Math.floor((durationMs % 60_000) / 1_000);
     return `${minutes}m ${seconds}s`;
 }
-function toolTarget(toolName, input) {
+function toolTarget(toolName, input, details) {
     if (toolName === "article")
         return stringValue(input["title"]) ?? stringValue(input["id"]) ?? "article";
     if (toolName === "list" || toolName === "read" || toolName === "document" || toolName === "edit") {
@@ -265,6 +279,14 @@ function toolTarget(toolName, input) {
         return compactText(redactText(stringValue(input["command"]) ?? stringValue(input["script"]) ?? "command"), 110);
     if (toolName === "memory_append")
         return "durable daily note";
+    if (toolName === MEMORY_REMEMBER_TOOL_NAME) {
+        const target = rememberIntent(input)?.target;
+        if (target === "session" || details?.["scope"] === "session")
+            return "session progress";
+        if (target === "global" || typeof details?.["path"] === "string")
+            return "MEMORY.md";
+        return "memory destination unspecified";
+    }
     if (toolName === "memory_curate") {
         const entries = Array.isArray(input["entries"]) ? input["entries"].length : undefined;
         return entries === undefined ? "MEMORY.md" : `${entries} long-term ${entries === 1 ? "fact" : "facts"}`;
@@ -285,14 +307,30 @@ function toolResultSummary(toolName, result, failed) {
         return compactText(redactText(firstText(root) ?? "Tool reported an error"), 140);
     const bytes = numberValue(details["bytes"]);
     const returnedLines = numberValue(details["returnedLines"]);
-    const added = numberValue(details["added"]);
+    const added = countValue(details["added"]);
     const capturedBytes = numberValue(details["capturedBytes"]);
     if (toolName === "edit" && bytes !== undefined)
         return `${formatBytes(bytes)} written`;
     if (toolName === "read" && returnedLines !== undefined)
         return `${returnedLines} lines read`;
-    if (toolName === "memory_curate" && added !== undefined)
-        return `${added} ${added === 1 ? "fact" : "facts"} added`;
+    if (toolName === MEMORY_REMEMBER_TOOL_NAME && details["scope"] === "session") {
+        return details["added"] === true ? "1 fact added" : "No changes";
+    }
+    if ((toolName === MEMORY_REMEMBER_TOOL_NAME || toolName === "memory_curate") && added !== undefined) {
+        const replaced = countValue(details["replaced"]) ?? 0;
+        const removed = countValue(details["removed"]) ?? 0;
+        const reportedMetadata = countValue(details["metadataOnlyUpdated"]) ?? 0;
+        const metadata = reportedMetadata <= replaced ? reportedMetadata : 0;
+        const changeSummary = verifiedCurationSummary(details["changeSummary"], added, replaced, removed, metadata);
+        if (changeSummary)
+            return changeSummary;
+        const changes = [[added, "added"], [replaced - metadata, "corrected"], [removed, "removed"]];
+        const summaries = changes.filter(([count]) => count > 0)
+            .map(([count, verb]) => `${count} ${count === 1 ? "fact" : "facts"} ${verb}`);
+        if (metadata > 0)
+            summaries.push(`${metadata} metadata ${metadata === 1 ? "update" : "updates"}`);
+        return summaries.join(", ") || "No changes";
+    }
     if (toolName === "shell" && capturedBytes !== undefined)
         return `${formatBytes(capturedBytes)} output captured`;
     const text = firstText(root);
@@ -375,6 +413,9 @@ function stringValue(value) {
 }
 function numberValue(value) {
     return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+function countValue(value) {
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 function asRecord(value) {
     return isRecord(value) ? value : {};

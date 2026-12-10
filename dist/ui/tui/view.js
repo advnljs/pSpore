@@ -326,6 +326,11 @@ function renderTranscriptWindow(state, width, color, animationFrame, rows, offse
     if (streaming)
         tail.push(...renderMessage({ role: "assistant(streaming)", text: streaming }, width, color));
     const childSelected = Object.values(state.kernel.agents).some((agent) => agent.sessionId === state.selectedSessionId);
+    if (!childSelected && selected?.interruptedRequestCount) {
+        const command = `session interrupted ${selected.sessionId}`;
+        const status = `${selected.interruptedRequestCount} received requests with unconfirmed execution · ${command}`;
+        tail.push(...wrapTextWithAnsi(paint(status, "honey", color), Math.max(1, width)));
+    }
     const queued = childSelected ? [] : (selected?.queue.followUp ?? []);
     if (queued.length > 0) {
         tail.push("", paint("QUEUED MESSAGES", "section", color));
@@ -371,15 +376,16 @@ function renderMessage(message, width, color) {
     if (normalizedRole.includes("tool"))
         return [];
     const agent = normalizedRole.includes("assistant");
+    const runtime = normalizedRole === "runtime";
     // A child task's result returned to its parent agent is a record, not something the user typed.
-    const delivered = agent ? undefined : parseChildResultMessage(message.text);
+    const delivered = agent || runtime ? undefined : parseChildResultMessage(message.text);
     if (delivered) {
         const prefix = paint("task".padEnd(ROLE_GUTTER), "faint", color);
         const note = wrapTextWithAnsi(`child task ${delivered.agentId} ${delivered.status}; result returned to the agent`, Math.max(1, width - visibleWidth(prefix)));
         return note.map((line, index) => `${index === 0 ? prefix : " ".repeat(Math.min(ROLE_GUTTER, width))}${paint(line, "muted", color)}`);
     }
-    const role = agent ? "pSpore" : "you";
-    const tone = agent ? "agent" : "lichen";
+    const role = runtime ? "runtime" : agent ? "pSpore" : "you";
+    const tone = runtime ? "rust" : agent ? "agent" : "lichen";
     // A fixed speaker gutter keeps every message body on the same left edge.
     const prefix = paint(role.padEnd(ROLE_GUTTER), tone, color);
     const continuation = " ".repeat(Math.min(ROLE_GUTTER, width));

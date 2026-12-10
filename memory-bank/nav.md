@@ -1,5 +1,33 @@
 # Project Navigation
 
+## 长期记忆、历史交付与停滞处理
+
+- `src/memory/inline-literal-review.ts` 约束内联值复核所用的上下文和配置身份，`src/pi/inline-literal-review.ts` 只在一次正常工具续请求提供临时说明与参数，`test/integration/memory-inline-literal-review.test.ts` 验证提交、取消、冲突及预览记录。
+
+- `src/memory/curation-receipt.ts` 汇总全局记忆的实际编辑动作，供整理工具和桌面、终端的共享活动视图使用。
+
+- `docs/long-run-memory.md` 说明用户如何查看或更正记忆、找回旧答复，以及如何接续已停止的工作。
+- `src/memory/user-fact-source.ts` 核对用户原话，`src/memory/curated-memory-patch.ts` 处理已存条目的局部更正。
+- `src/sessions/session-evidence.ts` 和 `src/memory/session-checkpoint-tool.ts` 提供同一会话按角色检索、列目录及翻页。
+- `src/pi/curation-retry-pause.ts` 区分重复失败的阻塞与仍在修正的全局条目；`src/pi/read-stall.ts` 识别同一工作跨压缩反复重读。相关测试见 `test/integration/memory-curation-retry.test.ts`、`test/integration/session-evidence.test.ts` 和 `test/unit/read-stall.test.ts`。
+
+## 在当前会话检索已确认事实
+
+`src/sessions/session-facts.ts` 处理会话事实的引用、检索及分页。`src/sessions/working-memory.ts` 负责写入、修订校验及提供给模型的有界摘录。相关仓库测试在 `test/unit/session-checkpoint-tool.test.ts` 与 `test/integration/session-checkpoint.test.ts`。
+
+## 后台中断时待核对的用户请求
+
+- `src/sessions/interrupted-requests.ts` 管理每会话有界收件记录。`src/pi/pi-runtime-adapter.ts` 负责入队、转录消费、恢复与按需回查。
+- `p-spore session interrupted <会话ID>` 列出可见记录。`p-spore session dismiss <会话ID> <请求ID>` 撤回一条。桌面入口位于原会话的消息队列。
+- `scripts/context-queue-smoke.mjs` 提供恢复交互验证。用合成会话在 1920×1080 下检查提示、隔离、撤回与更正。
+
+- 单条会话/全局事实保存工具 `memory_remember` 与全局修订工具 `memory_curate` 定义在 `src/memory/memory-tools.ts`。权限、实际写入与活动显示共用 `src/memory/remember-intent.ts` 识别目的地。跨会话继承与真实工具协议的集成回归位于 `test/integration/memory-curate.test.ts`。
+
+`p-spore session source REF` 离线定位 MEMORY.md 中的实际保存会话和行号，入口为 `src/sessions/memory-source.ts`，跨会话写入及重启回查见 `test/integration/memory-curate.test.ts`。
+
+会话原文索引与按分支读取位于 `src/sessions/session-evidence.ts`，无查询来源目录位于 `src/sessions/source-directory.ts`，压缩摘要整理位于 `src/sessions/compaction-memory.ts`。Linux 端到端接续测试位于 `test/integration/session-evidence.test.ts`。
+
+`p-spore session memory ID --init-notes` 可为旧根会话创建缺失的空笔记。`p-spore session memory ID` 查询该根会话的检查点、人工笔记及共享全局记忆的绝对路径。每会话的检查点和人工笔记在 pSpore home 的 `state/session-memory/` 下，全局记忆在 `workspace/MEMORY.md`。长程记忆的存储、更新时机与评测分工见 `docs/long-run-memory.md`，候选开发的逐轮证据见 `overall-progress.md`。
 Windows 本地脚本回退：`src/shell/windows-script.ts`、`src/shell/windows-model-shell.ts`、`src/tools/core-tools.ts`、`src/policy/policy.ts`；Windows 实机测试 `test/integration/windows-shell.test.ts` 由 `build-windows.yml`（`Package Windows x64` 可手动触发）运行。设计与验收：`memory-bank/windows-script-fallback.md`、`docs/detailed-design.md` §12.2.1。
 
 桌面 emoji 与图标：字体 `src/desktop/assets/fonts/`，SVG 标记 `src/desktop/renderer/icons.ts`。

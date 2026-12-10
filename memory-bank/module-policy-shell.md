@@ -1,5 +1,12 @@
 # Module: Policy and Shell
 
+## 2026-12-10　内建编辑与全局记忆来源
+
+文件写入权限获准后，内建 `edit` 仍要保留目标 `MEMORY.md` 中可解析的受管事实、来源和标识。验证使用与记忆读取相同的 Markdown 解析规则，并在写入前后核对实际目标；普通手写段落与围栏示例可编辑，用户在外部编辑器直接修改不受此检查影响。使用专用记忆工具才能由系统核对修订及来源后更改受管条目。没有为 shell 或第三方程序引入文件系统拦截。
+
+## 2026-12-07 普通文件编辑与缺失父目录
+
+`src/platform/edit-path.ts` 解析实际读取位置、原子替换位置和待建目录。普通 edit 仅在使用 `expectedSha256: "missing"` 创建新文件时可一并创建缺失父目录。策略对这些目标分别应用规则；精确文件许可不能在默认拒绝模式下顺带创建未经允许的目录。实际写入前重新核对路径。路径错误返回模型以便同轮说明或改正。
 ## Windows 本地脚本回退（0.1.76）
 
 - 入口：`src/shell/windows-script.ts`（`windowsScriptCall`：校验绝对盘符路径、扩展名、参数，生成 `command` 供审批显示、`launch` 供执行），`src/shell/windows-model-shell.ts`（`planWindowsModelShell`：script 需 `host-shell` 与 `fallbackReason`，不能与 `command` 同用；预检错误统一前缀 `pSpore preflight refused the call before approval or launch:`；新增 WPS ProgID `KWPS/WPS/KET/ET/KWPP/WPP.Application`），`src/tools/core-tools.ts`（Windows schema 的 `script`/`args`，`validateCoreToolCall` 检查脚本存在，启动失败报 `The Windows host could not start …`），`src/policy/policy.ts`（`windowsScriptPreview`：审批显示调用、摘要「run PowerShell/batch script」、工作区外加风险）。
