@@ -1,6 +1,6 @@
 # Overall Progress
 
-## 2026-12-10 15:15 CST — 0.1.79：长期记忆候选 077 合入 main
+## 2026-12-10 16:06 CST — 0.1.79：长期记忆候选 077 合入 main，GitHub Release 与 npm 公开发布
 
 - 阶段目标：用户要求将长期记忆优化代码收尾、合并到主分支并发布新版本。
 - 完成内容：
@@ -13,7 +13,11 @@
 - 首次推送 `main`（`b2f5e6c`）后，CI `Check` 与 ARM64 打包通过，但 Windows 便携包冒烟在 `session new` 报 `Cannot find package '@earendil-works/pi-ai'`，CI 因此拒绝建 tag，未产生 Release。根因：记忆候选 046 起在 `src/pi/pi-runtime-adapter.ts`（`isContextOverflow`）和 `src/pi/compaction-privacy.ts`（`contentText`）运行时导入 pi-ai，而 pi-ai 只是开发依赖；Pi 的 `pi-coding-agent` 自带 shrinkwrap，`npm ci --omit=dev` 与 npm 11 全新安装都把 pi-ai 放在其内部，`dist/` 解析不到。本机用 npm 11 安装 0.1.79 候选复现了同一错误（npm 12 会把它提升到顶层而侥幸可用）。Linux 包由 esbuild 打成单文件，不受影响。
 - 修复（`9b33490`）：不改依赖声明。把两个纯函数按 pi-ai 0.84.1（MIT）移入 `src/pi/pi-ai-helpers.ts`（`contentText`、`isContextOverflowError`，后者等于原调用在 `stopReason: "error"` 下的判定）。`test/unit/pi-ai-helpers.test.ts` 与已安装的 pi-ai 比对规则与行为，并扫描 `src/`，禁止运行时导入未在 `dependencies` 声明的包（`electron` 除外）；对旧代码该测试会失败。未采用“把 pi-ai 改为生产依赖”：不去重时 Windows 包会多带约 115 MiB、1.48 万个文件，去重又会改动 Pi shrinkwrap 锁定的版本。
 - 修复后验证：VM `npm run check` 689 项，676 通过、0 失败、13 跳过；827 个 `dist/` 文件与 macOS 构建一致；npm 11 嵌套布局下安装修复后的候选，运行时模块可加载。
-- 当前状态：Windows 打包已在 `claude/release-0.1.79` 上手动触发，npm 候选验证增加了“配置本地假模型后 `session new`”。两者通过后推送 `main` 触发 Release，随后发布 npm。
+- 修复提交先在 `claude/release-0.1.79` 上手动运行 Windows 打包，便携包冒烟的 `session new` 通过。[Windows 打包](https://github.com/advnljs/pSpore/actions/runs/48496893744)
+- GitHub Release：`main` 快进到 `8dddcd3` 后，CI、ARM64 与 Windows 打包通过，CI 创建 annotated tag `v0.1.79`（指向 `8dddcd3`）并触发 Release。07:57:32 UTC 公开，16 个资产，8 个 `.sha256` 文件与 GitHub 资产摘要全部一致，`latest` 为 v0.1.79。[Release](https://github.com/advnljs/pSpore/releases/tag/v0.1.79)
+- npm 候选：从 Git 跟踪的 `package.json`、`README.md`、`LICENSE`、`dist/` 生成，830 个条目逐字节核对，SHA-256 `095a02422385d841ecd7ceb3c18a66a3a72b1f69e1e824e7fcad8de76358821c`，本机与 Linux CI 打包相同。Linux 验证用 npm 11.19.1 全新 prefix 安装：143 项记忆与会话定向回归、双 CLI、隔离 Daemon、配置本地假模型后 `session new`、运行时模块加载全部通过（npm 11 下 pi-ai 仍嵌套在 Pi 内部）。修复前同一检查在本机 npm 11 布局下复现了加载失败。[候选验证](https://github.com/advnljs/pSpore/actions/runs/48496870190)
+- npm 发布：在终端用 `npm login --auth-type=web` 打开浏览器，由用户完成网页登录与发布 2FA 确认，发布已核验的 tarball。registry `latest` 为 0.1.79，`shasum` `5af3048d71404785cc4455b08b6fd2a04f5981a9`、`integrity` 与候选一致，下载的公开 tarball 与候选逐字节相同。Linux runner 从 registry 全新安装复验通过（SHA-256 校验、双 CLI、隔离 Daemon、`session new`）。[registry 复验](https://github.com/advnljs/pSpore/actions/runs/48501119891)
+- 当前状态：0.1.79 已公开发布到 GitHub Release 与 npm。真实模型下 075–077 的独立评测、新版两小时 Linux 验收和 DeepSeek 兼容性仍待进行，见 `todo.md`。
 
 ## 2026-12-10 08:07 CST　本轮长期记忆开发收尾
 
