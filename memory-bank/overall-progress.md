@@ -1,5 +1,17 @@
 # Overall Progress
 
+## 2026-12-10 15:15 CST — 0.1.79：长期记忆候选 077 合入 main
+
+- 阶段目标：用户要求将长期记忆优化代码收尾、合并到主分支并发布新版本。
+- 完成内容：
+  - 以 `origin/main`（0.1.78，`5258259`）为基础，在 `claude/release-0.1.79` 上 `--no-ff` 合并 `codex/memory-long-run`（`4078388`，含最终候选 077 `63ac71a`），版本升为 0.1.79。
+  - 5 个源码文件的文本冲突按两侧功能并集解决。另做 4 处语义整合：fork 子会话的原文索引和来源引用从 fork 标记开始，不引用父会话继承的历史；保留的进度投影跟随会话上下文窗口上限；删除子任务转录时一并删除其工作记忆；TUI 区分子任务结果记录与运行时提示。整合修补参考了中断遗留的 `codex/release-memory-079` 工作区（08:49 后无改动、未提交），并补上其中缺失的 `case` 闭合括号。
+  - 另合入 `codex/win10-port` 上评测方第 1–5 轮记录与 Windows 脚本回退验收说明（仅文档）。memory-bank 冲突均按并集保留两条线的记录。
+- 修改文件：`src/application/agent-application.ts`、`src/cli/main.ts`、`src/pi/pi-runtime-adapter.ts`、`src/tools/core-tools.ts`、`src/ui/tui/view.ts`、`src/sessions/{session-catalog,session-evidence,working-memory}.ts`、`test/contract/pi-runtime-adapter.test.ts`、`test/unit/session-catalog.test.ts`、`package.json`、`package-lock.json`、`src/version.ts`、`dist/`、`memory-bank/`。
+- 验证：pSpore 专用 Colima VM（Ubuntu aarch64，Node 24.22.2）`npm run check` 通过：685 项，672 通过、0 失败、13 跳过，构建成功。VM 与 macOS 构建的 823 个跟踪 `dist/` 文件逐字节一致。macOS 本机运行同一测试有 78 项失败，均为 `/proc` 与 `/var`→`/private/var` 等平台差异，不作为发版依据。
+- 评测现状：072 双平台长任务 4 场 16/16；074 的独立长任务结果已出，双平台均通过。075–077 尚无真实模型独立评测。新版不间断两小时 Linux 验收与 DeepSeek 兼容性仍待进行；模型仍可能误解否定、临时要求或转述。
+- 当前状态：待推送 `main` 触发 CI 自动建 tag 与 GitHub Release，随后发布 npm。
+
 ## 2026-12-10 08:07 CST　本轮长期记忆开发收尾
 
 - 已按交换协议交付 074 至 077。最终候选是 `codex/memory-long-run` 的 `63ac71abe865fed4d665c63cc6f2833334534ac0`。本记录仅补交接状态，不是新候选。
