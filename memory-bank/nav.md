@@ -4,6 +4,8 @@
 
 - `src/memory/inline-literal-review.ts` 约束内联值复核所用的上下文和配置身份，`src/pi/inline-literal-review.ts` 只在一次正常工具续请求提供临时说明与参数，`test/integration/memory-inline-literal-review.test.ts` 验证提交、取消、冲突及预览记录。
 
+- `src/pi/pi-ai-helpers.ts`：运行时用到的 pi-ai 纯函数副本（pi-ai 只是开发依赖，运行时代码只能导入其类型）；`test/unit/pi-ai-helpers.test.ts` 比对已安装的 pi-ai，并禁止 `src/` 运行时导入未声明的包。
+
 - `src/memory/curation-receipt.ts` 汇总全局记忆的实际编辑动作，供整理工具和桌面、终端的共享活动视图使用。
 
 - `docs/long-run-memory.md` 说明用户如何查看或更正记忆、找回旧答复，以及如何接续已停止的工作。

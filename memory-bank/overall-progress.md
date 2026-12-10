@@ -10,7 +10,10 @@
 - 修改文件：`src/application/agent-application.ts`、`src/cli/main.ts`、`src/pi/pi-runtime-adapter.ts`、`src/tools/core-tools.ts`、`src/ui/tui/view.ts`、`src/sessions/{session-catalog,session-evidence,working-memory}.ts`、`test/contract/pi-runtime-adapter.test.ts`、`test/unit/session-catalog.test.ts`、`package.json`、`package-lock.json`、`src/version.ts`、`dist/`、`memory-bank/`。
 - 验证：pSpore 专用 Colima VM（Ubuntu aarch64，Node 24.22.2）`npm run check` 通过：685 项，672 通过、0 失败、13 跳过，构建成功。VM 与 macOS 构建的 823 个跟踪 `dist/` 文件逐字节一致。macOS 本机运行同一测试有 78 项失败，均为 `/proc` 与 `/var`→`/private/var` 等平台差异，不作为发版依据。
 - 评测现状：072 双平台长任务 4 场 16/16；074 的独立长任务结果已出，双平台均通过。075–077 尚无真实模型独立评测。新版不间断两小时 Linux 验收与 DeepSeek 兼容性仍待进行；模型仍可能误解否定、临时要求或转述。
-- 当前状态：待推送 `main` 触发 CI 自动建 tag 与 GitHub Release，随后发布 npm。
+- 首次推送 `main`（`b2f5e6c`）后，CI `Check` 与 ARM64 打包通过，但 Windows 便携包冒烟在 `session new` 报 `Cannot find package '@earendil-works/pi-ai'`，CI 因此拒绝建 tag，未产生 Release。根因：记忆候选 046 起在 `src/pi/pi-runtime-adapter.ts`（`isContextOverflow`）和 `src/pi/compaction-privacy.ts`（`contentText`）运行时导入 pi-ai，而 pi-ai 只是开发依赖；Pi 的 `pi-coding-agent` 自带 shrinkwrap，`npm ci --omit=dev` 与 npm 11 全新安装都把 pi-ai 放在其内部，`dist/` 解析不到。本机用 npm 11 安装 0.1.79 候选复现了同一错误（npm 12 会把它提升到顶层而侥幸可用）。Linux 包由 esbuild 打成单文件，不受影响。
+- 修复（`9b33490`）：不改依赖声明。把两个纯函数按 pi-ai 0.84.1（MIT）移入 `src/pi/pi-ai-helpers.ts`（`contentText`、`isContextOverflowError`，后者等于原调用在 `stopReason: "error"` 下的判定）。`test/unit/pi-ai-helpers.test.ts` 与已安装的 pi-ai 比对规则与行为，并扫描 `src/`，禁止运行时导入未在 `dependencies` 声明的包（`electron` 除外）；对旧代码该测试会失败。未采用“把 pi-ai 改为生产依赖”：不去重时 Windows 包会多带约 115 MiB、1.48 万个文件，去重又会改动 Pi shrinkwrap 锁定的版本。
+- 修复后验证：VM `npm run check` 689 项，676 通过、0 失败、13 跳过；827 个 `dist/` 文件与 macOS 构建一致；npm 11 嵌套布局下安装修复后的候选，运行时模块可加载。
+- 当前状态：Windows 打包已在 `claude/release-0.1.79` 上手动触发，npm 候选验证增加了“配置本地假模型后 `session new`”。两者通过后推送 `main` 触发 Release，随后发布 npm。
 
 ## 2026-12-10 08:07 CST　本轮长期记忆开发收尾
 

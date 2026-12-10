@@ -5,6 +5,7 @@
 - P1：075–077 的真实模型独立评测，重点看 077 的内联格式更正，以及否定、临时试用、转述输入有无新误写。须核对原 ID、来源和下一会话的文件状态。
 - P1：新版不间断两小时 Linux 验收；DeepSeek 兼容性检查（需要 DeepSeek key，先向用户确认）。
 - P2：pSpore Colima VM 根盘已用 99%（约剩 260M）。`/var/tmp` 中 12-01 至 12-08 的旧检查目录约 9.8G，需用户确认后再清理；本次的 `/var/tmp/pspore-079-check` 可一并清理。
+- P2：`src/pi/pi-ai-helpers.ts` 复制自 pi-ai 0.84.1；升级 Pi 时 `test/unit/pi-ai-helpers.test.ts` 会提示同步。若日后需要更多 pi-ai 运行时功能，再评估把它改为生产依赖（需用户确认），并处理 Windows 包体积与 Pi 的 shrinkwrap。
 - P3：中断遗留的 `codex/release-memory-079` 工作区（未提交的 squash 合并和 0.1.79 草稿）已被本次发版取代，经用户确认后可丢弃。
 
 ## 2026-12-10　复测格式化数据的真实用户意图
