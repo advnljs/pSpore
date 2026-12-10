@@ -1,12 +1,15 @@
 # Overall Progress
 
-## 2026-12-10 17:40 CST — 0.1.80：会话窗口滑块上限改为设置里的压缩触发窗口
+## 2026-12-10 18:00 CST — 0.1.80：会话窗口滑块上限改为设置里的压缩触发窗口
 
 - 阶段目标：用户要求每个会话的窗口滑块上限改为设置里触发自动压缩的窗口。
 - 完成内容：运行时 `context` 快照新增 `configuredTriggerTokens`（设置里的触发值，开启自动压缩时提供）；桌面滑块最右端改为该触发值（标「跟随设置」，仍发 `null` 即不设会话上限），模型窗口更小或关闭自动压缩时仍为模型窗口；从 CLI/TUI 设过的高于最右端的上限在面板中提示；英文文案同步。版本升为 0.1.80。
 - 修改文件：`src/domain/runtime.ts`、`src/pi/pi-runtime-adapter.ts`、`src/desktop/validation.ts`、`src/desktop/renderer/{renderer,messages-en}.ts`、`test/desktop/child-sessions.mjs`、`test/integration/session-context-window.test.ts`、`package.json`、`package-lock.json`、`src/version.ts`、`dist/`。
 - 验证：pSpore 专用 Colima VM（Ubuntu aarch64，Node 24.22.2）`npm run check` 通过：689 项，676 通过、0 失败、13 跳过（含 `session-context-window` 集成测试）；VM 与 macOS 构建的 827 个 `dist/` 文件逐字节一致。macOS 上直接运行 `test/desktop/child-sessions.mjs --compiled-dir dist`（1920×1080）通过，截图确认滑块右端「100k · 跟随设置」与提示文案。
-- 当前状态：待合入 main 并按 `AGENTS.md` 发布 GitHub Release 与 npm。
+- 合入与 GitHub Release：`0aff1b4` 快进推送到 main。首次 Package Linux ARM64 在 `test/desktop/task-controls.mjs` 的子任务菜单键盘焦点等待超时（与本次改动无关；同一构建在 macOS 上连续两次通过），重跑失败 job 后通过（run 48513734244 第 2 次），再重跑发版 job，CI 建 tag `v0.1.80`（指向 `0aff1b4`），Release desktop run 48516267903 成功。公开 Release 发布于 2026-12-10T09:43:53Z，16 个文件，8 个 `.sha256` 与 GitHub 摘要全部一致，`releases/latest` 为 v0.1.80。
+- npm 候选：从 `0aff1b4` 的 `git archive`（`package.json`、`README.md`、`LICENSE`、`dist`）打包，830 个文件，SHA-256 `cb9645e8cf8091045eafcb35c97c1231d025c8cd36ed3fb4f1d20dd9fb176458`，shasum `6d541dd588fb8f05c0bb8a9c7c456239a26bbbfb`；候选保存在已忽略的 `.cache/npm-release/0.1.80/`。分支 `claude/npm-verify-080` 的 CI（run 48513798952）对同一字节的包验证通过：158 项回归测试、830 项与 Git 一致、全新 prefix 安装后两个命令均为 0.1.80、隔离 Daemon、`session new` 与运行时模块加载。
+- npm 发布：**未完成**。终端以 `npm publish … --auth-type=web` 发起两次网页授权，均在授权页有效期内未完成，npm 返回 E404（授权会话过期），未发布任何内容；registry `latest` 仍为 0.1.79。已发飞书提醒。
+- 当前状态：代码与 GitHub Release 已完成；npm 0.1.80 待用户完成网页授权后发布，并从 registry 复验（给验证分支加 `.github/npm-verify-080-registry.sha256` 即切换为 registry 复验）。
 
 ## 2026-12-10 16:06 CST — 0.1.79：长期记忆候选 077 合入 main，GitHub Release 与 npm 公开发布
 
