@@ -1,0 +1,112 @@
+name: Verify npm 0.1.80
+on:
+  push:
+    branches:
+      - claude/npm-verify-080
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Run 0.1.80 session window and memory regressions
+        run: |
+          npm ci
+          timeout 300s node_modules/.bin/tsx --test test/integration/memory-inline-literal-review.test.ts test/integration/memory-curate.test.ts test/integration/memory-curation-retry.test.ts test/integration/session-checkpoint.test.ts test/integration/session-evidence.test.ts test/integration/session-memory-authority.test.ts test/integration/session-progress-prefix.test.ts test/integration/session-context-window.test.ts test/integration/agent-fork.test.ts test/unit/session-catalog.test.ts test/unit/session-evidence.test.ts test/unit/session-checkpoint-tool.test.ts test/unit/compaction-memory.test.ts test/unit/memory-activity.test.ts test/unit/pi-ai-helpers.test.ts test/unit/desktop-i18n.test.ts test/unit/desktop-ipc-validation.test.ts test/contract/pi-runtime-adapter.test.ts
+      - name: Prepare verified package and clean prefix
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --version
+          stage="$RUNNER_TEMP/npm-stage"
+          output="$RUNNER_TEMP/npm-proof"
+          registry=https://registry.npmjs.org
+          mkdir -p "$output" "$stage"
+          git archive HEAD package.json README.md LICENSE dist | tar -x -C "$stage"
+          npm pack "$stage" --ignore-scripts --pack-destination "$output" --json > "$output/pack.json"
+          artifact="$output/p-spore-0.1.80.tgz"
+          sha256sum "$artifact" | tee "$output/sha256"
+          python3 - "$stage" "$artifact" <<'PY'
+          import pathlib, sys, tarfile
+          stage = pathlib.Path(sys.argv[1])
+          with tarfile.open(sys.argv[2]) as archive:
+              members = archive.getmembers()
+              for item in members:
+                  relative = pathlib.PurePosixPath(item.name).relative_to("package")
+                  assert item.isfile() and ".." not in relative.parts
+                  assert relative.parts[0] in {"package.json", "README.md", "LICENSE", "dist"}
+                  assert "bin" not in relative.parts or relative.name == ".gitkeep"
+                  assert archive.extractfile(item).read() == (stage / relative).read_bytes(), item.name
+              print(f"Verified {len(members)} entries against files tracked in Git")
+          PY
+          source="$artifact"
+          if [[ -f .github/npm-verify-080-registry.sha256 ]]; then
+            expected="$(cat .github/npm-verify-080-registry.sha256)"
+            mkdir "$output/public"
+            for attempt in $(seq 1 20); do
+              latest="$(npm view p-spore@latest version --registry="$registry" --cache "$RUNNER_TEMP/npm-latest-cache" --prefer-online --fetch-retries=0)" || latest=
+              if [[ "$latest" == '0.1.80' ]]; then break; fi
+              sleep 6
+            done
+            [[ "$latest" == '0.1.80' ]]
+            npm pack p-spore@0.1.80 --registry="$registry" --cache "$RUNNER_TEMP/npm-download-cache" --pack-destination "$output/public" --json > "$output/public-pack.json"
+            printf '%s  %s\n' "$expected" "$output/public/p-spore-0.1.80.tgz" | sha256sum --check
+            source=p-spore@0.1.80
+          fi
+          npm install "$source" --registry="$registry" --prefix "$output/prefix" --cache "$RUNNER_TEMP/npm-fresh-cache" --no-audit --no-fund --omit=dev
+      - name: Run both CLI entry points and isolated Daemon
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/npm-proof"
+          pspore="$output/prefix/node_modules/.bin/pspore"
+          p_spore="$output/prefix/node_modules/.bin/p-spore"
+          home="$(mktemp -d /tmp/pspore-npm-080-XXXXXX)"
+          "$pspore" version | grep -F 'pSpore 0.1.80'
+          "$p_spore" version | grep -F 'pSpore 0.1.80'
+          "$p_spore" --home "$home" init
+          "$pspore" --home "$home" config set custom-openai npm-acceptance http://127.0.0.1:1/v1 chat off
+          "$pspore" --home "$home" daemon > "$output/daemon.log" 2>&1 &
+          daemon_pid=$!
+          trap 'kill "$daemon_pid" 2>/dev/null || true; wait "$daemon_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 150); do
+            if [[ -S "$home/run/daemon.sock" ]]; then break; fi
+            kill -0 "$daemon_pid"
+            sleep 0.1
+          done
+          "$pspore" --home "$home" status
+          "$p_spore" --home "$home" sessions
+          "$p_spore" --home "$home" jobs
+          # Creating a session loads the Pi runtime from the installed package,
+          # as the Windows portable smoke does; no model request is sent.
+          "$pspore" --home "$home" session new "npm package smoke" | tee "$output/session.txt"
+          grep -F "npm package smoke" "$output/session.txt"
+          (cd "$output/prefix" && node --input-type=module -e 'await import("./node_modules/p-spore/dist/pi/pi-runtime-adapter.js"); console.log("runtime modules load")')
+          test ! -e "$output/prefix/node_modules/@earendil-works/pi-ai" || echo "pi-ai was hoisted by this npm version"
+          if "$pspore" --home "$home" session window main 1000 2> "$output/window.txt"; then exit 1; fi
+          grep -F "integer from 32768" "$output/window.txt"
+          "$pspore" help | grep -F "session window ID TOKENS|model"
+          "$pspore" help | grep -F "session memory ID [--init-notes]"
+          "$pspore" help | grep -F "session interrupted ID"
+          "$pspore" help | grep -F "session source REF"
+          kill "$daemon_pid"
+          wait "$daemon_pid"
+          trap - EXIT
+          test ! -e "$home/run/daemon.sock"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: npm-080-proof
+          path: |
+            ${{ runner.temp }}/npm-proof/p-spore-0.1.80.tgz
+            ${{ runner.temp }}/npm-proof/*.json
+            ${{ runner.temp }}/npm-proof/sha256
+            ${{ runner.temp }}/npm-proof/daemon.log
+          retention-days: 1
