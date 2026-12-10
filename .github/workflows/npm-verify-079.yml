@@ -25,6 +25,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          npm --version
           stage="$RUNNER_TEMP/npm-stage"
           output="$RUNNER_TEMP/npm-proof"
           registry=https://registry.npmjs.org
