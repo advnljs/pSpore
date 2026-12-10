@@ -1,5 +1,5 @@
-import { contentText } from "@earendil-works/pi-ai";
 import { filterEvidenceText, filterMemoryText, MEMORY_REDACTION } from "../memory/memory-privacy.js";
+import { contentText } from "./pi-ai-helpers.js";
 /** Match the SDK's serialization boundaries without changing stored messages. */
 export function filterCompactionOutput(message) {
     if (message.role === "toolResult") {

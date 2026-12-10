@@ -2,7 +2,7 @@ import { mkdir, open, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 
-import { isContextOverflow, type AssistantMessage, type Model, type ToolCall, type ToolResultMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Model, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
 import {
   convertToLlm,
   createAgentSessionFromServices,
@@ -77,6 +77,7 @@ import { filterCompactionOutput } from "./compaction-privacy.js";
 import { boundToolResult, estimateTextTokens, withoutDuplicateToolPreview } from "./context-budget.js";
 import { installCurationRetryPause } from "./curation-retry-pause.js";
 import { installInlineLiteralReview } from "./inline-literal-review.js";
+import { isContextOverflowError } from "./pi-ai-helpers.js";
 import { ReadStall } from "./read-stall.js";
 
 type Clock = () => Date;
@@ -1807,8 +1808,7 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
         const item = this.#finishItem(record, event.message);
         if (event.message.role === "assistant") {
           record.respondedToPrompts = true;
-          record.contextOverflow = event.message.stopReason === "error"
-            && isContextOverflow(event.message, record.runtime.session.model?.contextWindow)
+          record.contextOverflow = isContextOverflowError(event.message)
             ? "The model context window is exhausted. Reduce context or use a model with a larger window."
             : undefined;
         }

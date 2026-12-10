@@ -1,7 +1,7 @@
-import { contentText } from "@earendil-works/pi-ai";
 import type { sessionEntryToContextMessages } from "@earendil-works/pi-coding-agent";
 
 import { filterEvidenceText, filterMemoryText, MEMORY_REDACTION } from "../memory/memory-privacy.js";
+import { contentText } from "./pi-ai-helpers.js";
 
 type CompactionMessage = ReturnType<typeof sessionEntryToContextMessages>[number];
 
