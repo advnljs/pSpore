@@ -1,5 +1,11 @@
 # Module: Electron Desktop
 
+## 会话窗口滑块上限 = 设置里的压缩触发窗口（0.1.80）
+
+- 运行时 `context` 快照新增 `configuredTriggerTokens`：开启自动压缩时为设置里的触发值（不受会话上限影响）；原 `triggerTokens` 仍是本会话实际压缩阈值 `min(触发值, 有效窗口 - 预留)`。桌面 `validation.ts` 校验该字段。
+- `renderer.ts` 的 `contextWindowCeiling(context)`：触发值小于模型窗口时，滑块最右端 = 触发值（`follows: "settings"`，标签「{tokens} · 跟随设置」）；否则 = 模型窗口（「跟随模型」）。档位只取小于最右端的值；最右端发 `tokens: null`。存储的上限高于最右端时，滑块停在最右端，提示「当前上限 … 高于这里的最大值，拖动后会被替换」。设置或上限在别处变化且未在拖动/保存中时，面板按新值重填。
+- 回归：`test/desktop/child-sessions.mjs` 断言最右端「100k · 跟随设置」、提示含触发值、档位数、按键防抖只保存一次、别处设的 120k 上限提示，以及触发值大于模型窗口时回到「跟随模型」；`test/integration/session-context-window.test.ts` 断言 `configuredTriggerTokens`。
+
 ## 存量会话历史补齐、标题旁子 Agent 与窗口滑块（0.1.78）
 
 - 历史补齐：`renderer.ts` 的 `loadOlderHistory(automatic)` 用共享 `missingHistoryPage`（`src/ui/shared/protocol-state.ts`）计算缺页：有 `messageOffset` 时取其前一页；消息为空但 `messageCount` 更大时取尾页（兼容旧 Daemon 发来的空快照）。`renderConversation` 末尾调用 `fillShortTranscript`：所选会话缺历史且 `scrollTop < 240` 就自动拉取；消息为空且缺历史时显示 `.history-loading`「正在载入这段对话…」，不显示欢迎页。拉取失败后 `HISTORY_RETRY_MS`（4 秒）内不再拉取（滚动触发的也一样：切换会话替换内容时滚动位置会变，会触发 scroll 事件），计时到后重绘再试。`applyTranscriptPage` 对空会话接受到达末尾的页作为尾部。

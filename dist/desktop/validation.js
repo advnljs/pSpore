@@ -280,6 +280,9 @@ function validateSessionMetadata(value, path) {
             throw new Error(`${path}.context.estimated is invalid`);
         if (context["triggerTokens"] !== undefined)
             nonNegativeInteger(context["triggerTokens"], `${path}.context.triggerTokens`);
+        if (context["configuredTriggerTokens"] !== undefined) {
+            nonNegativeInteger(context["configuredTriggerTokens"], `${path}.context.configuredTriggerTokens`);
+        }
         if (context["modelWindow"] !== undefined)
             nonNegativeInteger(context["modelWindow"], `${path}.context.modelWindow`);
     }

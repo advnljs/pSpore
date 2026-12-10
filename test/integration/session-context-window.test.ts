@@ -36,12 +36,15 @@ test("a session's context window cap drives its usage window and compaction thre
     assert.ok(modelWindow > 40_000, `fixture model window ${modelWindow} leaves room for a cap`);
     assert.equal(context()!.modelWindow, undefined);
     assert.equal(context()!.triggerTokens, modelWindow - 4_096);
+    // The trigger from settings is reported as is: the desktop slider ends there.
+    assert.equal(context()!.configuredTriggerTokens, 900_000);
 
     const capped = await client!.command<RootSessionMetadata>("session.context-window", { tokens: 40_000 }, { sessionId });
     assert.equal(capped.contextWindow, 40_000);
     await waitFor(() => context()?.window === 40_000, "capped window");
     assert.equal(context()!.modelWindow, modelWindow);
     assert.equal(context()!.triggerTokens, 40_000 - 4_096, "automatic compaction starts below the cap");
+    assert.equal(context()!.configuredTriggerTokens, 900_000, "a cap does not change the configured trigger");
     assert.equal(root()?.contextWindow, 40_000);
 
     // A cap above the model's own window never widens it.

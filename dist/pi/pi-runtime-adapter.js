@@ -2079,7 +2079,9 @@ export class PiRuntimeAdapter {
             window,
             ...(modelWindow !== undefined && window < modelWindow ? { modelWindow } : {}),
             estimated: true,
-            ...(this.#autoCompaction?.enabled ? { triggerTokens: this.#compactionThreshold(record) } : {}),
+            ...(this.#autoCompaction?.enabled
+                ? { triggerTokens: this.#compactionThreshold(record), configuredTriggerTokens: this.#autoCompaction.triggerTokens }
+                : {}),
         };
     }
     #handle(record) {

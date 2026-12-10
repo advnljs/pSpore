@@ -1,5 +1,13 @@
 # Overall Progress
 
+## 2026-12-10 17:40 CST — 0.1.80：会话窗口滑块上限改为设置里的压缩触发窗口
+
+- 阶段目标：用户要求每个会话的窗口滑块上限改为设置里触发自动压缩的窗口。
+- 完成内容：运行时 `context` 快照新增 `configuredTriggerTokens`（设置里的触发值，开启自动压缩时提供）；桌面滑块最右端改为该触发值（标「跟随设置」，仍发 `null` 即不设会话上限），模型窗口更小或关闭自动压缩时仍为模型窗口；从 CLI/TUI 设过的高于最右端的上限在面板中提示；英文文案同步。版本升为 0.1.80。
+- 修改文件：`src/domain/runtime.ts`、`src/pi/pi-runtime-adapter.ts`、`src/desktop/validation.ts`、`src/desktop/renderer/{renderer,messages-en}.ts`、`test/desktop/child-sessions.mjs`、`test/integration/session-context-window.test.ts`、`package.json`、`package-lock.json`、`src/version.ts`、`dist/`。
+- 验证：pSpore 专用 Colima VM（Ubuntu aarch64，Node 24.22.2）`npm run check` 通过：689 项，676 通过、0 失败、13 跳过（含 `session-context-window` 集成测试）；VM 与 macOS 构建的 827 个 `dist/` 文件逐字节一致。macOS 上直接运行 `test/desktop/child-sessions.mjs --compiled-dir dist`（1920×1080）通过，截图确认滑块右端「100k · 跟随设置」与提示文案。
+- 当前状态：待合入 main 并按 `AGENTS.md` 发布 GitHub Release 与 npm。
+
 ## 2026-12-10 16:06 CST — 0.1.79：长期记忆候选 077 合入 main，GitHub Release 与 npm 公开发布
 
 - 阶段目标：用户要求将长期记忆优化代码收尾、合并到主分支并发布新版本。

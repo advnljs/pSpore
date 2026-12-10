@@ -493,7 +493,7 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
   assert.equal(await exists("#agent-compose-toggle"), false, "no global new child agent button");
   const alphaRow = `.session-row:has(.session-name[title="Alpha 长会话"])`;
   assert.equal(await exists(`${alphaRow} .session-spawn`), false, "the row no longer carries the new child agent action");
-  kernel.sessions[parentId] = { ...kernel.sessions[parentId], context: { tokens: 46_000, window: 128_000, estimated: true, triggerTokens: 100_000 } };
+  kernel.sessions[parentId] = { ...kernel.sessions[parentId], context: { tokens: 46_000, window: 128_000, estimated: true, triggerTokens: 100_000, configuredTriggerTokens: 100_000 } };
   publish("idle");
   await click(row("Alpha 长会话"));
   await waitFor(() => evaluate(`!document.querySelector('#context-window-button').hidden && !document.querySelector('#session-spawn-button').hidden`), "title controls shown");
@@ -523,18 +523,22 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
     win.webContents.sendInputEvent({ type: "keyDown", keyCode });
     win.webContents.sendInputEvent({ type: "keyUp", keyCode });
   };
-  const capTo = (tokens, modelWindow = 128_000) => {
+  const capTo = (tokens, modelWindow = 128_000, trigger = 100_000) => {
     const session = kernel.sessions[parentId];
-    const window = tokens ?? modelWindow;
+    const window = Math.min(tokens ?? modelWindow, modelWindow);
     kernel.sessions[parentId] = { ...session, rootSession: { ...session.rootSession, ...(tokens === null ? { contextWindow: undefined } : { contextWindow: tokens }) },
-      context: { tokens: 46_000, window, ...(tokens === null ? {} : { modelWindow }), estimated: true, triggerTokens: Math.min(100_000, window - 16_384) } };
+      context: { tokens: 46_000, window, ...(window < modelWindow ? { modelWindow } : {}), estimated: true,
+        triggerTokens: Math.min(trigger, window - 16_384), configuredTriggerTokens: trigger } };
     publish("idle");
   };
   await click("#context-window-button");
   await waitFor(() => evaluate(`!document.querySelector('#context-window-popover').hidden && document.activeElement?.id === 'context-window-slider'`), "popover open with the slider focused");
   assert.equal(await evaluate(`document.querySelector('#context-window-button').getAttribute('aria-expanded')`), "true");
-  assert.equal((await text("#context-window-value")).trim(), "128k · 跟随模型");
-  assert.match(await text("#context-window-hint"), /128,000/);
+  // The slider ends at the automatic compaction trigger from settings, not the model's 128k.
+  assert.equal((await text("#context-window-value")).trim(), "100k · 跟随设置");
+  assert.equal((await text("#context-window-max-label")).trim(), "100k · 跟随设置");
+  assert.match(await text("#context-window-hint"), /自动压缩触发窗口（100,000 tokens）/);
+  assert.equal(await evaluate(`document.querySelector('#context-window-slider').max`), "3", "32k, 50k, 64k and the trigger");
   const popover = await evaluate(`(() => {
     const b = document.querySelector('#context-window-popover').getBoundingClientRect();
     const button = document.querySelector('#context-window-button').getBoundingClientRect();
@@ -545,6 +549,7 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
   // Arrow keys step through the stops; the save waits for them to settle.
   await key("Left");
   await key("Left");
+  await key("Right");
   await waitFor(async () => (await text("#context-window-value")).trim() === "64k", "slider shows the stop it rests on");
   await waitFor(() => windowCommands().length === 1, "one save after the keys settle");
   await new Promise((done) => setTimeout(done, 500));
@@ -577,7 +582,27 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
   await waitFor(async () => (await text("#context-window-button")).trim() === "窗口 128k", "chip follows the model again");
   await click("#transcript");
   await waitFor(() => evaluate(`document.querySelector('#context-window-popover').hidden`), "a press outside closes the popover");
-  process.stdout.write("Desktop child sessions passed at 1920×1080: switching paints each conversation; task records open read-only and running tasks; briefs lead back to the parent; a record after a running group keeps the reader's place; emoji and interface marks render; held-back history loads by itself; child agents and the context window slider sit beside the title.\n");
+  // A cap set elsewhere above the trigger sits at the far right, and the hint says so.
+  await click(row("Alpha 长会话"));
+  capTo(120_000);
+  await waitFor(async () => (await text("#context-window-button")).trim() === "窗口 120k", "cap set elsewhere");
+  await click("#context-window-button");
+  await waitFor(() => evaluate(`!document.querySelector('#context-window-popover').hidden`), "popover over a cap above the trigger");
+  assert.equal((await text("#context-window-value")).trim(), "100k · 跟随设置");
+  assert.match(await text("#context-window-hint"), /当前上限 120,000 tokens/);
+  await key("Escape");
+  await waitFor(() => evaluate(`document.querySelector('#context-window-popover').hidden`), "closed over a cap above the trigger");
+  // A trigger at or above the model's window leaves the model's window as the far right.
+  capTo(null, 128_000, 200_000);
+  await waitFor(async () => (await text("#context-window-button")).trim() === "窗口 128k", "uncapped with a high trigger");
+  await click("#context-window-button");
+  await waitFor(() => evaluate(`!document.querySelector('#context-window-popover').hidden`), "popover with the model as the far right");
+  assert.equal((await text("#context-window-value")).trim(), "128k · 跟随模型");
+  assert.match(await text("#context-window-hint"), /跟随模型（128,000 tokens）/);
+  await key("Escape");
+  await waitFor(() => evaluate(`document.querySelector('#context-window-popover').hidden`), "closed with the model as the far right");
+  assert.equal(windowCommands().length, 3, "opening and closing the popover saves nothing");
+  process.stdout.write("Desktop child sessions passed at 1920×1080: switching paints each conversation; task records open read-only and running tasks; briefs lead back to the parent; a record after a running group keeps the reader's place; emoji and interface marks render; held-back history loads by itself; child agents and the context window slider, which ends at the compaction trigger, sit beside the title.\n");
 }
 
 async function waitFor(check, label, within = 8_000) {

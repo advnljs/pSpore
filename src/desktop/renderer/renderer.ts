@@ -133,12 +133,13 @@ let renamingSessionId: string | undefined;
 let composingParentId: string | undefined;
 /**
  * The root session the context window popover is editing, the slider's stops
- * (the last one is the model's own window, meaning "follow the model") and the
- * stored setting it last showed.
+ * (the last one is the ceiling, which stores no cap), what that ceiling follows
+ * and the stored setting it last showed.
  */
 let contextWindowTarget: {
   sessionId: string;
   stops: number[];
+  follows: ContextWindowCeiling["follows"];
   shown: number | undefined;
   /** A saved value whose snapshot has not arrived yet; until it does, the slider stays put. */
   awaiting?: { tokens: number | undefined };
@@ -1076,15 +1077,35 @@ const CONTEXT_WINDOW_STOPS = [
   800_000, 1_000_000, 1_500_000, 2_000_000, 3_000_000, 4_000_000, 6_000_000, 8_000_000,
 ];
 
+interface ContextWindowCeiling {
+  tokens: number;
+  follows: "settings" | "model";
+}
+
+/**
+ * The slider's far right, which stores no cap. Automatic compaction starts at
+ * the trigger set in settings, so a cap above it would not compact any sooner:
+ * the slider ends there, or at the model's own window when that is smaller or
+ * automatic compaction is off.
+ */
+function contextWindowCeiling(context: NonNullable<SessionView["context"]>): ContextWindowCeiling {
+  // Without modelWindow the effective window is the model's own: there is no cap, or the cap is not below it.
+  const modelWindow = context.modelWindow ?? context.window;
+  const trigger = context.configuredTriggerTokens;
+  return trigger !== undefined && trigger < modelWindow
+    ? { tokens: trigger, follows: "settings" }
+    : { tokens: modelWindow, follows: "model" };
+}
+
 /**
  * The positions the slider offers: the smallest allowed cap, the usual stops
- * under the model's window, a cap set elsewhere (the CLI takes any integer) so
- * it can still be shown, and last the model's window itself — no cap.
+ * under the ceiling, a cap set elsewhere (the CLI takes any integer) so it can
+ * still be shown, and last the ceiling itself — no cap.
  */
-function contextWindowStops(modelWindow: number, current: number | undefined): number[] {
-  const stops = new Set([MIN_SESSION_CONTEXT_WINDOW, ...CONTEXT_WINDOW_STOPS].filter((tokens) => tokens < modelWindow));
-  if (current !== undefined && current < modelWindow) stops.add(current);
-  return [...[...stops].sort((left, right) => left - right), modelWindow];
+function contextWindowStops(ceiling: number, current: number | undefined): number[] {
+  const stops = new Set([MIN_SESSION_CONTEXT_WINDOW, ...CONTEXT_WINDOW_STOPS].filter((tokens) => tokens < ceiling));
+  if (current !== undefined && current < ceiling) stops.add(current);
+  return [...[...stops].sort((left, right) => left - right), ceiling];
 }
 
 function formatWindow(tokens: number): string {
@@ -1137,8 +1158,9 @@ function renderContextWindowChip(snapshot: DesktopStoreSnapshot): void {
       target.shown = owner.contextWindow;
       delete target.awaiting;
     }
-  } else if (!contextWindowSaving && !contextWindowPending && owner.contextWindow !== target.shown) {
-    // The setting was changed elsewhere: show what is stored now.
+  } else if (!contextWindowSaving && !contextWindowPending
+    && (owner.contextWindow !== target.shown || contextWindowCeiling(context).tokens !== target.stops.at(-1))) {
+    // The cap or the compaction trigger was changed elsewhere: show what applies now.
     fillContextWindow(snapshot);
   }
 }
@@ -1157,22 +1179,31 @@ function fillContextWindow(snapshot: DesktopStoreSnapshot): boolean {
   const root = snapshot.kernel.sessions[ownerId]?.rootSession;
   const context = snapshot.kernel.sessions[snapshot.selectedSessionId]?.context;
   if (!root || !context) return false;
-  // Without modelWindow the effective window is the model's own: there is no cap, or the cap is not below it.
-  const modelWindow = context.modelWindow ?? context.window;
-  const stops = contextWindowStops(modelWindow, root.contextWindow);
-  contextWindowTarget = { sessionId: ownerId, stops, shown: root.contextWindow };
+  const ceiling = contextWindowCeiling(context);
+  const stops = contextWindowStops(ceiling.tokens, root.contextWindow);
+  contextWindowTarget = { sessionId: ownerId, stops, follows: ceiling.follows, shown: root.contextWindow };
   const slider = elements.contextWindowSlider;
   slider.max = String(stops.length - 1);
   const stored = root.contextWindow === undefined ? -1 : stops.indexOf(root.contextWindow);
   slider.value = String(stored < 0 ? stops.length - 1 : stored);
   slider.disabled = stops.length < 2;
-  elements.contextWindowMinLabel.textContent = formatWindow(stops[0] ?? modelWindow);
-  elements.contextWindowMaxLabel.textContent = t("{tokens} · 跟随模型", { tokens: formatWindow(modelWindow) });
+  elements.contextWindowMinLabel.textContent = formatWindow(stops[0] ?? ceiling.tokens);
+  elements.contextWindowMaxLabel.textContent = followLabel(ceiling.follows, formatWindow(ceiling.tokens));
   const name = rootSessionName(root) ?? shortId(ownerId);
+  const tokens = ceiling.tokens.toLocaleString();
+  const settings = ceiling.follows === "settings";
   const parts = [
     stops.length < 2
-      ? t("模型窗口 {tokens} tokens，已经不能再调小。", { tokens: modelWindow.toLocaleString() })
-      : t("拖动后松开即生效；最右端跟随模型（{tokens} tokens）。", { tokens: modelWindow.toLocaleString() }),
+      ? settings
+        ? t("设置里的自动压缩触发窗口是 {tokens} tokens，已经不能再调小。", { tokens })
+        : t("模型窗口 {tokens} tokens，已经不能再调小。", { tokens })
+      : settings
+        ? t("拖动后松开即生效；最右端跟随设置里的自动压缩触发窗口（{tokens} tokens）。", { tokens })
+        : t("拖动后松开即生效；最右端跟随模型（{tokens} tokens）。", { tokens }),
+    // A cap stored above the ceiling (the CLI takes any integer) sits at the far right without being it.
+    root.contextWindow !== undefined && root.contextWindow > ceiling.tokens
+      ? t("当前上限 {tokens} tokens 高于这里的最大值，拖动后会被替换。", { tokens: root.contextWindow.toLocaleString() })
+      : "",
     t("上限决定上下文用量显示和自动压缩时机。"),
     selectedAgent(snapshot) ? t("子任务沿用父会话「{name}」的设置。", { name }) : t("本会话的子任务也沿用此设置。"),
   ];
@@ -1196,14 +1227,19 @@ function showContextWindowStop(): void {
   const tokens = contextWindowAtSlider();
   if (!target || tokens === undefined) return;
   const shown = tokens ?? target.stops.at(-1) ?? 0;
-  const text = tokens === null
-    ? t("{tokens} · 跟随模型", { tokens: formatWindow(shown) })
-    : formatWindow(shown);
+  const text = tokens === null ? followLabel(target.follows, formatWindow(shown)) : formatWindow(shown);
   elements.contextWindowValue.textContent = text;
   elements.contextWindowValue.classList.toggle("capped", tokens !== null);
   elements.contextWindowSlider.setAttribute("aria-valuetext", tokens === null
-    ? t("跟随模型，{tokens} tokens", { tokens: shown.toLocaleString() })
+    ? target.follows === "settings"
+      ? t("跟随设置，{tokens} tokens", { tokens: shown.toLocaleString() })
+      : t("跟随模型，{tokens} tokens", { tokens: shown.toLocaleString() })
     : t("{tokens} tokens", { tokens: shown.toLocaleString() }));
+}
+
+/** The far right's label: the ceiling and what it follows. */
+function followLabel(follows: ContextWindowCeiling["follows"], tokens: string): string {
+  return follows === "settings" ? t("{tokens} · 跟随设置", { tokens }) : t("{tokens} · 跟随模型", { tokens });
 }
 
 /**

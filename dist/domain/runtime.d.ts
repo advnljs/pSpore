@@ -145,13 +145,16 @@ export interface SessionMetadata {
     /** Active model context, distinct from cumulative billing/usage totals. */
     /**
      * `window` is the effective window. `modelWindow` is present only when a
-     * session cap makes it smaller than the model's own window.
+     * session cap makes it smaller than the model's own window. With automatic
+     * compaction on, `triggerTokens` is where this session compacts and
+     * `configuredTriggerTokens` is the trigger set in settings, before any cap.
      */
     context?: {
         tokens: number;
         window: number;
         estimated: boolean;
         triggerTokens?: number;
+        configuredTriggerTokens?: number;
         modelWindow?: number;
     };
     /** Total transcript messages the daemon holds, independent of what is sent. */
