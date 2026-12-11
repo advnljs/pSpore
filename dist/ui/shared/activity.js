@@ -97,7 +97,7 @@ function genericActivity(current, event) {
     const payload = asRecord(event.payload);
     const sessionId = stringValue(payload["sessionId"]);
     const pair = pairedEvent(event.type);
-    const previous = pair?.phase === "completed"
+    const previous = pair && (pair.phase === "completed" || pair.key === "retry")
         ? [...current].reverse().find((activity) => (activity.toolName === pair.key
             && activity.status === "running"
             && activity.sessionId === sessionId))
@@ -126,7 +126,7 @@ function genericActivity(current, event) {
 function pairedEvent(type) {
     if (type === "run.started")
         return { key: "run", phase: "started" };
-    if (type === "run.settled")
+    if (type === "run.settled" || type === "runtime.error")
         return { key: "run", phase: "completed" };
     if (type === "compaction.started")
         return { key: "compaction", phase: "started" };
@@ -167,10 +167,11 @@ function genericPresentation(type, payload) {
     }
     if (type === "retry.completed") {
         const succeeded = payload["success"] === true;
+        const aborted = payload["aborted"] === true;
         return {
             kind: "retry",
-            status: succeeded ? "succeeded" : "failed",
-            label: succeeded ? "Model retry succeeded" : "Model retry failed",
+            status: succeeded || aborted ? "succeeded" : "failed",
+            label: aborted ? "Model retry stopped" : succeeded ? "Model retry succeeded" : "Model retry failed",
             summary: numberValue(payload["attempt"]) === undefined ? "automatic retry" : `attempt ${numberValue(payload["attempt"])}`,
         };
     }

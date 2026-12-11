@@ -432,6 +432,28 @@ kbd .ui-icon { width: 12px; height: 12px; vertical-align: -2px; }
   animation: activity-travel 1.1s linear infinite;
 }
 /* Waiting on the reader: nothing will move until they act, so it insists. */
+.run-activity[data-phase="retry"] {
+  color: var(--honey);
+  border-color: color-mix(in srgb, var(--honey) 38%, var(--border));
+  background: var(--honey-soft);
+}
+.run-activity[data-phase="retry"] .run-activity-mark {
+  border: 2px solid color-mix(in srgb, var(--honey) 25%, transparent);
+  border-top-color: var(--honey);
+  animation: spin 900ms linear infinite;
+}
+.run-activity[data-phase="model-error"] {
+  color: var(--rust);
+  border-color: color-mix(in srgb, var(--rust) 38%, var(--border));
+  background: var(--rust-soft);
+}
+.run-activity[data-phase="model-error"] .run-activity-mark {
+  display: grid;
+  place-items: center;
+  border: 1px solid currentColor;
+  font: 700 9px/1 var(--font-mono);
+}
+.run-activity[data-phase="model-error"] .run-activity-mark::before { content: "!"; }
 .run-activity[data-phase="approval"] { border-color: var(--honey); color: var(--honey); }
 .run-activity[data-phase="approval"] .run-activity-mark {
   background: var(--honey);

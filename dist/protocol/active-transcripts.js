@@ -40,6 +40,7 @@ export class ActiveTranscripts {
             return;
         }
         if (type === "transcript.item.started" || type === "transcript.item.finished" || type === "run.started"
+            || (type === "retry.started" && typeof payload["discardedItemId"] === "string")
             || type === "run.settled" || type === "runtime.error" || type === "session.replaced" || type === "session.closed") {
             this.#items.delete(sessionId);
         }

@@ -166,7 +166,7 @@ const SESSION_DELETE_ARM_MS = 5_000;
  * the reader is asking is "how long has this been showing me nothing", which is
  * a question about their own screen.
  */
-let activityPhase: { key: string; since: number } | undefined;
+let activityPhase: { key: string; since: number; retryAt?: number } | undefined;
 let activityTicker: number | undefined;
 let indexingTicker: number | undefined;
 
@@ -3390,37 +3390,53 @@ function renderActivities(activities: readonly DesktopActivity[]): void {
  * and its own elapsed clock.
  */
 function renderRunActivity(snapshot: DesktopStoreSnapshot): void {
-  const phase = snapshot.kernel.sessions[snapshot.selectedSessionId]?.compaction?.status === "running"
-    ? undefined : currentRunPhase(snapshot);
+  const phase = currentRunPhase(snapshot);
   if (!phase) {
     activityPhase = undefined;
     stopActivityTicker();
     elements.runActivity.hidden = true;
     return;
   }
-  if (activityPhase?.key !== phase.key) activityPhase = { key: phase.key, since: Date.now() };
+  if (activityPhase?.key !== phase.key) {
+    activityPhase = { key: phase.key, since: Date.now(), ...(phase.retryAt === undefined ? {} : { retryAt: phase.retryAt }) };
+  }
   elements.runActivity.hidden = false;
   elements.runActivity.dataset["phase"] = phase.kind;
   elements.runActivityMark.dataset["phase"] = phase.kind;
   elements.runActivityLabel.textContent = phase.label;
-  const seconds = Math.floor((Date.now() - (activityPhase?.since ?? Date.now())) / 1000);
-  // Silence for a second or two is normal; a count that only appears after that
-  // keeps the line calm while still answering "how long" when it matters.
-  elements.runActivityElapsed.textContent = seconds >= 2 ? t("已 {value}", { value: formatElapsed(seconds) }) : "";
-  startActivityTicker();
+  if (phase.kind === "model-error") {
+    elements.runActivityElapsed.textContent = "";
+    stopActivityTicker();
+  } else {
+    renderActivityTime();
+    startActivityTicker();
+  }
 }
 
 interface RunPhase {
   /** Identity of the phase; a change restarts the elapsed clock. */
   key: string;
-  kind: "approval" | "tool" | "streaming" | "thinking" | "waiting";
+  kind: "approval" | "tool" | "streaming" | "thinking" | "waiting" | "retry" | "model-error";
   label: string;
+  retryAt?: number;
 }
 
 function currentRunPhase(snapshot: DesktopStoreSnapshot): RunPhase | undefined {
   const sessionId = snapshot.selectedSessionId;
+  const session = snapshot.kernel.sessions[sessionId];
   const child = selectedAgent(snapshot);
+  const retry = session?.modelRetry;
+  if (retry?.status === "failed") {
+    return { key: `model-error:${sessionId}`, kind: "model-error", label: t("LLM 报错 · 已重试 {value} 次", { value: retry.attempt }) };
+  }
   if (child && terminalAgentStatus(child.status)) return undefined;
+  if (retry?.status === "retrying") {
+    return {
+      key: `retry:${sessionId}:${retry.attempt}:${retry.retryAt}`, kind: "retry", retryAt: retry.retryAt,
+      label: t("LLM 请求失败 · 重试 {attempt}/{total}", { attempt: retry.attempt, total: retry.maxAttempts }),
+    };
+  }
+  if (session?.compaction?.status === "running") return undefined;
   // An approval blocks the run until the reader acts, so it outranks everything
   // else: nothing will move until it is answered.
   const approval = Object.values(snapshot.kernel.approvals)
@@ -3429,7 +3445,6 @@ function currentRunPhase(snapshot: DesktopStoreSnapshot): RunPhase | undefined {
     return { key: `approval:${approval.id}`, kind: "approval", label: t("等待你批准 {capability}", { capability: approval.capability }) };
   }
 
-  const session = snapshot.kernel.sessions[sessionId];
   const running = (child?.status ?? session?.status) === "running";
   if (!running) return undefined;
 
@@ -3452,14 +3467,18 @@ function currentRunPhase(snapshot: DesktopStoreSnapshot): RunPhase | undefined {
 /** The elapsed count has to advance without new frames, so it drives itself. */
 function startActivityTicker(): void {
   if (activityTicker !== undefined) return;
-  activityTicker = window.setInterval(() => {
-    if (elements.runActivity.hidden || !activityPhase) {
-      stopActivityTicker();
-      return;
-    }
-    const seconds = Math.floor((Date.now() - activityPhase.since) / 1000);
-    elements.runActivityElapsed.textContent = seconds >= 2 ? t("已 {value}", { value: formatElapsed(seconds) }) : "";
-  }, 1_000);
+  activityTicker = window.setInterval(renderActivityTime, 1_000);
+}
+
+function renderActivityTime(): void {
+  if (elements.runActivity.hidden || !activityPhase) return;
+  if (activityPhase.retryAt !== undefined) {
+    const remaining = Math.ceil((activityPhase.retryAt - Date.now()) / 1_000);
+    elements.runActivityElapsed.textContent = remaining > 0 ? t("{value} 秒后重试", { value: remaining }) : t("正在重试…");
+    return;
+  }
+  const seconds = Math.floor((Date.now() - activityPhase.since) / 1000);
+  elements.runActivityElapsed.textContent = seconds >= 2 ? t("已 {value}", { value: formatElapsed(seconds) }) : "";
 }
 
 function stopActivityTicker(): void {

@@ -90,6 +90,29 @@ test("desktop store applies authoritative snapshot and coalesced deltas in seque
   assert.equal(store.snapshot().streamingThinking["main"], undefined);
 });
 
+test("repeated model retries update one activity and discard the failed streaming fragment", () => {
+  const store = new DesktopStore();
+  store.applyFrame({ version: 1, kind: "snapshot", snapshot: initialKernelState(), cursors: { stream: 0 } });
+  store.applyFrame(eventFrame(1, "run.started", { sessionId: "main" }));
+  store.applyFrame({
+    version: 1, kind: "delta", streamId: "stream", fromSeq: 2, seq: 2,
+    sessionId: "main", itemId: "failed-item", channel: "text", text: "Partial answer",
+  });
+  assert.equal(store.snapshot().streamingText["main"], "Partial answer");
+  store.applyFrame(eventFrame(3, "retry.started", {
+    sessionId: "main", attempt: 1, maxAttempts: 10, delayMs: 10_000, discardedItemId: "failed-item",
+  }));
+  assert.equal(store.snapshot().streamingText["main"], undefined);
+  store.applyFrame(eventFrame(4, "retry.started", { sessionId: "main", attempt: 2, maxAttempts: 10, delayMs: 10_000 }));
+  const retries = () => store.snapshot().activities.filter(({ toolName }) => toolName === "retry");
+  assert.equal(retries().length, 1);
+  assert.equal(retries()[0]?.summary, "attempt 2 of 10");
+  store.applyFrame(eventFrame(5, "retry.completed", { sessionId: "main", attempt: 2, success: false }));
+  store.applyFrame(eventFrame(6, "runtime.error", { sessionId: "main", message: "Model retries exhausted" }));
+  assert.equal(retries()[0]?.status, "failed");
+  assert.ok(store.snapshot().activities.every(({ status }) => status === "failed"));
+});
+
 test("desktop store detects IPC ordering gaps and replaces stale state with a snapshot", () => {
   const store = new DesktopStore();
   store.applyBootstrap({

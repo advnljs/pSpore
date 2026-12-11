@@ -258,8 +258,9 @@ export function renderTuiSnapshot(
     innerWidth,
   ), innerWidth);
   const activeState = activeWorkLabel(state, animationFrame);
+  const activityColor = selected?.modelRetry?.status === "failed" ? "rust" : selected?.status === "running" ? "honey" : "muted";
   const context = fullRow(sideBySide(
-    ` ${paint("session", "faint", color)} ${paint(shortId(state.selectedSessionId), "lichen", color)}   ${paint(activeState, selected?.status === "running" ? "honey" : "muted", color)}`,
+    ` ${paint("session", "faint", color)} ${paint(shortId(state.selectedSessionId), "lichen", color)}   ${paint(activeState, activityColor, color)}`,
     `${stat("context", selected?.context ? `~${formatTokens(selected.context.tokens)}` : "—", color)}   ${stat("total", formatTokens(selected?.usage.total ?? 0), color)}   ${stat("rev", String(state.kernel.revision), color)}   ${stat("approvals", String(metrics.pendingApprovals), color)} `,
     innerWidth,
   ), innerWidth);
@@ -621,6 +622,9 @@ function paint(value: string, tone: Tone, color: boolean): string {
 
 function activeWorkLabel(state: TuiStoreSnapshot, animationFrame: number): string {
   const selected = state.kernel.sessions[state.selectedSessionId];
+  const retry = selected?.modelRetry;
+  if (retry?.status === "failed") return `LLM error after ${retry.attempt} retries`;
+  if (retry?.status === "retrying") return `Retrying model (${retry.attempt}/${retry.maxAttempts})`;
   if (selected?.status !== "running") return selected?.status ?? "idle";
   const spinner = SPINNER_FRAMES[Math.abs(animationFrame) % SPINNER_FRAMES.length] ?? "·";
   const activity = [...state.activities].reverse().find((item) => (

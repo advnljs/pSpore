@@ -1,5 +1,9 @@
 # Todo
 
+## 2026-12-11　0.1.81 发版
+
+- P0｜待发布：从与 Git 一致的 `dist/` 打包，先核验 GitHub Release，完成 npm 网页授权后发布并从 registry 新装复验。
+
 ## 2026-12-10　0.1.80 npm 发布待授权
 
 - P0｜阻塞（等待用户）：npm `p-spore@0.1.80` 尚未发布。GitHub Release v0.1.80 已公开并核验。用户完成网页授权后，用已验证的候选包 `.cache/npm-release/0.1.80/p-spore-0.1.80.tgz`（SHA-256 `cb9645e8…6458`）执行 `npm publish <tgz> --access public --auth-type=web --ignore-scripts`；随后核对 registry `latest`、shasum 与 tarball 字节，并在 `claude/npm-verify-080` 加 `.github/npm-verify-080-registry.sha256` 做 registry 全新安装复验。

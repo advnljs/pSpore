@@ -20,6 +20,7 @@ import { toolInputText } from "../ui/shared/activity.js";
 import { filterCompactionOutput } from "./compaction-privacy.js";
 import { boundToolResult, estimateTextTokens, withoutDuplicateToolPreview } from "./context-budget.js";
 import { installCurationRetryPause } from "./curation-retry-pause.js";
+import { modelRetryFailure, retryModelRequests } from "./model-retry.js";
 import { installInlineLiteralReview } from "./inline-literal-review.js";
 import { isContextOverflowError } from "./pi-ai-helpers.js";
 import { ReadStall } from "./read-stall.js";
@@ -204,6 +205,7 @@ export class PiRuntimeAdapter {
         }
         record.abortRequested = false;
         record.lastError = undefined;
+        delete record.modelRetry;
         record.contextOverflow = undefined;
         const identity = { commandId, userInput: origin === "user" ? input : undefined,
             ...(admittedReceipt !== undefined ? { receiptId: admittedReceipt } : {}) };
@@ -276,6 +278,18 @@ export class PiRuntimeAdapter {
                     record.lastError = READ_STALL_STOP;
                     this.#emitPromptEnd(record, "runtime.error", { message: READ_STALL_STOP });
                 }
+                else if (record.modelRetry?.status === "failed") {
+                    await this.#syncSession(record);
+                    if (record.abortRequested)
+                        break;
+                    const message = modelRetryFailure(record.modelRetry.attempt);
+                    if (!record.runtime.session.pendingMessageCount) {
+                        record.acceptingQueuedInput = false;
+                        throw new Error(message);
+                    }
+                    record.lastError = message;
+                    this.#emitPromptEnd(record, "runtime.error", { message: record.lastError });
+                }
                 else {
                     await this.#compactAtConfiguredThreshold(record);
                 }
@@ -317,6 +331,7 @@ export class PiRuntimeAdapter {
                     }
                     record.startingPrompt = nextInput;
                     record.lastError = undefined;
+                    delete record.modelRetry;
                     await this.#restoreQueue(record, queue);
                     if (record.abortRequested)
                         break;
@@ -593,6 +608,7 @@ export class PiRuntimeAdapter {
             queueRevision: record.queueRevision,
             ...(record.interruptedRequests?.count ? { interruptedRequestCount: record.interruptedRequests.count } : {}),
             ...(record.compaction ? { compaction: { ...record.compaction } } : {}),
+            ...(record.modelRetry ? { modelRetry: { ...record.modelRetry } } : {}),
             usage: {
                 input: stats.tokens.input,
                 output: stats.tokens.output,
@@ -862,6 +878,9 @@ export class PiRuntimeAdapter {
                         : {}),
                 },
             });
+            // Turn retries and summarization both use the wrapped model call. Avoid
+            // stacking Pi's exponential backoff on top of pSpore's fixed schedule.
+            services.settingsManager.applyOverrides({ retry: { enabled: false } });
             const refresh = spec.authorization === undefined ? spec.refreshPinnedMemory : undefined;
             let activeFiles = contextFiles;
             let agentsFiles = contextFiles.map(({ path, content }) => ({ path, content }));
@@ -1345,6 +1364,14 @@ export class PiRuntimeAdapter {
                         return;
                     try {
                         await this.#syncSession(record);
+                        if (record.modelRetry?.status === "failed") {
+                            // Pi may start a queued message before returning control to the
+                            // adapter. Settle the failed prompt while it still owns the IDs.
+                            record.lastError = modelRetryFailure(record.modelRetry.attempt);
+                            this.#emitPromptEnd(record, "runtime.error", { message: record.lastError });
+                            record.lastError = undefined;
+                            delete record.modelRetry;
+                        }
                     }
                     catch (error) {
                         this.#emit(record, "runtime.error", { message: toError(error).message }, false, record.activePromptIds);
@@ -1517,6 +1544,25 @@ export class PiRuntimeAdapter {
         record.unsubscribe?.();
         record.restoreAppend?.();
         const manager = session.sessionManager;
+        delete record.modelRetry;
+        session.agent.streamFunction = retryModelRequests(session.agent.streamFunction, {
+            scheduled: (attempt, maxAttempts, delayMs) => {
+                const discardedItemId = record.streaming?.id;
+                record.streaming = undefined;
+                this.#articlePreviews.clearSession(record.spec.sessionId);
+                record.modelRetry = { status: "retrying", attempt, maxAttempts, retryAt: this.#clock().getTime() + delayMs };
+                this.#emit(record, "retry.started", { attempt, maxAttempts, delayMs, discardedItemId }, false);
+            },
+            completed: (attempt, outcome) => {
+                if (outcome === "exhausted")
+                    record.modelRetry = { status: "failed", attempt };
+                else
+                    delete record.modelRetry;
+                this.#emit(record, "retry.completed", {
+                    attempt, success: outcome === "succeeded", aborted: outcome === "aborted",
+                }, false);
+            },
+        });
         record.interruptedRequests = this.#interruptedByManager.get(manager);
         const append = manager.appendMessage;
         manager.appendMessage = (message) => {
@@ -1619,6 +1665,8 @@ export class PiRuntimeAdapter {
                 // continuation. Publish settled only when that entire task finishes.
                 if (!record.activeTask) {
                     record.runStarted = false;
+                    if (record.modelRetry?.status === "failed")
+                        record.lastError = modelRetryFailure(record.modelRetry.attempt);
                     if (record.lastError)
                         this.#emitPromptEnd(record, "runtime.error", { message: record.lastError });
                     else
@@ -1704,6 +1752,7 @@ export class PiRuntimeAdapter {
                 this.#publishQueue(record);
                 break;
             case "compaction_start":
+                delete record.modelRetry;
                 record.compactionStopRequested = false;
                 record.compactionSyncError = undefined;
                 record.compaction = {
@@ -1737,12 +1786,6 @@ export class PiRuntimeAdapter {
                 }, false);
                 break;
             }
-            case "auto_retry_start":
-                this.#emit(record, "retry.started", { attempt: event.attempt, maxAttempts: event.maxAttempts, delayMs: event.delayMs }, false);
-                break;
-            case "auto_retry_end":
-                this.#emit(record, "retry.completed", { attempt: event.attempt, success: event.success }, false);
-                break;
             default:
                 break;
         }

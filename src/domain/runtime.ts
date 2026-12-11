@@ -130,6 +130,11 @@ export interface RuntimeCompaction {
   error?: string;
 }
 
+/** Model request retry state, included in snapshots for reconnecting clients. */
+export type ModelRetry =
+  | { status: "retrying"; attempt: number; maxAttempts: number; retryAt: number }
+  | { status: "failed"; attempt: number };
+
 export type RootSessionTitleSource = "default" | "user" | "prompt" | "compaction";
 
 export interface RootSessionMetadata {
@@ -182,6 +187,7 @@ export interface SessionMetadata {
   queueRevision?: number;
   interruptedRequestCount?: number;
   compaction?: RuntimeCompaction;
+  modelRetry?: ModelRetry;
   usage: RuntimeUsage;
   rootSession?: RootSessionMetadata;
   lastError?: string;

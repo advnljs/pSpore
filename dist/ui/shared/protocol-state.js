@@ -280,6 +280,7 @@ export function applyProtocolEvent(current, event) {
         }
     }
     const finishesStreaming = event.type === "transcript.item.finished"
+        || (event.type === "retry.started" && typeof payload["discardedItemId"] === "string")
         || event.type === "run.settled"
         || event.type === "runtime.error"
         || event.type === "session.replaced";

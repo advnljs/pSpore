@@ -4,6 +4,7 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
+import { setImmediate as flush } from "node:timers/promises";
 
 import {
   InMemoryCredentialStore,
@@ -97,6 +98,125 @@ const spec = (cwd: string) => ({
 });
 
 describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
+  test("retries the failed model request after 10 seconds without replaying a completed tool", { timeout: 8_000 }, async ({ mock }) => {
+    let executions = 0;
+    const tool = defineTool({
+      name: "record_step", label: "Record", description: "Record one step", parameters: Type.Object({}),
+      execute: async () => {
+        executions++;
+        return { content: [{ type: "text", text: "Recorded" }], details: undefined };
+      },
+    });
+    const { adapter, faux, root } = await fixture({ createTools: () => [tool] });
+    await adapter.create(spec(root));
+    let contextBefore = "";
+    let contextAfter = "";
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall(tool.name, {}), { stopReason: "toolUse" }),
+      (context) => {
+        contextBefore = JSON.stringify(context);
+        return fauxAssistantMessage("Discard this fragment", { stopReason: "error", errorMessage: "HTTP 429" });
+      },
+      (context) => {
+        contextAfter = JSON.stringify(context);
+        return fauxAssistantMessage("Recovered");
+      },
+    ]);
+    const events: RuntimeEvent[] = [];
+    let scheduled!: (event: RuntimeEvent) => void;
+    const retry = new Promise<RuntimeEvent>((resolve) => { scheduled = resolve; });
+    adapter.subscribe("main", (event) => {
+      events.push(event);
+      if (event.type === "retry.started") scheduled(event);
+    });
+    mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    await adapter.prompt("main", "Record a step and confirm it.");
+    const event = await retry;
+    assert.equal(event.payload["delayMs"], 10_000);
+    assert.equal(typeof event.payload["discardedItemId"], "string");
+    assert.deepEqual(adapter.snapshot("main").modelRetry, {
+      status: "retrying", attempt: 1, maxAttempts: 10, retryAt: Date.now() + 10_000,
+    });
+    assert.equal(adapter.snapshot("main").status, "running");
+    mock.timers.tick(9_999);
+    await flush();
+    assert.equal(faux.state.callCount, 2);
+    mock.timers.tick(1);
+    await adapter.waitForIdle("main");
+    assert.equal(faux.state.callCount, 3);
+    assert.equal(executions, 1);
+    assert.equal(contextAfter, contextBefore);
+    assert.equal(adapter.snapshot("main").modelRetry, undefined);
+    assert.equal(adapter.branch("main").at(-1)?.text, "Recovered");
+    assert.ok(adapter.branch("main").every(({ text }) => !text.includes("Discard this fragment")));
+    assert.ok(events.some((item) => item.type === "retry.completed" && item.payload["success"] === true));
+    assert.ok(events.every((item) => item.type !== "runtime.error"));
+  });
+
+  test("exhausts exactly ten retries, clears the error on a new prompt, and cancels retry waits", { timeout: 8_000 }, async ({ mock }) => {
+    const { adapter, faux, root } = await fixture();
+    await adapter.create(spec(root));
+    const events: RuntimeEvent[] = [];
+    adapter.subscribe("main", (event) => events.push(event));
+    const waitForRetry = async (count: number) => {
+      while (events.filter(({ type }) => type === "retry.started").length < count) await flush();
+    };
+    const error = fauxAssistantMessage("", { stopReason: "error", errorMessage: "Upstream streaming service unavailable" });
+    faux.setResponses(Array.from({ length: 11 }, () => structuredClone(error)));
+    mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    await adapter.prompt("main", "Confirm the upstream service.");
+    const settled = assert.rejects(adapter.waitForIdle("main"), /LLM request failed after 10 retries/);
+    for (let attempt = 1; attempt <= 10; attempt++) {
+      await waitForRetry(attempt);
+      assert.deepEqual(adapter.snapshot("main").modelRetry, {
+        status: "retrying", attempt, maxAttempts: 10, retryAt: Date.now() + 10_000,
+      });
+      mock.timers.tick(10_000);
+    }
+    await settled;
+    assert.equal(faux.state.callCount, 11);
+    assert.equal(events.filter(({ type }) => type === "runtime.error").length, 1);
+    assert.equal(adapter.snapshot("main").status, "failed");
+    assert.deepEqual(adapter.snapshot("main").modelRetry, { status: "failed", attempt: 10 });
+
+    faux.setResponses([structuredClone(error), fauxAssistantMessage("This request was never sent")]);
+    await adapter.prompt("main", "Try again.");
+    await waitForRetry(11);
+    assert.equal(adapter.snapshot("main").modelRetry?.attempt, 1);
+    await adapter.abort("main", "Stop");
+    mock.timers.tick(10_000);
+    await flush();
+    assert.equal(faux.state.callCount, 12);
+    assert.equal(adapter.snapshot("main").modelRetry, undefined);
+    assert.equal(adapter.snapshot("main").status, "idle");
+    assert.equal(events.filter(({ type }) => type === "runtime.error").length, 1);
+  });
+
+  test("settles exhaustion for the failed prompt before running a queued follow-up", { timeout: 8_000 }, async ({ mock }) => {
+    const { adapter, faux, root } = await fixture();
+    await adapter.create(spec(root));
+    const error = () => fauxAssistantMessage("", { stopReason: "error", errorMessage: "HTTP 429" });
+    faux.setResponses([...Array.from({ length: 11 }, error), fauxAssistantMessage("Follow-up completed")]);
+    const events: RuntimeEvent[] = [];
+    adapter.subscribe("main", (event) => events.push(event));
+    mock.timers.enable({ apis: ["setTimeout"] });
+    await adapter.prompt("main", "Request A", "first");
+    for (let attempt = 1; attempt <= 10; attempt++) {
+      while (events.filter(({ type }) => type === "retry.started").length < attempt) await flush();
+      if (attempt === 1) await adapter.followUp("main", "Request B", "second");
+      mock.timers.tick(10_000);
+    }
+    await adapter.waitForIdle("main");
+    const settled = events.filter(({ type }) => type === "runtime.error" || type === "run.settled");
+    assert.deepEqual(settled.map(({ type, correlationId }) => [type, correlationId]), [
+      ["runtime.error", "first"], ["run.settled", "second"],
+    ]);
+    assert.equal(adapter.snapshot("main").modelRetry, undefined);
+    assert.equal(adapter.snapshot("main").status, "idle");
+    assert.equal(adapter.branch("main").at(-1)?.text, "Follow-up completed");
+    assert.equal(faux.state.callCount, 12);
+  });
+
   test("passes the original user input only while its interactive turn is being handled", { timeout: 8_000 }, async () => {
     const first = "Please run this in PowerShell";
     const following = "Read the ordinary file";
@@ -1763,7 +1883,7 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.equal(events.filter((event) => event.type === "run.settled").length, 1);
   });
 
-  test("failed automatic compaction is reported and does not silently continue", { timeout: 8_000 }, async () => {
+  test("failed automatic compaction retries and reports exhaustion without silently continuing", { timeout: 8_000 }, async ({ mock }) => {
     const tool = defineTool({ name: "failed_context_tool", label: "Failure fixture", description: "Return context", parameters: Type.Object({}), execute: async () => ({ content: [{ type: "text" as const, text: "evidence ".repeat(3_000) }], details: undefined }) });
     const { adapter, faux, root } = await fixture({ createTools: () => [tool], autoCompaction: { enabled: true, triggerTokens: 4_000, reserveTokens: 1_024, keepRecentTokens: 100 } });
     let workRequests = 0;
@@ -1772,15 +1892,23 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
       workRequests += 1;
       return fauxAssistantMessage(fauxToolCall(tool.name, {}), { stopReason: "toolUse" });
     };
-    faux.setResponses(Array.from({ length: 8 }, () => response));
+    faux.setResponses(Array.from({ length: 12 }, () => response));
     await adapter.create({ ...spec(root), enabledTools: [tool.name] });
     const events: RuntimeEvent[] = [];
     adapter.subscribe("main", (event) => events.push(event));
+    mock.timers.enable({ apis: ["setTimeout"] });
     await adapter.prompt("main", "report failed summary");
-    await assert.rejects(adapter.waitForIdle("main"), /fixture summary rejected/);
+    const settled = assert.rejects(adapter.waitForIdle("main"), /LLM request failed after 10 retries/);
+    for (let attempt = 1; attempt <= 10; attempt++) {
+      while (events.filter(({ type }) => type === "retry.started").length < attempt) await flush();
+      assert.equal(adapter.snapshot("main").compaction?.status, "running");
+      mock.timers.tick(10_000);
+    }
+    await settled;
     assert.equal(workRequests, 1);
+    assert.equal(faux.state.callCount, 12);
     assert.equal(adapter.snapshot("main").status, "failed");
-    assert.ok(events.some((event) => event.type === "compaction.completed" && String(event.payload["errorMessage"]).includes("fixture summary rejected")));
+    assert.ok(events.some((event) => event.type === "compaction.completed" && String(event.payload["errorMessage"]).includes("LLM request failed after 10 retries")));
     assert.equal(adapter.branch("main").filter((message) => message.role === "toolResult").length, 1);
     faux.setResponses(Array.from({ length: 8 }, () => (context) => fauxAssistantMessage(context.systemPrompt?.includes("summar") ? "Recovered summary: tool already completed." : "recovered after failed summary")));
     await adapter.prompt("main", "retry after summary service recovers");

@@ -1342,10 +1342,11 @@ function budgetViolation(
 
 /** The last view of a closed child session: nothing in it is still in progress. */
 function retiredView(view: SessionView): SessionView {
-  const { compaction, ...rest } = view;
+  const { compaction, modelRetry, ...rest } = view;
   return {
     ...rest,
     ...(compaction && compaction.status !== "running" ? { compaction } : {}),
+    ...(modelRetry?.status === "failed" ? { modelRetry } : {}),
     status: view.status === "failed" ? "failed" : "idle",
     queue: { steering: [], followUp: [] },
     retired: true,

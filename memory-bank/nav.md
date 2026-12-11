@@ -1,5 +1,7 @@
 # Project Navigation
 
+LLM 自动重试入口为 `src/pi/model-retry.ts`，接入点在 `src/pi/pi-runtime-adapter.ts`。桌面主状态行位于 `src/desktop/renderer/renderer.ts` 与 `styles.css`，回归在 `test/contract/pi-runtime-adapter.test.ts`。
+
 ## 长期记忆、历史交付与停滞处理
 
 - `src/memory/inline-literal-review.ts` 约束内联值复核所用的上下文和配置身份，`src/pi/inline-literal-review.ts` 只在一次正常工具续请求提供临时说明与参数，`test/integration/memory-inline-literal-review.test.ts` 验证提交、取消、冲突及预览记录。

@@ -201,7 +201,8 @@ export function renderTuiSnapshot(state, width = 160, height = 45, input = "", o
     const top = paint(`┌${"─".repeat(innerWidth)}┐`, "border", color);
     const header = fullRow(sideBySide(` ${paint("pSpore", "brand", color)}  ${paint("LOCAL COWORK AGENT", "faint", color)}`, `${paint(state.connected ? "● ONLINE" : "○ OFFLINE", state.connected ? "live" : "muted", color)}   ${paint(model, "model", color)} `, innerWidth), innerWidth);
     const activeState = activeWorkLabel(state, animationFrame);
-    const context = fullRow(sideBySide(` ${paint("session", "faint", color)} ${paint(shortId(state.selectedSessionId), "lichen", color)}   ${paint(activeState, selected?.status === "running" ? "honey" : "muted", color)}`, `${stat("context", selected?.context ? `~${formatTokens(selected.context.tokens)}` : "—", color)}   ${stat("total", formatTokens(selected?.usage.total ?? 0), color)}   ${stat("rev", String(state.kernel.revision), color)}   ${stat("approvals", String(metrics.pendingApprovals), color)} `, innerWidth), innerWidth);
+    const activityColor = selected?.modelRetry?.status === "failed" ? "rust" : selected?.status === "running" ? "honey" : "muted";
+    const context = fullRow(sideBySide(` ${paint("session", "faint", color)} ${paint(shortId(state.selectedSessionId), "lichen", color)}   ${paint(activeState, activityColor, color)}`, `${stat("context", selected?.context ? `~${formatTokens(selected.context.tokens)}` : "—", color)}   ${stat("total", formatTokens(selected?.usage.total ?? 0), color)}   ${stat("rev", String(state.kernel.revision), color)}   ${stat("approvals", String(metrics.pendingApprovals), color)} `, innerWidth), innerWidth);
     const offset = options.scrollOffset ?? 0;
     const mainWidth = wide ? contentWidth(innerWidth) : innerWidth - 2;
     let main;
@@ -516,6 +517,11 @@ function paint(value, tone, color) {
 }
 function activeWorkLabel(state, animationFrame) {
     const selected = state.kernel.sessions[state.selectedSessionId];
+    const retry = selected?.modelRetry;
+    if (retry?.status === "failed")
+        return `LLM error after ${retry.attempt} retries`;
+    if (retry?.status === "retrying")
+        return `Retrying model (${retry.attempt}/${retry.maxAttempts})`;
     if (selected?.status !== "running")
         return selected?.status ?? "idle";
     const spinner = SPINNER_FRAMES[Math.abs(animationFrame) % SPINNER_FRAMES.length] ?? "·";

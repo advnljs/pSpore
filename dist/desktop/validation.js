@@ -309,6 +309,21 @@ function validateSessionMetadata(value, path) {
                 nonNegativeInteger(compaction[field], `${path}.compaction.${field}`);
         }
     }
+    if (snapshot["modelRetry"] !== undefined) {
+        const retry = record(snapshot["modelRetry"], `${path}.modelRetry`);
+        const attempt = nonNegativeInteger(retry["attempt"], `${path}.modelRetry.attempt`);
+        if (attempt === 0)
+            throw new Error(`${path}.modelRetry.attempt must be positive`);
+        if (retry["status"] === "retrying") {
+            const maximum = nonNegativeInteger(retry["maxAttempts"], `${path}.modelRetry.maxAttempts`);
+            if (attempt > maximum)
+                throw new Error(`${path}.modelRetry.attempt exceeds maxAttempts`);
+            nonNegativeInteger(retry["retryAt"], `${path}.modelRetry.retryAt`);
+        }
+        else if (retry["status"] !== "failed") {
+            throw new Error(`${path}.modelRetry.status is invalid`);
+        }
+    }
     const usage = record(snapshot["usage"], `${path}.usage`);
     for (const field of ["input", "output", "cacheRead", "cacheWrite", "total", "costUsd"]) {
         const amount = usage[field];
