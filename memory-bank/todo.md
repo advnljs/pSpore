@@ -2,7 +2,7 @@
 
 ## 2026-12-11　0.1.81 发版
 
-- P0｜待发布：从与 Git 一致的 `dist/` 打包，先核验 GitHub Release，完成 npm 网页授权后发布并从 registry 新装复验。
+- P0｜等待 npm 网页授权。GitHub Release 及 npm 候选的原生 Linux 全新安装已核验。候选包保存在 `/Volumes/MacArchive/pSpore-Release-Evidence/0.1.81/p-spore-0.1.81.tgz`。重新完成网页登录后发布已核验的包，核对 registry `latest` 和 tarball 字节，再通过 `codex/npm-verify-081` 从 registry 新装复验。
 
 ## 2026-12-10　0.1.80 npm 发布待授权
 

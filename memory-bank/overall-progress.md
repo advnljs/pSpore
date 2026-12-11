@@ -1,5 +1,11 @@
 # Overall Progress
 
+## 2026-12-11 19:29 CST — 0.1.81 GitHub 公开发行
+
+- 发行提交 `f333a50` 已推送到 `main`。Linux CI 679 通过、14 跳过、0 失败，构建产物一致性通过。Linux x64、ARM64 和 Windows x64 正式打包均通过。标签 `v0.1.81` 指向该提交，公开发行的 16 个文件及 8 份 SHA-256 均已核验。[CI](https://github.com/advnljs/pSpore/actions/runs/48771048693) · [GitHub Release](https://github.com/advnljs/pSpore/releases/tag/v0.1.81)
+- npm 候选包共有 834 个文件，均与 Git 字节一致，SHA-256 为 `749539083f0d1e5279d43b42167b6e69b630f5c290353ffb025fc49d22fa6c21`。原生 Linux 上 161 项定向检查、全新 prefix 安装、两个 CLI 和隔离 Daemon 建立会话均通过；Linux 生成的包与本机候选逐字节一致。[npm 候选验收](https://github.com/advnljs/pSpore/actions/runs/48771047889)
+- 两次 npm 网页登录均到期，终端身份查询返回 E401。未执行发布，registry `latest` 仍为 0.1.79，0.1.81 尚不存在。已通过飞书发送关联本会话的登录提醒。
+
 ## 2026-12-11 19:10 CST — 实现 LLM 自动重试与桌面状态
 
 - 完成 Agent 模型请求和上下文摘要的固定间隔重试，桌面状态行显示次数、倒计时和耗尽样式，终端显示重试和最终失败。流式失败时清掉未完成片段，保留已完成工具。继续支持停止与排队消息。
