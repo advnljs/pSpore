@@ -1,5 +1,13 @@
 # Overall Progress
 
+## 2026-12-14 CST — 0.1.82：定时 agent 任务的 token 预算默认值与下限
+
+- 根因：`schedule` 工具要求模型自填 `budget`，模型常按“单次回答”理解，填了 `maxInputTokens: 40000`。实际预算累计整次运行的每次模型请求（每次重发指令、工具定义和已有对话），几次请求后即中止，文件未生成。
+- 新增 `src/automation/run-budget.ts`：`DEFAULT_ROOT_AGENT_BUDGET`（64 轮、256 次工具、50 万输入、10 万输出、32 子任务，与根会话默认一致，`AgentManager` 改为复用）和 agent 任务 token 下限（20 万输入、3.2 万输出）。
+- `job-store.ts`：`budget` 可省略，省略时用默认值；写入（工具、`job.put`、CLI `schedule put`）低于下限的 agent 任务被拒绝，错误说明计量方式、默认值和下限。磁盘上已有的旧任务继续加载，低于下限的项按默认值执行，文件原样保留，Daemon 日志写一条说明且不进入 degraded。命令任务不受影响。
+- `schedule` 工具说明改为由常量生成的预算规则；`daemon-run-executor.ts` 的超限原因追加“来自哪个定时任务的预算、可提高或省略”。README 中英文补充说明。版本字段与 `dist/` 同步到 0.1.82。
+- 验证：`tsc --noEmit` 通过；新增单元 4 项、daemon 集成 1 项。macOS 全量 697 项中 70 项失败，与未改动的 `origin/main` 同宿主基线名单完全一致（主要为 Linux `/proc` 依赖）。测试进程仅预加载 `/proc/<pid>/stat` 垫片后，daemon 中任务相关 5 项全部通过。发布门禁仍由原生 Linux CI 运行。
+
 ## 2026-12-11 19:29 CST — 0.1.81 GitHub 公开发行
 
 - 发行提交 `f333a50` 已推送到 `main`。Linux CI 679 通过、14 跳过、0 失败，构建产物一致性通过。Linux x64、ARM64 和 Windows x64 正式打包均通过。标签 `v0.1.81` 指向该提交，公开发行的 16 个文件及 8 份 SHA-256 均已核验。[CI](https://github.com/advnljs/pSpore/actions/runs/48771048693) · [GitHub Release](https://github.com/advnljs/pSpore/releases/tag/v0.1.81)

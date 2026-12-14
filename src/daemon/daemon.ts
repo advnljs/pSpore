@@ -434,10 +434,13 @@ export class PsporeDaemon {
         onError: (error) => void markDegraded(kernel, event, error),
       });
       let jobLoadFailure: Error | undefined;
-      await scheduler.initialize((error) => {
-        jobLoadFailure ??= error;
-        logWarning(error.message);
-      });
+      await scheduler.initialize(
+        (error) => {
+          jobLoadFailure ??= error;
+          logWarning(error.message);
+        },
+        (message) => logWarning(message),
+      );
       application.setAutomation(scheduler);
       options.onStartupProgress?.("restore-sessions");
       const sessionRestoreFailures = await application.restoreRootSessions();

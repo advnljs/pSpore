@@ -1,5 +1,11 @@
 # Module: Automation and Agents
 
+## 定时 agent 任务的预算默认值与下限（0.1.82）
+
+- `src/automation/run-budget.ts` 是根 agent 默认预算和 agent 任务 token 下限的唯一来源；`AgentManager` 默认根预算、`job-store` 省略 `budget` 时的默认值和 `schedule` 工具说明都从这里取值。
+- `parseJob(value, id, root, { stored, onNotice })`：写入时（`stored` 未设）低于下限直接报错；`loadAll` 以 `stored: true` 读取磁盘文件，低于下限的项替换为默认值并通过 `onNotice` → `Scheduler.initialize` 第二个回调 → Daemon `onWarning` 报告。说明不是错误，不会让 Daemon 进入 degraded。
+- 计量口径：`usage.input`/`output` 来自 Pi 会话统计，累计整次运行的所有模型请求；`input` 不含缓存读取。改下限时同步 README 中英文和 `test/unit/cron-job-store.test.ts`。
+
 ## 根会话免审批派发与会话级上下文窗口（0.1.77）
 
 - `PolicyEngine.#classify` 的 `agent_spawn`：请求没有 `jobId`/`runId` 且 `agentPath` 长度 ≤ 1（用户正在使用的根会话）时 `riskReasons` 为空，`ask_risky` 下直接允许；子任务（`agentPath` 含父级）、定时任务和运行仍带风险原因而请求审批。`agent.spawn` 仍属于 `MUTATING_CAPABILITIES`，所以 `ask_all` 仍询问，显式规则与 `deny` 优先。测试：`test/unit/host-policy-interfaces.test.ts`、`test/integration/agent-fork.test.ts`（不再出现 spawn 审批）。

@@ -35,7 +35,7 @@ export class DaemonRunExecutor implements RunExecutor {
         await this.#application.executeAgentRun(run, signal);
         return { status: "succeeded" };
       } catch (error) {
-        if (error instanceof AgentRunBudgetError) return { status: "budget_exhausted", reason: error.message };
+        if (error instanceof AgentRunBudgetError) return { status: "budget_exhausted", reason: budgetStopReason(run, error.message) };
         throw error;
       }
     }
@@ -67,4 +67,11 @@ export class DaemonRunExecutor implements RunExecutor {
     if (result.exitCode !== 0) throw new Error(`Scheduled command exited with code ${String(result.exitCode)}`);
     return { status: "succeeded" };
   }
+}
+
+/** Point at the setting that stopped a scheduled agent job, so the next run can be given room. */
+export function budgetStopReason(run: Pick<RunRecord, "jobId">, violation: string): string {
+  if (run.jobId === undefined) return violation;
+  return `${violation}. The limit comes from the budget of scheduled job ${run.jobId}: `
+    + "raise it, or leave budget out of the job to use the default, if the task needs more.";
 }

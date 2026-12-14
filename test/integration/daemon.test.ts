@@ -171,7 +171,7 @@ describe("daemon vertical slice", () => {
     const corrected = "# Curated Memory\n\n- Use the green workspace.\n";
     await writeFile(memoryPath, corrected);
     await client.command("job.put", {
-      job: { ...jobFile("fresh-memory"), kind: "agent", payload: { prompt: "Use the latest memory" } },
+      job: { ...agentJobFile("fresh-memory"), payload: { prompt: "Use the latest memory" } },
       expectedSha256: null,
     });
     const run = await client.command<RunRecord>("job.run", { jobId: "fresh-memory" });
@@ -325,6 +325,35 @@ describe("daemon vertical slice", () => {
     const listed = await client.command<JobDefinition[]>("jobs.list", {});
     assert.deepEqual(listed.map((job) => job.id), ["existing", "other"]);
     assert.equal(await readFile(join(jobs, "invalid.json"), "utf8"), "{ invalid job");
+  });
+
+  test("keeps an older agent job whose token budget is below the minimum and runs it with the default", async () => {
+    const home = await configuredHome();
+    const { paths } = await initializePsporeHome(home);
+    const jobs = join(paths.workspace, "jobs");
+    const legacy = {
+      ...agentJobFile("menu"),
+      budget: { maxTurns: 8, maxToolCalls: 40, maxInputTokens: 40_000, maxOutputTokens: 8_000, maxChildren: 0 },
+    };
+    await writeFile(join(jobs, "menu.json"), JSON.stringify(legacy));
+    const warnings: string[] = [];
+    const daemon = await PsporeDaemon.start({ home, onWarning: (warning) => warnings.push(warning) });
+    const client = new ProtocolClient({ socketPath: paths.socket, clientId: "legacy-budget-test" });
+    cleanups.push(async () => {
+      await client.close();
+      await daemon.stop();
+      await rm(home, { recursive: true, force: true });
+    });
+    const hello = await client.connect();
+    assert.equal(hello.snapshot.daemon.phase, "ready");
+    assert.ok(warnings.some((warning) => warning.includes("menu.json") && warning.includes("maxInputTokens 40000 is below the agent job minimum 200000")));
+    const [menu] = await client.command<JobDefinition[]>("jobs.list", {});
+    assert.equal(menu?.budget.maxInputTokens, 500_000);
+    assert.equal(menu?.budget.maxOutputTokens, 100_000);
+    await assert.rejects(
+      client.command("job.put", { job: legacy, expectedSha256: menu?.sourceSha256 ?? null }),
+      /maxInputTokens 40000 is below the agent job minimum 200000;.*Leave budget out to use the defaults/,
+    );
   });
 
   test("publishes ready before a BOOT agent run settles", async () => {
@@ -1489,6 +1518,12 @@ async function configuredHome(): Promise<string> {
   config.model = { provider: "fake", model: "fake", thinking: "off" };
   await atomicWriteJson(join(home, "config.json"), config);
   return home;
+}
+
+/** Agent jobs take the default budget: token limits below the agent minimum are refused. */
+function agentJobFile(id: string): Record<string, unknown> {
+  const { budget: _budget, ...job } = jobFile(id);
+  return { ...job, kind: "agent", payload: { prompt: "Write next week's menu" } };
 }
 
 function jobFile(id: string): Record<string, unknown> {

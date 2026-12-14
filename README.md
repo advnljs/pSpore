@@ -294,6 +294,11 @@ A job is a five-field cron definition in `workspace/jobs/<job-id>.json`. Every r
 and you can trigger or cancel a run yourself. There is an example in
 [`examples/jobs/heartbeat.json`](examples/jobs/heartbeat.json).
 
+An agent job (`"kind": "agent"`) can leave `budget` out to get the limits of a regular session.
+Its token limits add up every model request of the run, so an agent job below 200,000 input or
+32,000 output tokens is refused. An older job file set lower still loads and uses the default
+for that limit, and the service log says so.
+
 ```bash
 p-spore schedule put job.json      # create or update a job from a file
 p-spore jobs                       # loaded jobs

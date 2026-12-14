@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 
 import { CronSchedule, validateFiveFieldCron } from "../../src/automation/cron-adapter.js";
+import { budgetStopReason } from "../../src/automation/daemon-run-executor.js";
 import { JobStore, parseJob } from "../../src/automation/job-store.js";
+import { DEFAULT_ROOT_AGENT_BUDGET, MIN_AGENT_JOB_TOKENS } from "../../src/automation/run-budget.js";
 
 const roots: string[] = [];
 afterEach(async () => Promise.all(roots.splice(0).map(async (root) => rm(root, { recursive: true, force: true }))));
@@ -72,6 +74,107 @@ describe("job schema", () => {
     await assert.rejects(store.put(definition(), created.sourceSha256 ?? "missing"), /update conflict/);
   });
 });
+
+describe("agent job budgets", () => {
+  test("refuses token limits that cannot finish an agent run and explains the defaults", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pspore-job-budget-"));
+    roots.push(root);
+    const jobsDirectory = join(root, "jobs");
+    await mkdir(jobsDirectory);
+    const store = new JobStore({ jobsDirectory, workspaceRoot: root });
+    const tooSmall = agentDefinition({ maxInputTokens: 40_000, maxOutputTokens: 8_000 });
+    await assert.rejects(store.put(tooSmall, null), (error: Error) => {
+      assert.match(error.message, /job\.budget\.maxInputTokens 40000 is below the agent job minimum 200000;/);
+      assert.match(error.message, /job\.budget\.maxOutputTokens 8000 is below the agent job minimum 32000\. /);
+      assert.match(error.message, /Leave budget out to use the defaults \(.*maxInputTokens 500000/);
+      assert.match(error.message, /every model request in the whole run/);
+      return true;
+    });
+    await assert.rejects(readFile(join(jobsDirectory, "menu.json")), { code: "ENOENT" });
+
+    const atMinimum = await store.put(agentDefinition({ ...MIN_AGENT_JOB_TOKENS }), null);
+    assert.equal(atMinimum.budget.maxInputTokens, MIN_AGENT_JOB_TOKENS.maxInputTokens);
+    assert.equal(atMinimum.budget.maxOutputTokens, MIN_AGENT_JOB_TOKENS.maxOutputTokens);
+
+    // Command jobs never call a model, so their token limits stay as written.
+    const command = await parseJob(definition(), "daily", root);
+    assert.equal(command.budget.maxInputTokens, 10_000);
+  });
+
+  test("uses the root agent budget when a job leaves budget out", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pspore-job-default-"));
+    roots.push(root);
+    const jobsDirectory = join(root, "jobs");
+    await mkdir(jobsDirectory);
+    const store = new JobStore({ jobsDirectory, workspaceRoot: root });
+    const { budget: _budget, ...source } = agentDefinition();
+    const created = await store.put(source, null);
+    assert.deepEqual(created.budget, DEFAULT_ROOT_AGENT_BUDGET);
+    assert.equal(JSON.parse(await readFile(join(jobsDirectory, "menu.json"), "utf8")).budget, undefined);
+    const [loaded] = await store.loadAll();
+    assert.deepEqual(loaded?.budget, DEFAULT_ROOT_AGENT_BUDGET);
+    assert.equal(loaded?.sourceSha256, created.sourceSha256);
+  });
+
+  test("keeps loading an older agent job and gives its short token limits the default", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pspore-job-legacy-"));
+    roots.push(root);
+    const jobsDirectory = join(root, "jobs");
+    await mkdir(jobsDirectory);
+    const stored = agentDefinition({ maxInputTokens: 40_000 });
+    const content = `${JSON.stringify(stored, null, 2)}\n`;
+    await writeFile(join(jobsDirectory, "menu.json"), content);
+    await writeFile(join(jobsDirectory, "daily.json"), JSON.stringify(definition()));
+    const store = new JobStore({ jobsDirectory, workspaceRoot: root });
+    const notices: string[] = [];
+    const invalid: Error[] = [];
+    const jobs = await store.loadAll((error) => invalid.push(error), (message) => notices.push(message));
+    assert.deepEqual(invalid, []);
+    const menu = jobs.find((job) => job.id === "menu");
+    assert.equal(menu?.budget.maxInputTokens, DEFAULT_ROOT_AGENT_BUDGET.maxInputTokens);
+    assert.equal(menu?.budget.maxOutputTokens, 50_000, "a limit already above the minimum is kept");
+    assert.equal(menu?.budget.maxToolCalls, 40);
+    assert.equal(jobs.find((job) => job.id === "daily")?.budget.maxInputTokens, 10_000);
+    assert.deepEqual(notices, [
+      "Scheduled job menu.json: job.budget.maxInputTokens 40000 is below the agent job minimum 200000, "
+        + "so runs use maxInputTokens 500000. Update the job to choose other limits.",
+    ]);
+    assert.equal(await readFile(join(jobsDirectory, "menu.json"), "utf8"), content, "the job file is left as written");
+
+    // Updating it through put still has to meet the minimum.
+    await assert.rejects(store.put(stored, menu?.sourceSha256 ?? null), /below the agent job minimum 200000/);
+    const updated = await store.put(agentDefinition({ maxInputTokens: 300_000 }), menu?.sourceSha256 ?? null);
+    assert.equal(updated.budget.maxInputTokens, 300_000);
+  });
+
+  test("says which job budget stopped a scheduled run", () => {
+    assert.equal(
+      budgetStopReason({ jobId: "menu" }, "maxInputTokens exceeded: 245422/200000"),
+      "maxInputTokens exceeded: 245422/200000. The limit comes from the budget of scheduled job menu: "
+        + "raise it, or leave budget out of the job to use the default, if the task needs more.",
+    );
+    assert.equal(budgetStopReason({}, "maxTurns exceeded: 2/1"), "maxTurns exceeded: 2/1");
+  });
+});
+
+function agentDefinition(budget: Record<string, number> = {}): Record<string, unknown> {
+  return {
+    ...definition(),
+    id: "menu",
+    schedule: { cron: "0 15 * * 5", timezone: "Asia/Shanghai" },
+    timeoutMs: 1_800_000,
+    budget: {
+      maxTurns: 8,
+      maxToolCalls: 40,
+      maxInputTokens: 300_000,
+      maxOutputTokens: 50_000,
+      maxChildren: 0,
+      ...budget,
+    },
+    kind: "agent",
+    payload: { prompt: "Write next week's menu" },
+  };
+}
 
 function definition(): Record<string, unknown> {
   return {

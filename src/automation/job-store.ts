@@ -5,6 +5,13 @@ import { basename, join, resolve } from "node:path";
 import { decodeUnicodeText } from "../documents/plain-text.js";
 import { atomicWriteFile } from "../storage/atomic.js";
 import { validateFiveFieldCron } from "./cron-adapter.js";
+import {
+  agentJobTokenShortfalls,
+  DEFAULT_ROOT_AGENT_BUDGET,
+  describeAgentJobBudgetRules,
+  MIN_AGENT_JOB_TOKENS,
+  raiseAgentJobTokens,
+} from "./run-budget.js";
 import type { DeliveryTarget, JobDefinition, RunActivity, RunBudget } from "./types.js";
 
 export class JobStore {
@@ -17,7 +24,7 @@ export class JobStore {
     this.#workspaceRoot = options.workspaceRoot;
   }
 
-  async loadAll(onInvalidJob?: (error: Error) => void): Promise<JobDefinition[]> {
+  async loadAll(onInvalidJob?: (error: Error) => void, onNotice?: (message: string) => void): Promise<JobDefinition[]> {
     const entries = await readdir(this.#jobsDirectory, { withFileTypes: true });
     const jobs: JobDefinition[] = [];
     for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
@@ -25,7 +32,10 @@ export class JobStore {
       const expectedId = basename(entry.name, ".json");
       try {
         const content = await readFile(join(this.#jobsDirectory, entry.name));
-        const job = await parseJob(decodeJobSource(content), expectedId, this.#workspaceRoot);
+        const job = await parseJob(decodeJobSource(content), expectedId, this.#workspaceRoot, {
+          stored: true,
+          ...(onNotice === undefined ? {} : { onNotice: (message: string) => onNotice(`Scheduled job ${entry.name}: ${message}`) }),
+        });
         jobs.push({ ...job, sourceSha256: sha256(content) });
       } catch (error) {
         if (!onInvalidJob) throw error;
@@ -83,12 +93,28 @@ export function decodeJobSource(content: Buffer): unknown {
   }
 }
 
-export async function parseJob(value: unknown, expectedId: string, workspaceRoot: string): Promise<JobDefinition> {
+export interface ParseJobOptions {
+  /**
+   * The definition comes from a job file already on disk rather than a new write. Such a
+   * file may predate the token minimum of agent jobs: it still loads, with each token
+   * limit below the minimum replaced by the default and reported through `onNotice`.
+   */
+  stored?: boolean;
+  onNotice?: (message: string) => void;
+}
+
+export async function parseJob(
+  value: unknown,
+  expectedId: string,
+  workspaceRoot: string,
+  options: ParseJobOptions = {},
+): Promise<JobDefinition> {
   const job = object(value, "job");
   exactKeys(
     job,
     ["version", "id", "enabled", "schedule", "cwd", "policyRef", "concurrency", "misfire", "timeoutMs", "budget", "delivery", "kind", "payload"],
     "job",
+    ["budget"],
   );
   if (job["version"] !== 1) throw new Error("job.version must be 1");
   const id = identifier(job["id"], "job.id");
@@ -101,9 +127,9 @@ export async function parseJob(value: unknown, expectedId: string, workspaceRoot
   const cwdInput = string(job["cwd"], "job.cwd");
   const cwd = await realpath(resolve(workspaceRoot, cwdInput));
   if (!(await stat(cwd)).isDirectory()) throw new Error(`job.cwd must resolve to a directory: ${cwd}`);
-  const budget = parseBudget(job["budget"]);
-  const delivery = parseDelivery(job["delivery"]);
   const kind = enumeration(job["kind"], ["agent", "command"], "job.kind");
+  const budget = parseJobBudget(job["budget"], kind, options);
+  const delivery = parseDelivery(job["delivery"]);
   const payload = object(job["payload"], "job.payload");
   let activity: RunActivity;
   if (kind === "agent") {
@@ -126,6 +152,24 @@ export async function parseJob(value: unknown, expectedId: string, workspaceRoot
     delivery,
     activity,
   };
+}
+
+function parseJobBudget(value: unknown, kind: RunActivity["kind"], options: ParseJobOptions): RunBudget {
+  if (value === undefined) return { ...DEFAULT_ROOT_AGENT_BUDGET };
+  const budget = parseBudget(value);
+  if (kind !== "agent") return budget;
+  const shortfalls = agentJobTokenShortfalls(budget);
+  if (shortfalls.length === 0) return budget;
+  const below = shortfalls
+    .map((field) => `job.budget.${field} ${budget[field]} is below the agent job minimum ${MIN_AGENT_JOB_TOKENS[field]}`)
+    .join("; ");
+  if (!options.stored) throw new Error(`${below}. ${describeAgentJobBudgetRules()}`);
+  const raised = raiseAgentJobTokens(budget);
+  options.onNotice?.(
+    `${below}, so runs use ${raised.raised.map((field) => `${field} ${raised.budget[field]}`).join(" and ")}. `
+      + "Update the job to choose other limits.",
+  );
+  return raised.budget;
 }
 
 function parseBudget(value: unknown): RunBudget {

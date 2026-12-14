@@ -1,5 +1,10 @@
 # Todo
 
+## 2026-12-14　0.1.82 发版（定时任务预算）
+
+- P0｜进行中：推送 `main` 后由 CI 建 tag 与 GitHub Release，核验资产后从与 Git 一致的 `dist/` 打包 npm，网页授权发布并从 registry 新装复验。0.1.80、0.1.81 未单独发布 npm，其改动都包含在 0.1.82 中。
+- P2：`maxToolCalls` 和 `timeoutMs` 同样由模型自填，过小时也会中途结束定时任务；目前只对 token 设下限，如有反馈再评估。
+
 ## 2026-12-11　0.1.81 发版
 
 - P0｜等待 npm 网页授权。GitHub Release 及 npm 候选的原生 Linux 全新安装已核验。候选包保存在 `/Volumes/MacArchive/pSpore-Release-Evidence/0.1.81/p-spore-0.1.81.tgz`。重新完成网页登录后发布已核验的包，核对 registry `latest` 和 tarball 字节，再通过 `codex/npm-verify-081` 从 registry 新装复验。

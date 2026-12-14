@@ -45,14 +45,14 @@ export class Scheduler {
     this.#options = options;
   }
 
-  async initialize(onInvalidJob?: (error: Error) => void): Promise<void> {
+  async initialize(onInvalidJob?: (error: Error) => void, onJobNotice?: (message: string) => void): Promise<void> {
     if (this.#initialized) return;
     const recovery = await this.#options.ledger.initialize();
     for (const run of recovery.recoveredUnknown) {
       this.#publish(run);
       await this.#deliver(run);
     }
-    const jobs = await this.#options.jobs.loadAll(onInvalidJob);
+    const jobs = await this.#options.jobs.loadAll(onInvalidJob, onJobNotice);
     for (const job of jobs) {
       if (this.#jobs.has(job.id)) throw new Error(`Duplicate job id: ${job.id}`);
       this.#jobs.set(job.id, job);

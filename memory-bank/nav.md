@@ -193,7 +193,7 @@ Windows 安装发现位于 `scripts/windows/overlay-discovery.ps1`。在 Windows
 | `src/articles/edits.ts` | `find/replace` 的唯一实现：提交用的 `applyArticleEdits`（严格、抛错）与流式预览用的 `previewArticleEdits`（跳过未匹配、最后一处替换可能写到一半）。无 Node，可被渲染器导入 |
 | `bundled-skills/article-canvas/` | 告诉模型长文用 `article` 工具，不要把正文贴进聊天 |
 | `src/memory/` | pinned loader、daily/curated memory、tokenizer、BM25 与增量 search cache |
-| `src/automation/` | cron adapter、job parser、run ledger、scheduler 与 Daemon executor |
+| `src/automation/` | cron adapter、job parser、run ledger、scheduler 与 Daemon executor；`run-budget.ts` 定义根 agent 默认预算与定时 agent 任务 token 下限 |
 | `src/agents/` | subagent tree、独立 session、双工 mailbox、budget/permission ceiling 与 bundled tools |
 | `src/mcp/` | MCP 严格配置对应的 lazy transport、schema 激活、结果 artifact、audit、health 与 bundled tools |
 | `src/plugins/` | staged resource 检查、exact-digest trust/install、host plugin lifecycle 与 skill path catalog |

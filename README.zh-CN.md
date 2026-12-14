@@ -232,6 +232,8 @@ p-spore help                         # 全部命令
 
 在 `workspace/jobs/<任务ID>.json` 中用五段式 cron 定义任务，示例见 [`examples/jobs/heartbeat.json`](examples/jobs/heartbeat.json)。每次执行都有记录，也可以手动触发或取消。
 
+agent 任务（`"kind": "agent"`）可以省略 `budget`，使用与普通会话相同的上限。token 上限会累计整次执行中的每一次模型请求，所以低于 20 万输入或 3.2 万输出 token 的 agent 任务会被拒绝。更早写入的任务文件若低于该值，仍可加载，该项按默认值执行，并在服务日志中说明。
+
 ```bash
 p-spore schedule put job.json      # 从文件创建或更新任务
 p-spore jobs                       # 已加载的任务

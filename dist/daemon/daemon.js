@@ -385,7 +385,7 @@ export class PsporeDaemon {
             await scheduler.initialize((error) => {
                 jobLoadFailure ??= error;
                 logWarning(error.message);
-            });
+            }, (message) => logWarning(message));
             application.setAutomation(scheduler);
             options.onStartupProgress?.("restore-sessions");
             const sessionRestoreFailures = await application.restoreRootSessions();
