@@ -97,9 +97,23 @@ export declare class AgentApplication implements AgentSessionHost {
     handleCommand(command: CommandEnvelope): Promise<unknown>;
     setAutomation(automation: AutomationControl): void;
     setAgents(agents: AgentControl): void;
+    /**
+     * Reopens the sessions the user is most likely to return to: every pinned one and
+     * the RESTORED_ROOT_SESSIONS most recently used. The rest of the newest
+     * LISTED_ROOT_SESSIONS are listed without loading, and load when opened. Older
+     * ones stay saved; nothing is deleted. Startup cost and the published snapshot so
+     * stay bounded however many sessions the catalog holds.
+     */
     restoreRootSessions(): Promise<Error[]>;
     setMcp(mcp: McpControl): void;
     setResources(resources: ResourceControl): void;
+    /**
+     * Runs an automation prompt. A scheduled job's run works in a new root session that
+     * stays listed for the user: they can read it, continue it, pin it or delete it. It
+     * compacts its context like any other session, so a job needs no token budget; one it
+     * does set still ends the run when exceeded. A run without a job, such as the BOOT
+     * checklist, keeps a temporary session that closes when the run ends.
+     */
     executeAgentRun(run: RunRecord, signal: AbortSignal): Promise<SessionView>;
     agentForkPoint(sessionId: string): SessionForkPoint | undefined;
     createAgentSession(sessionId: string, cwd: string, authorization: NonNullable<AgentSessionSpec["authorization"]>, fork?: SessionForkPoint): Promise<{
@@ -116,4 +130,11 @@ export declare class AgentApplication implements AgentSessionHost {
     deleteAgentSession(sessionId: string): Promise<void>;
     dispose(): Promise<void>;
 }
+/** Root sessions loaded when the daemon starts, besides pinned ones; others load when opened. */
+export declare const RESTORED_ROOT_SESSIONS = 50;
+/** Root sessions listed to clients, pinned ones included; older ones stay saved, unlisted. */
+export declare const LISTED_ROOT_SESSIONS = 1000;
+/** Sessions of scheduled runs kept for each job, and for all jobs together. */
+export declare const SCHEDULED_SESSIONS_PER_JOB = 20;
+export declare const SCHEDULED_SESSIONS_TOTAL = 100;
 //# sourceMappingURL=agent-application.d.ts.map

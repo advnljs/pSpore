@@ -4,7 +4,7 @@ import { basename, join, resolve } from "node:path";
 import { decodeUnicodeText } from "../documents/plain-text.js";
 import { atomicWriteFile } from "../storage/atomic.js";
 import { validateFiveFieldCron } from "./cron-adapter.js";
-import { agentJobTokenShortfalls, DEFAULT_ROOT_AGENT_BUDGET, describeAgentJobBudgetRules, MIN_AGENT_JOB_TOKENS, raiseAgentJobTokens, } from "./run-budget.js";
+import { agentJobTokenShortfalls, describeAgentJobBudgetRules, MIN_AGENT_JOB_TOKENS } from "./run-budget.js";
 export class JobStore {
     #jobsDirectory;
     #workspaceRoot;
@@ -120,14 +120,14 @@ export async function parseJob(value, expectedId, workspaceRoot, options = {}) {
         concurrency: enumeration(job["concurrency"], ["forbid", "replace", "allow"], "job.concurrency"),
         misfire: enumeration(job["misfire"], ["skip", "run_once"], "job.misfire"),
         timeoutMs: positiveInteger(job["timeoutMs"], "job.timeoutMs", 86_400_000),
-        budget,
+        ...(budget === undefined ? {} : { budget }),
         delivery,
         activity,
     };
 }
 function parseJobBudget(value, kind, options) {
     if (value === undefined)
-        return { ...DEFAULT_ROOT_AGENT_BUDGET };
+        return undefined;
     const budget = parseBudget(value);
     if (kind !== "agent")
         return budget;
@@ -139,10 +139,8 @@ function parseJobBudget(value, kind, options) {
         .join("; ");
     if (!options.stored)
         throw new Error(`${below}. ${describeAgentJobBudgetRules()}`);
-    const raised = raiseAgentJobTokens(budget);
-    options.onNotice?.(`${below}, so runs use ${raised.raised.map((field) => `${field} ${raised.budget[field]}`).join(" and ")}. `
-        + "Update the job to choose other limits.");
-    return raised.budget;
+    options.onNotice?.(`${below}, so its runs go without a budget, like a job that leaves budget out. Update the job to set other limits.`);
+    return undefined;
 }
 function parseBudget(value) {
     const budget = object(value, "job.budget");

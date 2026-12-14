@@ -23,7 +23,11 @@ export interface JobDefinition {
   concurrency: "forbid" | "replace" | "allow";
   misfire: "skip" | "run_once";
   timeoutMs: number;
-  budget: RunBudget;
+  /**
+   * Optional limits. A scheduled agent run without one is an ordinary session: it
+   * compacts its context as it grows, and `timeoutMs` bounds the whole run.
+   */
+  budget?: RunBudget;
   delivery: DeliveryTarget;
   activity: RunActivity;
   sourceSha256?: string;
@@ -55,13 +59,15 @@ export interface RunRecord {
   policyRef: string;
   concurrency: JobDefinition["concurrency"];
   timeoutMs: number;
-  budget: RunBudget;
+  budget?: RunBudget;
   delivery: DeliveryTarget;
   status: RunStatus;
   startedAt?: string;
   finishedAt?: string;
   reason?: string;
   error?: string;
+  /** The root session a scheduled job's agent run worked in; it stays listed for the user. */
+  sessionId?: string;
 }
 
 export interface RunTriggerSpec {
@@ -75,6 +81,6 @@ export interface RunTriggerSpec {
   policyRef: string;
   concurrency: JobDefinition["concurrency"];
   timeoutMs: number;
-  budget: RunBudget;
+  budget?: RunBudget;
   delivery: DeliveryTarget;
 }

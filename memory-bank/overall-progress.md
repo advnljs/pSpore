@@ -1,6 +1,14 @@
 # Overall Progress
 
-## 2026-12-14 CST — 0.1.82：定时 agent 任务的 token 预算默认值与下限
+## 2026-12-14 CST — 0.1.82 改版：定时任务每次执行新建可见会话，会话按需载入
+
+- 用户改定方案后，首版（提交 `da9d6a4`，已推到 `main`，CI 在建 tag 前取消，未产生 v0.1.82）中“省略 budget 即用默认根预算、旧文件低于下限按默认值”的设计被取代。保留：agent 任务写入时 token 下限（20 万输入 / 3.2 万输出）校验。
+- 定时任务：有 `jobId` 的 agent 运行（cron、手动、恢复）新建根会话 `session-run-<runId>`（`src/automation/run-session.ts`），标题为任务 id，目录记录 `scheduled {jobId, runId, replied?}`，`RunRecord.sessionId` 与运行通知都指向它。运行期间用任务授权（scopes once/session/job）；结束后会话转为未载入状态并保留可见内容，用户打开或回复时以普通根会话（无任务授权）载入。`budget` 可选，省略即无 token 上限，靠自动压缩与 `timeoutMs`；旧文件低于下限的 budget 视为未设置并写日志。保留：每个任务最新 20 个、合计 100 个；置顶或回复过的不删；运行记录保留。BOOT 仍用临时 `run:` 会话。
+- 会话上限：`sessions.json` 读写均不设条数上限，新建不再报错。启动只恢复置顶 + 最近使用 50 个（`RESTORED_ROOT_SESSIONS`），其余进入列表为 `dormant` 视图（最多 `LISTED_ROOT_SESSIONS` 1000 个），`session.open`、发消息、重命名/置顶/上下文窗口/删除都可直接作用于未载入会话；桌面与 TUI 选中未载入会话时自动 `session.open`。新建使列表超出时移出最旧的未载入非置顶项（不删除）。
+- 网关：`job.run` 加入 `DETACHED_COMMANDS`，手动运行不再阻塞同一连接上后续命令（桌面“立即运行”期间可回复该会话）。
+- 桌面：会话列表“定时任务”分组头（时钟图标、计数、折叠箭头、aria-expanded、中英文），默认收起；选中的定时会话收起时仍显示；置顶后移出分组；运行中时分组头显示运行色。TUI 显示折叠的分组行。
+- 验证：`tsc --noEmit` 通过。新增/改写单元与集成测试（job-store 5、catalog 2、列表分组 5、gateway 1、daemon 5）。macOS 全量（`/proc` 垫片）709 项 682 通过、8 失败，失败名单与未改动 `origin/main` 基线逐项一致（发行脚本、PTY、平台路径）。
+## 2026-12-14 CST — 0.1.82 首版（已被上一条改版取代）：定时 agent 任务的 token 预算默认值与下限
 
 - 根因：`schedule` 工具要求模型自填 `budget`，模型常按“单次回答”理解，填了 `maxInputTokens: 40000`。实际预算累计整次运行的每次模型请求（每次重发指令、工具定义和已有对话），几次请求后即中止，文件未生成。
 - 新增 `src/automation/run-budget.ts`：`DEFAULT_ROOT_AGENT_BUDGET`（64 轮、256 次工具、50 万输入、10 万输出、32 子任务，与根会话默认一致，`AgentManager` 改为复用）和 agent 任务 token 下限（20 万输入、3.2 万输出）。

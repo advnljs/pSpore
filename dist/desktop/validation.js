@@ -271,6 +271,11 @@ function validateSessionMetadata(value, path) {
             throw new Error(`${path}.rootSession.pinned must be boolean`);
         if (root["contextWindow"] !== undefined)
             nonNegativeInteger(root["contextWindow"], `${path}.rootSession.contextWindow`);
+        if (root["scheduled"] !== undefined) {
+            const scheduled = record(root["scheduled"], `${path}.rootSession.scheduled`);
+            boundedString(scheduled["jobId"], `${path}.rootSession.scheduled.jobId`, 128);
+            boundedString(scheduled["runId"], `${path}.rootSession.scheduled.runId`, 128);
+        }
     }
     if (snapshot["context"] !== undefined) {
         const context = record(snapshot["context"], `${path}.context`);
@@ -290,6 +295,8 @@ function validateSessionMetadata(value, path) {
     optionalBoundedString(snapshot["compactionSummary"], `${path}.compactionSummary`, 200);
     if (snapshot["retired"] !== undefined && snapshot["retired"] !== true)
         throw new Error(`${path}.retired must be true when present`);
+    if (snapshot["dormant"] !== undefined && snapshot["dormant"] !== true)
+        throw new Error(`${path}.dormant must be true when present`);
     const queue = record(snapshot["queue"], `${path}.queue`);
     validateStringArray(queue["steering"], `${path}.queue.steering`);
     validateStringArray(queue["followUp"], `${path}.queue.followUp`);

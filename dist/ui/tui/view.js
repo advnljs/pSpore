@@ -274,6 +274,12 @@ function contentWidth(innerWidth) {
 function renderSessionList(state, width, color) {
     const lines = [paint("SESSIONS", "section", color)];
     for (const item of presentSessions(state.kernel, state.selectedSessionId)) {
+        if (item.kind === "group") {
+            // Scheduled runs stay folded here; `/session <id>` still opens one.
+            const tone = item.status === "running" ? "live" : "muted";
+            lines.push(`${paint("▸", "border", color)}${paint(`Scheduled tasks (${item.count ?? 0})`, tone, color)}`);
+            continue;
+        }
         // Child agents hang off main like hyphae, so the branch glyph carries the tree instead of a depth label.
         const branch = item.kind === "agent" ? paint("└─", "border", color) : item.pinned ? paint("★", "brand", color) : " ";
         const marker = item.selected ? "●" : "○";

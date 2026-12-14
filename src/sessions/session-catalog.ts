@@ -1,23 +1,29 @@
 import { readFile, readdir, realpath, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { RootSessionMetadata, RootSessionTitleSource } from "../domain/runtime.js";
+import type { RootSessionMetadata, RootSessionTitleSource, ScheduledSessionOrigin } from "../domain/runtime.js";
 import { MAX_SESSION_CONTEXT_WINDOW, MIN_SESSION_CONTEXT_WINDOW } from "../settings/compaction-settings.js";
 import { atomicWriteJson } from "../storage/atomic.js";
 import { resolveSessionFile } from "./session-file.js";
 import { SessionWorkingMemory } from "./working-memory.js";
 
-export interface RootSessionRecord extends RootSessionMetadata {
+export interface RootSessionRecord extends Omit<RootSessionMetadata, "scheduled"> {
   id: string;
   sessionFile: string;
   cwd: string;
   titleSource: RootSessionTitleSource;
+  /**
+   * A scheduled job's run opened this session. `replied` is set once the user sends
+   * it a message: the conversation is then theirs, and retention never removes it.
+   */
+  scheduled?: ScheduledSessionOrigin & { replied?: true };
 }
 
 interface SessionCatalogFile {
   version: 1;
   sessions: RootSessionRecord[];
 }
+
 
 export interface SessionCatalogOptions {
   path: string;
@@ -70,6 +76,7 @@ export class SessionCatalog {
     sessionFile: string;
     cwd: string;
     title?: string;
+    scheduled?: ScheduledSessionOrigin;
   }): Promise<RootSessionRecord> {
     const id = sessionId(input.id, "session.id");
     const sessionFile = await this.resolveTranscript(input.sessionFile);
@@ -82,6 +89,7 @@ export class SessionCatalog {
       cwd,
       title: suppliedTitle ? boundedTitle(suppliedTitle) : defaultTitle(id),
       titleSource: suppliedTitle ? "user" : "default",
+      ...(input.scheduled === undefined ? {} : { scheduled: scheduledOrigin(input.scheduled, "session.scheduled") }),
       createdAt: now,
       updatedAt: now,
     };
@@ -154,6 +162,8 @@ export class SessionCatalog {
         sessionFile: nextSessionFile ?? current.sessionFile,
         updatedAt: this.#clock().toISOString(),
         ...(promptTitle ? { title: promptTitle, titleSource: "prompt" as const } : {}),
+        // Only the user's own prompts carry text here; a scheduled run prompts the runtime directly.
+        ...(options.prompt && current.scheduled ? { scheduled: { ...current.scheduled, replied: true as const } } : {}),
       };
       records.set(id, updated);
     });
@@ -278,9 +288,8 @@ function parseCatalog(value: unknown): SessionCatalogFile {
   const file = object(value, "session catalog");
   exactKeys(file, ["version", "sessions"], "session catalog");
   if (file["version"] !== 1) throw new Error("Session catalog version must be 1");
-  if (!Array.isArray(file["sessions"]) || file["sessions"].length > 1_000) {
-    throw new Error("Session catalog sessions must be an array of at most 1000 entries");
-  }
+  // No size limit: the daemon loads only the sessions in use, so a long history never stops it starting.
+  if (!Array.isArray(file["sessions"])) throw new Error("Session catalog sessions must be an array");
   return {
     version: 1,
     sessions: file["sessions"].map((value, index) => parseRecord(value, `session catalog.sessions[${index}]`)),
@@ -289,7 +298,7 @@ function parseCatalog(value: unknown): SessionCatalogFile {
 
 function parseRecord(value: unknown, path: string): RootSessionRecord {
   const record = object(value, path);
-  exactKeys(record, ["id", "sessionFile", "cwd", "title", "titleSource", "createdAt", "updatedAt"], path, ["pinned", "contextWindow"]);
+  exactKeys(record, ["id", "sessionFile", "cwd", "title", "titleSource", "createdAt", "updatedAt"], path, ["pinned", "contextWindow", "scheduled"]);
   const titleSource = record["titleSource"];
   if (titleSource !== "default" && titleSource !== "user" && titleSource !== "prompt" && titleSource !== "compaction") {
     throw new Error(`${path}.titleSource is invalid`);
@@ -304,6 +313,7 @@ function parseRecord(value: unknown, path: string): RootSessionRecord {
     titleSource,
     ...(pinned ? { pinned } : {}),
     ...(record["contextWindow"] === undefined ? {} : { contextWindow: contextWindow(record["contextWindow"], `${path}.contextWindow`) }),
+    ...(record["scheduled"] === undefined ? {} : { scheduled: scheduledRecord(record["scheduled"], `${path}.scheduled`) }),
     createdAt: timestamp(record["createdAt"], `${path}.createdAt`),
     updatedAt: timestamp(record["updatedAt"], `${path}.updatedAt`),
   };
@@ -321,6 +331,25 @@ function exactKeys(value: Record<string, unknown>, expectedKeys: readonly string
   const missing = expectedKeys.filter((key) => !(key in value));
   if (unknown.length > 0) throw new Error(`${path} contains unknown fields: ${unknown.join(", ")}`);
   if (missing.length > 0) throw new Error(`${path} is missing fields: ${missing.join(", ")}`);
+}
+
+function scheduledOrigin(value: unknown, path: string): ScheduledSessionOrigin {
+  const origin = object(value, path);
+  exactKeys(origin, ["jobId", "runId"], path);
+  return {
+    jobId: boundedString(origin["jobId"], `${path}.jobId`, 128),
+    runId: boundedString(origin["runId"], `${path}.runId`, 128),
+  };
+}
+
+function scheduledRecord(value: unknown, path: string): NonNullable<RootSessionRecord["scheduled"]> {
+  const origin = object(value, path);
+  exactKeys(origin, ["jobId", "runId"], path, ["replied"]);
+  if (origin["replied"] !== undefined && origin["replied"] !== true) throw new Error(`${path}.replied must be true when present`);
+  return {
+    ...scheduledOrigin({ jobId: origin["jobId"], runId: origin["runId"] }, path),
+    ...(origin["replied"] === true ? { replied: true as const } : {}),
+  };
 }
 
 function contextWindow(value: unknown, path: string): number {

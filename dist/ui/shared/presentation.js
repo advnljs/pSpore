@@ -1,4 +1,5 @@
-export function presentSessions(kernel, selectedSessionId) {
+export const SCHEDULED_GROUP_ID = "group:scheduled";
+export function presentSessions(kernel, selectedSessionId, options = {}) {
     const agents = Object.values(kernel.agents).sort((left, right) => left.createdAt.localeCompare(right.createdAt));
     const agentSessionIds = new Set(agents.map((agent) => agent.sessionId));
     // Pinned roots come first. Within each group, recent sessions are easiest to find.
@@ -16,37 +17,73 @@ export function presentSessions(kernel, selectedSessionId) {
             return leftAt === "" ? 1 : rightAt === "" ? -1 : rightAt.localeCompare(leftAt);
         return leftId.localeCompare(rightId);
     });
-    if (roots.length === 0)
-        roots.push(["main", undefined]);
+    // Scheduled runs gather in one group after the pinned sessions. Pinning one lifts it out.
+    const isScheduled = ([, session]) => session?.rootSession?.scheduled !== undefined && session.rootSession.pinned !== true;
+    const scheduled = roots.filter(isScheduled);
+    const ordinary = roots.filter((root) => !isScheduled(root));
+    if (ordinary.length === 0)
+        ordinary.push(["main", undefined]);
+    const pinnedCount = ordinary.filter(([, session]) => session?.rootSession?.pinned === true).length;
     const result = [];
     const appendedAgents = new Set();
-    for (const [id, session] of roots) {
-        const name = rootSessionName(session?.rootSession);
-        const summary = (session?.compactionSummary ?? session?.firstUserText)?.replace(/\s+/g, " ").trim();
-        result.push({
-            id,
-            sessionId: id,
-            ...(name ? { name } : {}),
-            ...(summary ? { summary } : {}),
-            status: session?.status ?? "idle",
-            depth: 0,
-            selected: selectedSessionId === id,
-            active: true,
-            kind: "main",
-            ...(session?.rootSession?.pinned ? { pinned: true } : {}),
-            ...(session?.rootSession?.createdAt === undefined ? {} : { createdAt: session.rootSession.createdAt }),
-        });
+    const appendRoot = ([id, session], group) => {
+        result.push(rootListItem(id, session, selectedSessionId, group));
         for (const agent of agents.filter((candidate) => candidate.rootId === id)) {
-            result.push(agentListItem(agent, kernel, selectedSessionId));
+            result.push({ ...agentListItem(agent, kernel, selectedSessionId), ...(group ? { group } : {}) });
             appendedAgents.add(agent.id);
         }
+    };
+    ordinary.slice(0, pinnedCount).forEach((root) => appendRoot(root));
+    if (scheduled.length > 0) {
+        const expanded = options.scheduledExpanded === true;
+        result.push({
+            id: SCHEDULED_GROUP_ID,
+            sessionId: SCHEDULED_GROUP_ID,
+            status: scheduled.some(([, session]) => session?.status === "running") ? "running" : "idle",
+            depth: 0,
+            selected: false,
+            active: true,
+            kind: "group",
+            group: "scheduled",
+            count: scheduled.length,
+            expanded,
+        });
+        const holdsSelection = (id) => id === selectedSessionId
+            || agents.some((agent) => agent.rootId === id && agent.sessionId === selectedSessionId);
+        for (const root of scheduled) {
+            if (expanded || holdsSelection(root[0]))
+                appendRoot(root, "scheduled");
+            else
+                for (const agent of agents)
+                    if (agent.rootId === root[0])
+                        appendedAgents.add(agent.id);
+        }
     }
+    ordinary.slice(pinnedCount).forEach((root) => appendRoot(root));
     for (const agent of agents) {
         if (appendedAgents.has(agent.id))
             continue;
         result.push(agentListItem(agent, kernel, selectedSessionId));
     }
     return result;
+}
+function rootListItem(id, session, selectedSessionId, group) {
+    const name = rootSessionName(session?.rootSession);
+    const summary = (session?.compactionSummary ?? session?.firstUserText)?.replace(/\s+/g, " ").trim();
+    return {
+        id,
+        sessionId: id,
+        ...(name ? { name } : {}),
+        ...(summary ? { summary } : {}),
+        status: session?.status ?? "idle",
+        depth: 0,
+        selected: selectedSessionId === id,
+        active: true,
+        kind: "main",
+        ...(session?.rootSession?.pinned ? { pinned: true } : {}),
+        ...(session?.rootSession?.createdAt === undefined ? {} : { createdAt: session.rootSession.createdAt }),
+        ...(group ? { group } : {}),
+    };
 }
 function agentListItem(agent, kernel, selectedSessionId) {
     const session = kernel.sessions[agent.sessionId];
@@ -66,7 +103,8 @@ export function kernelMetrics(kernel) {
     const agents = Object.values(kernel.agents);
     const runs = Object.values(kernel.runs);
     const childSessions = new Set(agents.map(({ sessionId }) => sessionId));
-    const automationSessions = new Set(runs.map(({ id }) => `run:${id}`));
+    // While a run works in a session, it is counted once, as the run.
+    const automationSessions = new Set(runs.flatMap(({ id, sessionId, status }) => [`run:${id}`, ...(sessionId && status === "running" ? [sessionId] : [])]));
     // The child and automation runtime views belong to their execution records.
     const runningRoots = sessions.filter((session) => {
         const { sessionId } = session;

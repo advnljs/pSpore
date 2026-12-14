@@ -13,8 +13,8 @@ export declare function decodeJobSource(content: Buffer): unknown;
 export interface ParseJobOptions {
     /**
      * The definition comes from a job file already on disk rather than a new write. Such a
-     * file may predate the token minimum of agent jobs: it still loads, with each token
-     * limit below the minimum replaced by the default and reported through `onNotice`.
+     * file may predate the token minimum of agent jobs. It still loads: a budget with a
+     * token limit below the minimum is treated as left out, and `onNotice` says so.
      */
     stored?: boolean;
     onNotice?: (message: string) => void;

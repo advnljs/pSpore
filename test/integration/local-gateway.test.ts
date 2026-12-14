@@ -112,6 +112,39 @@ describe("local gateway", () => {
     assert.deepEqual(handled, ["session.compact", "session.abort", "jobs.list"]);
   });
 
+  test("a manual job run does not hold back later commands on the same connection", { timeout: windows ? 20_000 : 5_000 }, async () => {
+    const root = await gatewayDirectory("pspore-gateway-job-run-");
+    const socketPath = join(root, "daemon.sock");
+    const handled: string[] = [];
+    let release: (() => void) | undefined;
+    const gateway = new LocalGateway({
+      socketPath,
+      instanceId: "daemon-job-run",
+      snapshot: () => ({ ...initialKernelState(), daemon: { phase: "ready" as const } }),
+      handleCommand: async (command) => {
+        handled.push(command.type);
+        if (command.type === "job.run") await new Promise<void>((resolve) => { release = resolve; });
+        return { type: command.type };
+      },
+    });
+    await gateway.start();
+    const client = new ProtocolClient({ socketPath, clientId: "desktop-test" });
+    cleanups.push(async () => {
+      release?.();
+      await client.close();
+      await gateway.stop();
+      await rm(root, { recursive: true, force: true });
+    });
+    await client.connect();
+    const run = client.command("job.run", { jobId: "menu" });
+    await waitFor(() => release !== undefined);
+    // The user can open and answer the run's session while the run works.
+    assert.deepEqual(await client.command("session.prompt", { text: "Add a soup" }, { sessionId: "session-run-1" }), { type: "session.prompt" });
+    release!();
+    assert.deepEqual(await run, { type: "job.run" });
+    assert.deepEqual(handled, ["job.run", "session.prompt"]);
+  });
+
   test("snapshot clients see exactly the state published at the hello cursor", async () => {
     const root = await gatewayDirectory("pspore-gateway-cursor-");
     const socketPath = join(root, "daemon.sock");

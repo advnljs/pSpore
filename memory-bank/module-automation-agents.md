@@ -1,10 +1,19 @@
 # Module: Automation and Agents
 
-## 定时 agent 任务的预算默认值与下限（0.1.82）
+## 定时任务的执行会话与可选预算（0.1.82）
 
-- `src/automation/run-budget.ts` 是根 agent 默认预算和 agent 任务 token 下限的唯一来源；`AgentManager` 默认根预算、`job-store` 省略 `budget` 时的默认值和 `schedule` 工具说明都从这里取值。
-- `parseJob(value, id, root, { stored, onNotice })`：写入时（`stored` 未设）低于下限直接报错；`loadAll` 以 `stored: true` 读取磁盘文件，低于下限的项替换为默认值并通过 `onNotice` → `Scheduler.initialize` 第二个回调 → Daemon `onWarning` 报告。说明不是错误，不会让 Daemon 进入 degraded。
-- 计量口径：`usage.input`/`output` 来自 Pi 会话统计，累计整次运行的所有模型请求；`input` 不含缓存读取。改下限时同步 README 中英文和 `test/unit/cron-job-store.test.ts`。
+- `runSessionId(run)`（`src/automation/run-session.ts`）：有 `jobId` 的 agent 运行得到 `session-run-<runId>`（非法字符时用 sha256 前 32 位），scheduler 在 `running` 转换时写入 `RunRecord.sessionId`，通知 `source.sessionId` 随之带出，桌面通知点击打开该会话。
+- `AgentApplication.executeAgentRun`：无会话 id（BOOT、命令）走 `#executeTemporaryRun`（原 `run:` 临时会话）。定时运行走 `#executeScheduledRun`：会话锁内只做建会话（`#openScheduledSession`：任务授权 + 目录 `scheduled` + attach）与发起 prompt；锁外 `waitForIdle`，用户可在运行中查看、回复或删除。结束后 `#releaseScheduledSession`：若用户消息仍在运行则等待；然后释放运行时、保留可见内容为 `dormant` 视图并注销任务根。无目录记录（不持久化的运行时）则直接关闭。
+- 保留策略 `#pruneScheduledSessions`：`SCHEDULED_SESSIONS_PER_JOB` 20、`SCHEDULED_SESSIONS_TOTAL` 100；置顶、`scheduled.replied` 或运行中的不删；`session.prompt` 的 `catalog.touch({prompt})` 设置 `replied`。
+- `run-budget.ts`：只保留 agent 任务 token 下限 `MIN_AGENT_JOB_TOKENS` 与 `describeAgentJobBudgetRules()`（schedule 工具说明与写入报错共用）。`budget` 可选；写入低于下限报错；`loadAll` 以 `stored: true` 读旧文件，低于下限时视为未设置并经 `onNotice` → Daemon `onWarning` 报告，不进入 degraded。
+- 计量口径：`usage.input`/`output` 累计整次运行的所有模型请求；`input` 不含缓存读取。
+
+## 会话按需载入（0.1.82）
+
+- `SessionCatalog` 不再限制条数（旧版超过 1000 条解析即失败，Daemon 无法启动）。
+- `restoreRootSessions`：按 `updatedAt` 排序，恢复置顶 + `RESTORED_ROOT_SESSIONS`（50）；其余至多凑满 `LISTED_ROOT_SESSIONS`（1000）发布为 `dormant: true` 视图（无消息，`firstUserText` 取 prompt 来源标题），存于 `#dormant`。
+- `session.open` 载入未载入会话；`session.prompt` 经 `#ensureRootSession` 也会载入。重命名、置顶、上下文窗口用 `#assertSavedRootSession` + `#publishRootSession`，无需载入；删除未载入会话会发布 `session.closed`。`#unlistOldestDormant` 在新建后让列表不超过上限（只移出列表，不删除）。
+- 客户端：桌面 `openSelectedDormantSession` 每个（实例, 会话）只请求一次，失败显示通知，重新选择可重试；未载入且无消息时显示“正在载入这段对话…”。TUI `/select` 对未载入会话发 `session.open`。
 
 ## 根会话免审批派发与会话级上下文窗口（0.1.77）
 

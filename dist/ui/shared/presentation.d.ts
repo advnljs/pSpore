@@ -10,11 +10,22 @@ export interface SessionListItem {
     depth: number;
     selected: boolean;
     active: boolean;
-    kind: "main" | "agent";
+    /** A `group` row heads the sessions of scheduled runs; its `sessionId` is not a session. */
+    kind: "main" | "agent" | "group";
     pinned?: boolean;
     /** When the session was created, for display and ordering; absent for a placeholder. */
     createdAt?: string;
+    /** Set on the scheduled group's header, on its sessions and on their child tasks. */
+    group?: "scheduled";
+    /** On a group header: how many sessions it holds, and whether they are listed. */
+    count?: number;
+    expanded?: boolean;
 }
+export interface SessionListOptions {
+    /** The scheduled group starts collapsed; the selected session stays listed either way. */
+    scheduledExpanded?: boolean;
+}
+export declare const SCHEDULED_GROUP_ID = "group:scheduled";
 export interface KernelMetrics {
     sessions: number;
     runningSessions: number;
@@ -40,7 +51,7 @@ export type ConversationIntent = {
     text: string;
     mode: "next" | "steer" | "follow_up";
 };
-export declare function presentSessions(kernel: KernelState, selectedSessionId: string): SessionListItem[];
+export declare function presentSessions(kernel: KernelState, selectedSessionId: string, options?: SessionListOptions): SessionListItem[];
 export declare function kernelMetrics(kernel: KernelState): KernelMetrics;
 export declare function selectedAgent(kernel: KernelState, selectedSessionId: string): AgentRecord | undefined;
 export declare function conversationIntent(kernel: KernelState, selectedSessionId: string, text: string, mode: ComposerMode): ConversationIntent;

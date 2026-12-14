@@ -38,6 +38,8 @@ Windows 本地脚本回退：`src/shell/windows-script.ts`、`src/shell/windows-
 
 会话级上下文窗口（0.1.77）：上限存于 `src/sessions/session-catalog.ts`（`contextWindow`），边界常量在 `src/settings/compaction-settings.ts`，命令 `session.context-window` 在 `src/application/agent-application.ts`，生效逻辑 `src/pi/pi-runtime-adapter.ts` 的 `#contextWindow`，Daemon 接线 `src/daemon/daemon.ts`。入口：桌面标题旁 `#context-window-button`（滑块弹层），TUI `/window`，CLI `p-spore session window ID TOKENS|model`。测试：`test/integration/session-context-window.test.ts`（需 Linux）、`test/unit/session-catalog.test.ts`。
 
+定时任务会话与按需载入（0.1.82）：运行会话 id `src/automation/run-session.ts`；执行、释放、保留与按需载入在 `src/application/agent-application.ts`（`#executeScheduledRun`、`#releaseScheduledSession`、`#pruneScheduledSessions`、`restoreRootSessions`、`session.open`）；列表分组 `src/ui/shared/presentation.ts`（`SCHEDULED_GROUP_ID`）；桌面分组头与自动载入 `src/desktop/renderer/renderer.ts`（`createScheduledGroupRow`、`openSelectedDormantSession`）；网关分离命令 `src/gateway/local-gateway.ts`（`DETACHED_COMMANDS`）。测试：`test/unit/session-list-groups.test.ts`、`test/unit/session-catalog.test.ts`、`test/unit/cron-job-store.test.ts`、`test/integration/local-gateway.test.ts`、`test/integration/daemon.test.ts`（daemon 测试在 macOS 需 `/proc` 垫片）。本轮 macOS GUI 截图：`.cache/gui-preview/0.1.82/`。
+
 根会话免审批派发：`src/policy/policy.ts` 的 `agent_spawn` 分类；测试 `test/unit/host-policy-interfaces.test.ts`。标题旁新建子 Agent 与窗口滑块（0.1.78）：`index.html` 的 `.session-title-actions`，`renderer.ts` 的 `renderContextWindowChip`、`openContextWindow`、`contextWindowStops`、`openAgentCompose`。
 
 快照 transcript 预算（0.1.78）：`src/protocol/transcript-budget.ts`；客户端缺页计算 `src/ui/shared/protocol-state.ts` 的 `missingHistoryPage`。测试 `test/unit/transcript-budget.test.ts`、`test/integration/local-gateway.test.ts`（拥挤快照用例）。真实后台演示脚本 `scripts/demo-078.mjs` 只在验证分支 `claude/desktop-verify-078`。
@@ -193,7 +195,7 @@ Windows 安装发现位于 `scripts/windows/overlay-discovery.ps1`。在 Windows
 | `src/articles/edits.ts` | `find/replace` 的唯一实现：提交用的 `applyArticleEdits`（严格、抛错）与流式预览用的 `previewArticleEdits`（跳过未匹配、最后一处替换可能写到一半）。无 Node，可被渲染器导入 |
 | `bundled-skills/article-canvas/` | 告诉模型长文用 `article` 工具，不要把正文贴进聊天 |
 | `src/memory/` | pinned loader、daily/curated memory、tokenizer、BM25 与增量 search cache |
-| `src/automation/` | cron adapter、job parser、run ledger、scheduler 与 Daemon executor；`run-budget.ts` 定义根 agent 默认预算与定时 agent 任务 token 下限 |
+| `src/automation/` | cron adapter、job parser、run ledger、scheduler 与 Daemon executor；`run-budget.ts` 定义定时 agent 任务 token 下限与预算说明；`run-session.ts` 定义定时运行的会话 id |
 | `src/agents/` | subagent tree、独立 session、双工 mailbox、budget/permission ceiling 与 bundled tools |
 | `src/mcp/` | MCP 严格配置对应的 lazy transport、schema 激活、结果 artifact、audit、health 与 bundled tools |
 | `src/plugins/` | staged resource 检查、exact-digest trust/install、host plugin lifecycle 与 skill path catalog |

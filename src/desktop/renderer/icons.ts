@@ -12,6 +12,8 @@ const PATHS = {
   check: ["M5 12.5l4.5 4.5L19 7.5"],
   enter: ["M19 5v6a3 3 0 0 1-3 3H6", "M10 10l-4 4 4 4"],
   external: ["M8 16 16 8", "M9.5 8H16v6.5"],
+  chevron: ["M9.5 6l6 6-6 6"],
+  clock: ["M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0", "M12 7.5V12l3 2"],
 } as const;
 
 export type UiIconName = keyof typeof PATHS;

@@ -5,13 +5,7 @@ import { basename, join, resolve } from "node:path";
 import { decodeUnicodeText } from "../documents/plain-text.js";
 import { atomicWriteFile } from "../storage/atomic.js";
 import { validateFiveFieldCron } from "./cron-adapter.js";
-import {
-  agentJobTokenShortfalls,
-  DEFAULT_ROOT_AGENT_BUDGET,
-  describeAgentJobBudgetRules,
-  MIN_AGENT_JOB_TOKENS,
-  raiseAgentJobTokens,
-} from "./run-budget.js";
+import { agentJobTokenShortfalls, describeAgentJobBudgetRules, MIN_AGENT_JOB_TOKENS } from "./run-budget.js";
 import type { DeliveryTarget, JobDefinition, RunActivity, RunBudget } from "./types.js";
 
 export class JobStore {
@@ -96,8 +90,8 @@ export function decodeJobSource(content: Buffer): unknown {
 export interface ParseJobOptions {
   /**
    * The definition comes from a job file already on disk rather than a new write. Such a
-   * file may predate the token minimum of agent jobs: it still loads, with each token
-   * limit below the minimum replaced by the default and reported through `onNotice`.
+   * file may predate the token minimum of agent jobs. It still loads: a budget with a
+   * token limit below the minimum is treated as left out, and `onNotice` says so.
    */
   stored?: boolean;
   onNotice?: (message: string) => void;
@@ -148,14 +142,14 @@ export async function parseJob(
     concurrency: enumeration(job["concurrency"], ["forbid", "replace", "allow"], "job.concurrency"),
     misfire: enumeration(job["misfire"], ["skip", "run_once"], "job.misfire"),
     timeoutMs: positiveInteger(job["timeoutMs"], "job.timeoutMs", 86_400_000),
-    budget,
+    ...(budget === undefined ? {} : { budget }),
     delivery,
     activity,
   };
 }
 
-function parseJobBudget(value: unknown, kind: RunActivity["kind"], options: ParseJobOptions): RunBudget {
-  if (value === undefined) return { ...DEFAULT_ROOT_AGENT_BUDGET };
+function parseJobBudget(value: unknown, kind: RunActivity["kind"], options: ParseJobOptions): RunBudget | undefined {
+  if (value === undefined) return undefined;
   const budget = parseBudget(value);
   if (kind !== "agent") return budget;
   const shortfalls = agentJobTokenShortfalls(budget);
@@ -164,12 +158,8 @@ function parseJobBudget(value: unknown, kind: RunActivity["kind"], options: Pars
     .map((field) => `job.budget.${field} ${budget[field]} is below the agent job minimum ${MIN_AGENT_JOB_TOKENS[field]}`)
     .join("; ");
   if (!options.stored) throw new Error(`${below}. ${describeAgentJobBudgetRules()}`);
-  const raised = raiseAgentJobTokens(budget);
-  options.onNotice?.(
-    `${below}, so runs use ${raised.raised.map((field) => `${field} ${raised.budget[field]}`).join(" and ")}. `
-      + "Update the job to choose other limits.",
-  );
-  return raised.budget;
+  options.onNotice?.(`${below}, so its runs go without a budget, like a job that leaves budget out. Update the job to set other limits.`);
+  return undefined;
 }
 
 function parseBudget(value: unknown): RunBudget {

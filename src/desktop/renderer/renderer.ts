@@ -110,6 +110,13 @@ let responsiveMode: "expansive" | "wide" | "compact" | "narrow" | undefined;
 let introPlayed = false;
 let lastConnectionPhase = "";
 let settleTimer: number | undefined;
+interface ScheduledGroupRowView {
+  node: HTMLElement;
+  toggle: HTMLButtonElement;
+  count: HTMLElement;
+  signature: string;
+}
+
 interface SessionRowView {
   node: HTMLElement;
   select: HTMLButtonElement;
@@ -123,6 +130,9 @@ interface SessionRowView {
   signature: string;
 }
 let sessionRows = new Map<string, SessionRowView>();
+/** Sessions opened by scheduled runs are folded together until the user opens the group. */
+let scheduledGroupExpanded = false;
+let scheduledGroupRow: ScheduledGroupRowView | undefined;
 let lastSessionStatus = "";
 const activityCards = new Map<string, ReturnType<typeof createActivityCard>>();
 let lastReferenceCount = 0;
@@ -473,6 +483,8 @@ const compactionPanel = new CompactionPanel(byId<HTMLElement>("compaction-panel"
 let queueSignature = "";
 let pendingQueueSession: string | undefined;
 let interruptedKey = "";
+/** The unloaded session the desktop last asked the daemon to load, on which daemon instance. */
+let openingSessionKey = "";
 let interruptedRequest = 0;
 let interruptedDetailsLoaded = false;
 let interruptedItems: readonly InterruptedRequest[] = [];
@@ -1838,6 +1850,7 @@ async function refreshSideData(announce = true): Promise<void> {
 
 function render(): void {
   const snapshot = store.snapshot();
+  openSelectedDormantSession(snapshot);
   renderHeader(snapshot);
   renderSessions(snapshot);
   renderConversation(snapshot);
@@ -1856,6 +1869,25 @@ function render(): void {
   document.documentElement.dataset["approval"] = Object.keys(snapshot.kernel.approvals).length ? "visible" : "hidden";
   document.documentElement.dataset["connection"] = snapshot.stableConnection.phase;
   document.documentElement.dataset["reconnecting"] = snapshot.reconnecting ? "true" : "false";
+}
+
+/**
+ * Older sessions are listed without being loaded. Selecting one asks the daemon to
+ * load it, once; a failure is shown, and selecting the session again retries.
+ */
+function openSelectedDormantSession(snapshot: DesktopStoreSnapshot): void {
+  const session = Object.hasOwn(snapshot.kernel.sessions, snapshot.selectedSessionId)
+    ? snapshot.kernel.sessions[snapshot.selectedSessionId] : undefined;
+  const key = session?.dormant === true && snapshot.connection.phase === "connected"
+    ? JSON.stringify([snapshot.connection.instanceId, session.sessionId]) : "";
+  if (key === openingSessionKey) return;
+  openingSessionKey = key;
+  if (!key || !session) return;
+  void dispatchAcrossReconnect({ action: "session.open", sessionId: session.sessionId }).catch((error: unknown) => {
+    if (openingSessionKey !== key) return;
+    store.setNotice(t("无法载入这个会话：{message}", { message: commandErrorMessage(error) }));
+    render();
+  });
 }
 
 /**
@@ -2038,11 +2070,23 @@ function renderAgentUpgrade({ connection, stableConnection, kernel }: DesktopSto
 }
 
 function renderSessions(snapshot: DesktopStoreSnapshot): void {
-  const sessions = presentSessions(snapshot.kernel, snapshot.selectedSessionId);
+  const sessions = presentSessions(snapshot.kernel, snapshot.selectedSessionId, { scheduledExpanded: scheduledGroupExpanded });
   const connected = snapshot.stableConnection.phase === "connected";
   const nextRows = new Map<string, SessionRowView>();
+  const nodes: HTMLElement[] = [];
   const added: HTMLElement[] = [];
+  let groupShown = false;
   for (const session of sessions) {
+    if (session.kind === "group") {
+      if (!scheduledGroupRow) {
+        scheduledGroupRow = createScheduledGroupRow();
+        added.push(scheduledGroupRow.node);
+      }
+      updateScheduledGroupRow(scheduledGroupRow, session);
+      nodes.push(scheduledGroupRow.node);
+      groupShown = true;
+      continue;
+    }
     let row = sessionRows.get(session.sessionId);
     if (!row) {
       row = createSessionRow(session.sessionId);
@@ -2051,15 +2095,21 @@ function renderSessions(snapshot: DesktopStoreSnapshot): void {
     const canDeleteAgent = connected && session.kind === "agent" && Boolean(terminalChildForDeletion(snapshot, session.id));
     updateSessionRow(row, session, connected, Object.hasOwn(snapshot.kernel.sessions, session.sessionId), canDeleteAgent);
     nextRows.set(session.sessionId, row);
+    nodes.push(row.node);
   }
+  if (!groupShown) scheduledGroupRow = undefined;
   const focused = document.activeElement;
-  reconcileChildren(elements.sessionList, Array.from(nextRows.values(), (row) => row.node));
+  reconcileChildren(elements.sessionList, nodes);
   if (focused instanceof HTMLButtonElement && elements.sessionList.contains(focused) && document.activeElement === document.body) {
     focused.focus({ preventScroll: true });
   }
   if (sessionRows.size && added.length) revealListItems(added, { distance: 6 });
   sessionRows = nextRows;
-  tweenMetric(elements.sessionCount, sessions.length, String);
+  // Folded sessions still count: the group only changes what is listed.
+  const sessionTotal = scheduledGroupExpanded
+    ? sessions.filter(({ kind }) => kind !== "group").length
+    : presentSessions(snapshot.kernel, snapshot.selectedSessionId, { scheduledExpanded: true }).filter(({ kind }) => kind !== "group").length;
+  tweenMetric(elements.sessionCount, sessionTotal, String);
   elements.newSession.disabled = snapshot.stableConnection.phase !== "connected";
   const child = selectedAgent(snapshot);
   elements.childControls.hidden = !child;
@@ -2077,6 +2127,40 @@ function renderSessions(snapshot: DesktopStoreSnapshot): void {
   elements.railResources.textContent = `${metrics.activeResources}/${metrics.resources}`;
   elements.railApprovals.textContent = String(metrics.pendingApprovals);
   elements.railApprovals.classList.toggle("attention", metrics.pendingApprovals > 0);
+}
+
+function createScheduledGroupRow(): ScheduledGroupRowView {
+  // Not a .session-row: code that walks the list's sessions must not take the header for one.
+  const node = element("div", "session-group-row");
+  const toggle = element("button", "session-group") as HTMLButtonElement;
+  toggle.type = "button";
+  const chevron = element("span", "session-group-chevron");
+  chevron.append(uiIcon("chevron"));
+  const label = element("span", "session-group-label");
+  label.textContent = t("定时任务");
+  const count = element("span", "session-group-count");
+  toggle.append(chevron, uiIcon("clock"), label, count);
+  toggle.addEventListener("click", () => {
+    scheduledGroupExpanded = !scheduledGroupExpanded;
+    render();
+  });
+  node.append(toggle);
+  return { node, toggle, count, signature: "" };
+}
+
+function updateScheduledGroupRow(row: ScheduledGroupRowView, group: SessionListItem): void {
+  const signature = JSON.stringify([group.count, group.expanded, group.status]);
+  if (row.signature === signature) return;
+  row.signature = signature;
+  const expanded = group.expanded === true;
+  row.toggle.setAttribute("aria-expanded", String(expanded));
+  row.toggle.classList.toggle("running", group.status === "running");
+  row.count.textContent = String(group.count ?? 0);
+  const label = expanded
+    ? t("收起定时任务会话（{count} 个）", { count: group.count ?? 0 })
+    : t("展开定时任务会话（{count} 个）", { count: group.count ?? 0 });
+  row.toggle.title = label;
+  row.toggle.setAttribute("aria-label", label);
 }
 
 function createSessionRow(sessionId: string): SessionRowView {
@@ -2318,6 +2402,8 @@ function updateSessionButton(row: SessionRowView, session: SessionListItem): voi
   row.select.disabled = !active;
   row.select.dataset["depth"] = String(depth);
   row.select.style.setProperty("--session-depth", String(depth));
+  if (session.group) row.select.dataset["group"] = session.group;
+  else delete row.select.dataset["group"];
   row.name.textContent = name ?? shortId(id);
   row.name.title = name ?? id;
   row.pinMark.hidden = session.pinned !== true;
@@ -2395,6 +2481,14 @@ function renderConversation(snapshot: DesktopStoreSnapshot): void {
   if (sessionChanged && historyRetry?.sessionId !== snapshot.selectedSessionId) clearHistoryRetry();
   if (messages.length === 0 && !streaming && !thinking) {
     transcriptState.heights.sync([]);
+    if (session?.dormant) {
+      // Saved but not loaded yet: the daemon is loading it (openSelectedDormantSession).
+      if (sessionChanged || !transcript.querySelector(":scope > .history-loading")) {
+        transcript.replaceChildren(historyLoading());
+      }
+      sessionSearch.paint();
+      return;
+    }
     if (missingHistoryPage(session, HISTORY_PAGE_SIZE)) {
       // The conversation exists but none of it is held yet: say so and fetch
       // it, rather than greet the reader as if the session were new.

@@ -161,6 +161,11 @@ export type DesktopCommand = {
 } | {
     action: "session.delete";
     sessionId: string;
+}
+/** Loads a listed session that is not loaded yet. */
+ | {
+    action: "session.open";
+    sessionId: string;
 } | {
     action: "session.transcript";
     sessionId: string;

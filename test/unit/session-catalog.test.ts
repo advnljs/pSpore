@@ -125,6 +125,58 @@ test("stores a session's context window cap, clears it, and rejects a cap outsid
   await assert.rejects(SessionCatalog.open(fixture.options), /contextWindow must be an integer/);
 });
 
+test("records which scheduled run opened a session and when the user replies to it", async () => {
+  const fixture = await catalogFixture();
+  const catalog = await SessionCatalog.open(fixture.options);
+  const created = await catalog.add({
+    id: "session-run-1",
+    sessionFile: join(fixture.workspaceSessions, "session-run-1.jsonl"),
+    cwd: fixture.cwd,
+    title: "menu",
+    scheduled: { jobId: "menu", runId: "run-1" },
+  });
+  assert.deepEqual(created.scheduled, { jobId: "menu", runId: "run-1" });
+  assert.equal(created.title, "menu");
+  // The runtime settling a run touches the record without a prompt; that is not a reply.
+  assert.deepEqual((await catalog.touch("session-run-1"))?.scheduled, { jobId: "menu", runId: "run-1" });
+  assert.deepEqual((await catalog.touch("session-run-1", { prompt: "Make Thursday vegetarian" }))?.scheduled,
+    { jobId: "menu", runId: "run-1", replied: true });
+  assert.equal((await SessionCatalog.open(fixture.options)).get("session-run-1")?.scheduled?.replied, true);
+  assert.equal((await catalog.touch("session-run-1", { prompt: "Thanks" }))?.title, "menu", "the job name stays the title");
+
+  await catalog.add({ id: "plain", sessionFile: join(fixture.workspaceSessions, "plain.jsonl"), cwd: fixture.cwd });
+  await catalog.touch("plain", { prompt: "Hello" });
+  assert.equal("scheduled" in (catalog.get("plain") ?? {}), false);
+
+  const file = JSON.parse(await readFile(fixture.options.path, "utf8")) as { sessions: Record<string, unknown>[] };
+  file.sessions[0]!["scheduled"] = { jobId: "menu", runId: "run-1", replied: false };
+  await writeFile(fixture.options.path, JSON.stringify(file), { mode: 0o600 });
+  await assert.rejects(SessionCatalog.open(fixture.options), /scheduled\.replied must be true/);
+  file.sessions[0]!["scheduled"] = { jobId: "menu" };
+  await writeFile(fixture.options.path, JSON.stringify(file), { mode: 0o600 });
+  await assert.rejects(SessionCatalog.open(fixture.options), /scheduled is missing fields: runId/);
+});
+
+test("loads and keeps growing a catalog past a thousand sessions", async () => {
+  const fixture = await catalogFixture();
+  const now = "2026-12-14T08:00:00.000Z";
+  const sessions = Array.from({ length: 1_005 }, (_value, index) => ({
+    id: `session-${index}`,
+    sessionFile: join(fixture.workspaceSessions, `session-${index}.jsonl`),
+    cwd: fixture.cwd,
+    title: `Session ${index}`,
+    titleSource: "user",
+    createdAt: now,
+    updatedAt: now,
+  }));
+  // Older builds refused more than 1000 entries here, which stopped the daemon from starting.
+  await writeFile(fixture.options.path, JSON.stringify({ version: 1, sessions }), { mode: 0o600 });
+  const catalog = await SessionCatalog.open(fixture.options);
+  assert.equal(catalog.list().length, 1_005);
+  assert.ok(await catalog.add({ id: "one-more", sessionFile: join(fixture.workspaceSessions, "one-more.jsonl"), cwd: fixture.cwd }));
+  assert.equal((await SessionCatalog.open(fixture.options)).list().length, 1_006);
+});
+
 test("fails closed on unknown catalog fields", async () => {
   const fixture = await catalogFixture();
   await writeFile(fixture.options.path, '{"version":1,"sessions":[],"extra":true}\n', { mode: 0o600 });

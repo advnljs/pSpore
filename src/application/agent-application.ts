@@ -4,7 +4,8 @@ import { previewArticleEdits } from "../articles/edits.js";
 import { MAX_ARTICLE_CHARS, type ArticleStore } from "../articles/store.js";
 import { AgentDeleteError, type AgentSessionHost } from "../agents/agent-manager.js";
 import type { AgentDeletion, AgentMessage, AgentMessageMode, AgentRecord, AgentSpawnRequest } from "../agents/types.js";
-import type { JobDefinition, RunBudget, RunRecord } from "../automation/types.js";
+import { runSessionId } from "../automation/run-session.js";
+import type { JobDefinition, RunActivity, RunBudget, RunRecord } from "../automation/types.js";
 import type {
   AgentHandle,
   AgentRuntimePort,
@@ -168,6 +169,11 @@ export class AgentApplication implements AgentSessionHost {
   readonly #onError: (error: Error) => void;
   readonly #sessions = new Set<SessionId>();
   readonly #rootSessions = new Map<SessionId, RootSessionMetadata>();
+  /**
+   * Listed root sessions whose runtime is not loaded, with the view clients were
+   * given. Opening one, or sending it a message, loads it.
+   */
+  readonly #dormant = new Map<SessionId, SessionView>();
   readonly #childTranscripts = new Map<SessionId, { path: string; closed: boolean }>();
   readonly #deletingSessions = new Set<SessionId>();
   readonly #unsubscribers = new Map<SessionId, () => void>();
@@ -271,6 +277,19 @@ export class AgentApplication implements AgentSessionHost {
         });
         return { sessionId, ...slice };
       }
+      case "session.open": {
+        // A listed session that is not loaded yet loads here; one already loaded is returned as is.
+        exactPayload(command.payload, [], command.type);
+        const sessionId = requiredSessionId(command);
+        return this.#serializeSession(sessionId, async () => {
+          if (this.#deletingSessions.has(sessionId)) throw new CommandError("session_busy", `Session is being deleted: ${sessionId}`);
+          if (!this.#sessions.has(sessionId) && !this.#sessionCatalog.get(sessionId)) {
+            throw new CommandError("session_not_found", `Root session does not exist: ${sessionId}`);
+          }
+          await this.#ensureRootSession(sessionId);
+          return this.#view(sessionId);
+        });
+      }
       case "session.create": {
         const payload = exactPayload(command.payload, ["title"], command.type);
         const title = optionalSessionTitle(payload["title"], "payload.title");
@@ -283,7 +302,7 @@ export class AgentApplication implements AgentSessionHost {
       case "session.rename":
       case "session.pin": {
         const sessionId = requiredSessionId(command);
-        this.#assertRootSession(sessionId);
+        this.#assertSavedRootSession(sessionId);
         if (this.#deletingSessions.has(sessionId)) throw new CommandError("session_busy", `Session is being deleted: ${sessionId}`);
         const change = command.type === "session.rename"
           ? { title: sessionTitle(exactPayload(command.payload, ["title"], command.type)["title"], "payload.title"), source: "user" as const }
@@ -291,12 +310,12 @@ export class AgentApplication implements AgentSessionHost {
         // Catalog mutations are serialized independently of the model work.
         const record = await this.#sessionCatalog.updateMetadata(sessionId, change);
         if (!record) throw new CommandError("session_not_found", `Session is not in the persistent catalog: ${sessionId}`);
-        if (this.#sessions.has(sessionId)) await this.#publishSnapshot(this.#view(sessionId));
+        await this.#publishRootSession(sessionId);
         return rootMetadata(record);
       }
       case "session.context-window": {
         const sessionId = requiredSessionId(command);
-        this.#assertRootSession(sessionId);
+        this.#assertSavedRootSession(sessionId);
         if (this.#deletingSessions.has(sessionId)) throw new CommandError("session_busy", `Session is being deleted: ${sessionId}`);
         const raw = exactPayload(command.payload, ["tokens"], command.type)["tokens"];
         const tokens = raw === null ? null : contextWindowValue(raw, "payload.tokens");
@@ -304,7 +323,8 @@ export class AgentApplication implements AgentSessionHost {
         if (!record) throw new CommandError("session_not_found", `Session is not in the persistent catalog: ${sessionId}`);
         // Child tasks under this conversation follow its cap, so refresh them too.
         const children = (this.#agents?.list() ?? []).filter((agent) => agent.rootId === sessionId).map((agent) => agent.sessionId);
-        for (const id of [sessionId, ...children]) {
+        await this.#publishRootSession(sessionId);
+        for (const id of children) {
           if (this.#sessions.has(id)) await this.#publishSnapshot(this.#view(id));
         }
         return rootMetadata(record);
@@ -669,9 +689,20 @@ export class AgentApplication implements AgentSessionHost {
     }
   }
 
+  /**
+   * Reopens the sessions the user is most likely to return to: every pinned one and
+   * the RESTORED_ROOT_SESSIONS most recently used. The rest of the newest
+   * LISTED_ROOT_SESSIONS are listed without loading, and load when opened. Older
+   * ones stay saved; nothing is deleted. Startup cost and the published snapshot so
+   * stay bounded however many sessions the catalog holds.
+   */
   async restoreRootSessions(): Promise<Error[]> {
     const failures: Error[] = [];
-    for (const record of this.#sessionCatalog.list()) {
+    const ranked = this.#sessionCatalog.list().sort(recentFirst);
+    const pinned = ranked.filter((record) => record.pinned === true);
+    const unpinned = ranked.filter((record) => record.pinned !== true);
+    const restored = [...pinned, ...unpinned.slice(0, RESTORED_ROOT_SESSIONS)];
+    for (const record of restored) {
       try {
         await this.#serializeSession(record.id, async () => this.#resumeRootSession(record));
       } catch (error) {
@@ -679,6 +710,11 @@ export class AgentApplication implements AgentSessionHost {
         failures.push(failure);
         this.#onError(failure);
       }
+    }
+    const listed = Math.max(0, LISTED_ROOT_SESSIONS - restored.length);
+    for (const record of unpinned.slice(RESTORED_ROOT_SESSIONS, RESTORED_ROOT_SESSIONS + listed)) {
+      if (this.#sessions.has(record.id)) continue;
+      await this.#publishDormant(this.#dormantView(record));
     }
     return failures;
   }
@@ -693,73 +729,263 @@ export class AgentApplication implements AgentSessionHost {
     this.#resources = resources;
   }
 
+  /**
+   * Runs an automation prompt. A scheduled job's run works in a new root session that
+   * stays listed for the user: they can read it, continue it, pin it or delete it. It
+   * compacts its context like any other session, so a job needs no token budget; one it
+   * does set still ends the run when exceeded. A run without a job, such as the BOOT
+   * checklist, keeps a temporary session that closes when the run ends.
+   */
   executeAgentRun(run: RunRecord, signal: AbortSignal): Promise<SessionView> {
     const activity = run.activity;
     if (activity.kind !== "agent") throw new Error(`Run ${run.id} is not an agent activity`);
+    const sessionId = runSessionId(run);
+    return sessionId === undefined
+      ? this.#executeTemporaryRun(run, activity, signal)
+      : this.#executeScheduledRun(run, activity, sessionId, signal);
+  }
+
+  #executeTemporaryRun(run: RunRecord, activity: AgentRunActivity, signal: AbortSignal): Promise<SessionView> {
     const sessionId = `run:${run.id}`;
     return this.#serializeSession(sessionId, async () => {
       const agentPath = ["automation", run.jobId ?? run.source, run.id];
       this.#agents?.registerRoot({
         id: sessionId,
-        budget: run.budget,
+        ...(run.budget === undefined ? {} : { budget: run.budget }),
         ...(run.jobId === undefined ? {} : { jobId: run.jobId }),
         agentPath,
       });
-      let turns = 0;
-      let toolCalls = 0;
-      let violation: AgentRunBudgetError | undefined;
-      const checkBudget = (event: RuntimeEvent) => {
-        if (event.type === "run.started") turns += 1;
-        if (event.type === "tool.started") toolCalls += 1;
-        const usage = this.#runtime.snapshot(sessionId).usage;
-        const reason = budgetViolation(run.budget, { turns, toolCalls, input: usage.input, output: usage.output, cost: usage.costUsd });
-        if (!reason || violation) return;
-        violation = new AgentRunBudgetError(reason);
-        void abortSession(reason);
-      };
-      let unsubscribeBudget: () => void = () => undefined;
-      let abortTask: Promise<void> | undefined;
-      const abortSession = (reason: string): Promise<void> => {
-        abortTask ??= Promise.allSettled([
-          this.#approvals.cancelSession(sessionId),
-          this.#loadedRuntime?.abort(sessionId, reason),
-        ]).then(() => undefined);
-        return abortTask;
-      };
-      const abort = () => void abortSession("automation run aborted");
-      signal.addEventListener("abort", abort, { once: true });
+      const stop = this.#runStopper(sessionId);
+      const removeAbort = onAbort(signal, () => void stop.abort("automation run aborted"));
+      let budget: RunBudgetWatch | undefined;
       try {
-        await this.#ensureSession(sessionId, activity.cwd, {
-          agentPath,
-          runId: run.id,
-          ...(run.jobId === undefined ? {} : { jobId: run.jobId }),
-          allowedApprovalScopes: run.jobId === undefined ? ["once", "session"] : ["once", "session", "job"],
-        });
-        unsubscribeBudget = this.#runtime.subscribe(sessionId, checkBudget);
-        if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("Automation run aborted");
+        await this.#ensureSession(sessionId, activity.cwd, runAuthorization(run, agentPath));
+        budget = this.#watchRunBudget(sessionId, run.budget, (reason) => void stop.abort(reason));
+        throwIfAborted(signal);
         await this.#runtime.prompt(sessionId, activity.prompt);
         await this.#runtime.waitForIdle(sessionId);
-        if (violation) throw violation;
-        if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("Automation run aborted");
-        const snapshot = this.#runtime.snapshot(sessionId);
-        const finalViolation = budgetViolation(run.budget, {
-          turns,
-          toolCalls,
-          input: snapshot.usage.input,
-          output: snapshot.usage.output,
-          cost: snapshot.usage.costUsd,
-        });
-        if (finalViolation) throw new AgentRunBudgetError(finalViolation);
+        budget.throwIfExceeded();
+        throwIfAborted(signal);
         return this.#view(sessionId);
       } finally {
-        signal.removeEventListener("abort", abort);
-        unsubscribeBudget();
-        if (abortTask) await abortTask;
+        removeAbort();
+        budget?.stop();
+        await stop.settled();
         await this.#agents?.cancelChildren(sessionId, `automation run ${run.id} stopped`).catch(() => undefined);
         await this.#disposeSession(sessionId);
         this.#agents?.unregisterRoot(sessionId);
       }
     });
+  }
+
+  async #executeScheduledRun(
+    run: RunRecord,
+    activity: AgentRunActivity,
+    sessionId: SessionId,
+    signal: AbortSignal,
+  ): Promise<SessionView> {
+    const jobId = run.jobId;
+    if (jobId === undefined) throw new Error(`Run ${run.id} has no scheduled job`);
+    const stop = this.#runStopper(sessionId);
+    const removeAbort = onAbort(signal, () => void stop.abort("automation run aborted"));
+    let budget: RunBudgetWatch | undefined;
+    let opened = false;
+    try {
+      await this.#serializeSession(sessionId, async () => {
+        throwIfAborted(signal);
+        await this.#openScheduledSession(sessionId, run, jobId, activity);
+        opened = true;
+        budget = this.#watchRunBudget(sessionId, run.budget, (reason) => void stop.abort(reason));
+        await this.#runtime.prompt(sessionId, activity.prompt);
+      });
+      void this.#pruneScheduledSessions(sessionId).catch((error: unknown) => this.#onError(toError(error)));
+      // Not under the session lock: the user may open the session, send it a
+      // message or stop it while the run is working.
+      await this.#runtime.waitForIdle(sessionId).catch((error: unknown) => {
+        // Deleting the session ends the run; that is reported below.
+        if (this.#sessions.has(sessionId)) throw error;
+      });
+      if (!this.#sessions.has(sessionId)) throw new Error(`Session ${sessionId} was deleted before the run finished`);
+      budget?.throwIfExceeded();
+      throwIfAborted(signal);
+      return this.#view(sessionId);
+    } finally {
+      removeAbort();
+      budget?.stop();
+      await stop.settled();
+      if (opened) {
+        await this.#agents?.cancelChildren(sessionId, `automation run ${run.id} stopped`).catch(() => undefined);
+        // The conversation outlives the run; once nothing is running in it, it
+        // continues as an ordinary root session rather than as the job.
+        void this.#releaseScheduledSession(sessionId).catch((error: unknown) => this.#onError(toError(error)));
+      }
+    }
+  }
+
+  async #openScheduledSession(sessionId: SessionId, run: RunRecord, jobId: string, activity: AgentRunActivity): Promise<void> {
+    if (this.#sessions.has(sessionId) || this.#sessionCatalog.get(sessionId)) {
+      throw new Error(`Session ${sessionId} already exists for run ${run.id}`);
+    }
+    this.#assertModelConfigured();
+    const runtime = await this.#readyRuntime();
+    const agentPath = ["automation", jobId, run.id];
+    const scheduled = { jobId, runId: run.id };
+    this.#agents?.registerRoot({
+      id: sessionId,
+      ...(run.budget === undefined ? {} : { budget: run.budget }),
+      jobId,
+      agentPath,
+    });
+    let created = false;
+    try {
+      const handle = await runtime.create({
+        ...await this.#sessionSpec(sessionId),
+        cwd: activity.cwd,
+        authorization: runAuthorization(run, agentPath),
+      });
+      created = true;
+      const now = this.#clock().toISOString();
+      let metadata: RootSessionMetadata = { title: jobId, titleSource: "user", scheduled, createdAt: now, updatedAt: now };
+      if (handle.sessionFile) {
+        metadata = rootMetadata(await this.#sessionCatalog.add({
+          id: sessionId,
+          sessionFile: handle.sessionFile,
+          cwd: activity.cwd,
+          title: jobId,
+          scheduled,
+        }));
+      }
+      this.#rootSessions.set(sessionId, metadata);
+      await this.#attachSession(sessionId);
+    } catch (error) {
+      this.#rootSessions.delete(sessionId);
+      this.#agents?.unregisterRoot(sessionId);
+      if (created) await this.#runtime.dispose(sessionId).catch(() => undefined);
+      throw error;
+    }
+    await this.#unlistOldestDormant();
+  }
+
+  /**
+   * Ends the run's hold on its session. It stays listed with what it showed, unloaded,
+   * and loads as an ordinary root session, without the job's authority, when the user
+   * opens it or replies. A message the user already sent it keeps the run's
+   * authorization until it settles.
+   */
+  async #releaseScheduledSession(sessionId: SessionId): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+      const released = await this.#serializeSession(sessionId, async () => {
+        if (!this.#sessions.has(sessionId)) {
+          if (!this.#sessionCatalog.get(sessionId)) this.#agents?.unregisterRoot(sessionId);
+          return true;
+        }
+        if (this.#runtime.snapshot(sessionId).status === "running") return false;
+        const record = this.#sessionCatalog.get(sessionId);
+        // Without a saved transcript there is nothing to load again, so it closes.
+        if (!record) {
+          await this.#disposeSession(sessionId);
+          this.#agents?.unregisterRoot(sessionId);
+          return true;
+        }
+        const { interruptedRequests: _requests, compaction: _compaction, modelRetry: _retry, ...shown } = this.#view(sessionId);
+        const view = this.#dormantView(record, shown);
+        this.#dormant.set(sessionId, view);
+        await this.#disposeSession(sessionId, view);
+        this.#agents?.unregisterRoot(sessionId);
+        return true;
+      });
+      if (released) return;
+      await this.#runtime.waitForIdle(sessionId).catch(() => undefined);
+      // Waiting again finds the session idle unless the user keeps it busy.
+      if (attempt >= 3) await new Promise((resolve) => setTimeout(resolve, 1_000).unref());
+    }
+  }
+
+  /**
+   * Keeps the sessions of scheduled runs within bounds: the newest
+   * SCHEDULED_SESSIONS_PER_JOB of each job and SCHEDULED_SESSIONS_TOTAL overall, so a
+   * frequent job neither crowds out the user's own sessions nor fills the disk with
+   * transcripts. Sessions the user pinned or replied to are theirs and never removed,
+   * and one still working is left until a later run. Run records are kept.
+   */
+  async #pruneScheduledSessions(current: SessionId): Promise<void> {
+    const prunable = (record: RootSessionRecord | undefined) =>
+      record?.scheduled !== undefined && record.pinned !== true && record.scheduled.replied !== true;
+    const newest = this.#sessionCatalog.list()
+      .filter((record) => prunable(record))
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt) || right.id.localeCompare(left.id));
+    const perJob = new Map<string, number>();
+    let total = 0;
+    const doomed: SessionId[] = [];
+    for (const record of newest) {
+      const jobId = record.scheduled?.jobId ?? "";
+      const kept = perJob.get(jobId) ?? 0;
+      if (record.id !== current && (kept >= SCHEDULED_SESSIONS_PER_JOB || total >= SCHEDULED_SESSIONS_TOTAL)) {
+        doomed.push(record.id);
+        continue;
+      }
+      perJob.set(jobId, kept + 1);
+      total += 1;
+    }
+    for (const sessionId of doomed) {
+      if (this.#deletingSessions.has(sessionId)) continue;
+      this.#deletingSessions.add(sessionId);
+      try {
+        await this.#serializeSession(sessionId, async () => {
+          if (!prunable(this.#sessionCatalog.get(sessionId))) return;
+          if (this.#sessions.has(sessionId) && this.#runtime.snapshot(sessionId).status === "running") return;
+          await this.#deleteRootSession(sessionId);
+        });
+      } catch (error) {
+        this.#onError(toError(error));
+      } finally {
+        this.#deletingSessions.delete(sessionId);
+      }
+    }
+  }
+
+  /** Stops a run's session once, whether the signal, a budget or both ask. */
+  #runStopper(sessionId: SessionId): { abort(reason: string): Promise<void>; settled(): Promise<void> } {
+    let task: Promise<void> | undefined;
+    return {
+      abort: (reason) => {
+        task ??= Promise.allSettled([
+          this.#approvals.cancelSession(sessionId),
+          this.#loadedRuntime?.abort(sessionId, reason),
+        ]).then(() => undefined);
+        return task;
+      },
+      settled: async () => {
+        if (task) await task;
+      },
+    };
+  }
+
+  #watchRunBudget(sessionId: SessionId, budget: RunBudget | undefined, exceeded: (reason: string) => void): RunBudgetWatch {
+    if (budget === undefined) return { stop: () => undefined, throwIfExceeded: () => undefined };
+    let turns = 0;
+    let toolCalls = 0;
+    let violation: AgentRunBudgetError | undefined;
+    const current = () => {
+      const usage = this.#runtime.snapshot(sessionId).usage;
+      return budgetViolation(budget, { turns, toolCalls, input: usage.input, output: usage.output, cost: usage.costUsd });
+    };
+    const unsubscribe = this.#runtime.subscribe(sessionId, (event) => {
+      if (event.type === "run.started") turns += 1;
+      if (event.type === "tool.started") toolCalls += 1;
+      const reason = current();
+      if (!reason || violation) return;
+      violation = new AgentRunBudgetError(reason);
+      exceeded(reason);
+    });
+    return {
+      stop: unsubscribe,
+      throwIfExceeded: () => {
+        if (violation) throw violation;
+        const reason = current();
+        if (reason) throw new AgentRunBudgetError(reason);
+      },
+    };
   }
 
   agentForkPoint(sessionId: string): SessionForkPoint | undefined {
@@ -940,6 +1166,7 @@ export class AgentApplication implements AgentSessionHost {
       await this.#runtime.dispose(sessionId).catch(() => undefined);
       throw error;
     }
+    await this.#unlistOldestDormant();
   }
 
   /**
@@ -972,6 +1199,9 @@ export class AgentApplication implements AgentSessionHost {
       this.#agents?.unregisterRoot(sessionId);
     }
     const removed = await this.#sessionCatalog.remove(sessionId);
+    if (!attached && this.#dormant.delete(sessionId)) {
+      await this.#kernel.dispatch({ id: this.#idFactory(), ts: this.#clock().toISOString(), type: "session.closed", sessionId });
+    }
     return {
       deleted: true,
       sessionId,
@@ -991,7 +1221,8 @@ export class AgentApplication implements AgentSessionHost {
     });
     let rootRegistered = false;
     try {
-      this.#rootSessions.set(record.id, rootMetadata(record));
+      // A rename or pin may have landed while the transcript loaded.
+      this.#rootSessions.set(record.id, rootMetadata(this.#sessionCatalog.get(record.id) ?? record));
       this.#agents?.registerRoot({ id: record.id, agentPath: [record.id] });
       rootRegistered = Boolean(this.#agents);
       await this.#attachSession(record.id);
@@ -1028,6 +1259,7 @@ export class AgentApplication implements AgentSessionHost {
   }
 
   async #attachSession(sessionId: SessionId): Promise<void> {
+    this.#dormant.delete(sessionId);
     this.#sessions.add(sessionId);
     this.#unsubscribers.set(sessionId, this.#runtime.subscribe(sessionId, (event) => this.#onRuntimeEvent(event)));
     await this.#publishSnapshot(this.#view(sessionId));
@@ -1116,6 +1348,75 @@ export class AgentApplication implements AgentSessionHost {
     this.#assertSession(sessionId);
     if (!this.#rootSessions.has(sessionId)) {
       throw new CommandError("invalid_session", `Session is not an interactive root session: ${sessionId}`);
+    }
+  }
+
+  /** A loaded root session, or a saved one that is not loaded. */
+  #assertSavedRootSession(sessionId: SessionId): void {
+    if (this.#sessions.has(sessionId)) {
+      this.#assertRootSession(sessionId);
+      return;
+    }
+    if (!this.#sessionCatalog.get(sessionId)) throw new CommandError("session_not_found", `Session does not exist: ${sessionId}`);
+  }
+
+  /** Republishes a root session after its saved metadata changed, loaded or not. */
+  async #publishRootSession(sessionId: SessionId): Promise<void> {
+    if (this.#sessions.has(sessionId)) {
+      await this.#publishSnapshot(this.#view(sessionId));
+      return;
+    }
+    const record = this.#sessionCatalog.get(sessionId);
+    const listed = this.#dormant.get(sessionId);
+    if (!record) return;
+    // Pinned sessions are always listed, including one pinned from outside the list.
+    if (listed || record.pinned === true) await this.#publishDormant(this.#dormantView(record, listed));
+  }
+
+  /**
+   * The listing of a saved session that is not loaded. A session that was loaded
+   * keeps the transcript tail it showed; one listed at startup shows none until opened.
+   */
+  #dormantView(record: RootSessionRecord, previous?: SessionView): SessionView {
+    if (previous) return { ...previous, rootSession: rootMetadata(record), dormant: true };
+    return {
+      sessionId: record.id,
+      // The runtime's own id is known only once the session loads.
+      upstreamSessionId: record.id,
+      sessionFile: record.sessionFile,
+      cwd: record.cwd,
+      status: "idle",
+      thinking: this.#sessionTemplate.thinking ?? "off",
+      messageCount: 0,
+      ...(record.titleSource === "prompt" ? { firstUserText: record.title } : {}),
+      queue: { steering: [], followUp: [] },
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, costUsd: 0 },
+      rootSession: rootMetadata(record),
+      dormant: true,
+      messageOffset: 0,
+      messages: [],
+    };
+  }
+
+  async #publishDormant(view: SessionView): Promise<void> {
+    this.#dormant.set(view.sessionId, view);
+    await this.#publishSnapshot(view);
+  }
+
+  /** New sessions push the oldest unloaded, unpinned ones out of the list once it is full. */
+  async #unlistOldestDormant(): Promise<void> {
+    let excess = this.#rootSessions.size + this.#dormant.size - LISTED_ROOT_SESSIONS;
+    if (excess <= 0) return;
+    const oldest = [...this.#dormant.keys()]
+      .map((id) => this.#sessionCatalog.get(id))
+      .filter((record): record is RootSessionRecord => record !== undefined && record.pinned !== true)
+      .sort(recentFirst)
+      .reverse();
+    for (const record of oldest) {
+      if (excess <= 0) break;
+      this.#dormant.delete(record.id);
+      await this.#kernel.dispatch({ id: this.#idFactory(), ts: this.#clock().toISOString(), type: "session.closed", sessionId: record.id });
+      excess -= 1;
     }
   }
 
@@ -1233,6 +1534,7 @@ function rootMetadata(record: RootSessionRecord): RootSessionMetadata {
     titleSource: record.titleSource,
     ...(record.pinned ? { pinned: true } : {}),
     ...(record.contextWindow === undefined ? {} : { contextWindow: record.contextWindow }),
+    ...(record.scheduled === undefined ? {} : { scheduled: { jobId: record.scheduled.jobId, runId: record.scheduled.runId } }),
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
@@ -1324,6 +1626,44 @@ function nonNegativeIntegerValue(value: unknown, path: string, maximum: number):
     throw new CommandError("invalid_command", `${path} must be an integer between 0 and ${maximum}`);
   }
   return Number(value);
+}
+
+/** Root sessions loaded when the daemon starts, besides pinned ones; others load when opened. */
+export const RESTORED_ROOT_SESSIONS = 50;
+/** Root sessions listed to clients, pinned ones included; older ones stay saved, unlisted. */
+export const LISTED_ROOT_SESSIONS = 1_000;
+
+function recentFirst(left: RootSessionRecord, right: RootSessionRecord): number {
+  return right.updatedAt.localeCompare(left.updatedAt) || right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id);
+}
+
+/** Sessions of scheduled runs kept for each job, and for all jobs together. */
+export const SCHEDULED_SESSIONS_PER_JOB = 20;
+export const SCHEDULED_SESSIONS_TOTAL = 100;
+
+type AgentRunActivity = Extract<RunActivity, { kind: "agent" }>;
+
+interface RunBudgetWatch {
+  stop(): void;
+  throwIfExceeded(): void;
+}
+
+function runAuthorization(run: RunRecord, agentPath: readonly string[]): NonNullable<AgentSessionSpec["authorization"]> {
+  return {
+    agentPath,
+    runId: run.id,
+    ...(run.jobId === undefined ? {} : { jobId: run.jobId }),
+    allowedApprovalScopes: run.jobId === undefined ? ["once", "session"] : ["once", "session", "job"],
+  };
+}
+
+function onAbort(signal: AbortSignal, abort: () => void): () => void {
+  signal.addEventListener("abort", abort, { once: true });
+  return () => signal.removeEventListener("abort", abort);
+}
+
+function throwIfAborted(signal: AbortSignal): void {
+  if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("Automation run aborted");
 }
 
 function budgetViolation(

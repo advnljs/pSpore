@@ -65,6 +65,6 @@ export function budgetStopReason(run, violation) {
     if (run.jobId === undefined)
         return violation;
     return `${violation}. The limit comes from the budget of scheduled job ${run.jobId}: `
-        + "raise it, or leave budget out of the job to use the default, if the task needs more.";
+        + "raise it, or leave budget out of the job, if the task needs more.";
 }
 //# sourceMappingURL=daemon-run-executor.js.map

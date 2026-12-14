@@ -347,6 +347,7 @@ kbd .ui-icon { width: 12px; height: 12px; vertical-align: -2px; }
 @media (prefers-reduced-motion: reduce) {
   #connection-progress::before { animation: none; }
   .context-window-popover { animation: none; }
+  .session-group-chevron { transition: none; }
 }
 
 .workspace-grid {
@@ -628,6 +629,34 @@ kbd .ui-icon { width: 12px; height: 12px; vertical-align: -2px; }
 }
 .session-item .session-summary { margin-top: 5px; color: var(--muted); font-size: 12px; }
 .session-item .session-status-mark { color: var(--faint); font: 11px/1 var(--font-mono); letter-spacing: 0.06em; }
+/* Sessions opened by scheduled runs fold under one header. */
+.session-group-row { position: relative; }
+.session-group {
+  width: 100%;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px 7px 9px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-soft);
+  font: 600 12.5px/1.2 var(--font-sans);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 150ms var(--motion-out), color 150ms var(--motion-out);
+}
+.session-group:hover { background: var(--surface-hover); color: var(--text); }
+.session-group:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.session-group .ui-icon { width: 14px; height: 14px; color: var(--muted); }
+.session-group.running .ui-icon-clock { color: var(--live); }
+.session-group-chevron { display: inline-flex; flex: none; transition: transform 150ms var(--motion-out); }
+.session-group-chevron .ui-icon { width: 12px; height: 12px; }
+.session-group[aria-expanded="true"] .session-group-chevron { transform: rotate(90deg); }
+.session-group-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-group-count { color: var(--faint); font: 600 11px/1 var(--font-mono); font-variant-numeric: tabular-nums; }
+.session-item[data-group="scheduled"] { --indent: calc(25px + var(--session-depth, 0) * 16px); }
 .session-item.running .session-status-mark { color: var(--live); }
 .session-item.failed .session-status-mark { color: var(--rust); }
 

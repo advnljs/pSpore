@@ -1,4 +1,5 @@
 import { Cron } from "croner";
+import { runSessionId } from "./run-session.js";
 export class Scheduler {
     #options;
     #jobs = new Map();
@@ -169,9 +170,11 @@ export class Scheduler {
         if (this.#active.size >= this.#options.maxConcurrentRuns) {
             return this.#skip(record, "global scheduler concurrency budget exhausted");
         }
+        const sessionId = runSessionId(record);
         const running = await this.#options.ledger.transition(record.id, {
             status: "running",
             startedAt: this.#clock().toISOString(),
+            ...(sessionId === undefined ? {} : { sessionId }),
         });
         this.#publish(running);
         const controller = new AbortController();
@@ -285,7 +288,7 @@ function toTrigger(job, scheduledFor, receivedAt, source) {
         policyRef: job.policyRef,
         concurrency: job.concurrency,
         timeoutMs: job.timeoutMs,
-        budget: structuredClone(job.budget),
+        ...(job.budget === undefined ? {} : { budget: structuredClone(job.budget) }),
         delivery: structuredClone(job.delivery),
     };
 }

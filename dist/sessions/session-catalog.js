@@ -48,6 +48,7 @@ export class SessionCatalog {
             cwd,
             title: suppliedTitle ? boundedTitle(suppliedTitle) : defaultTitle(id),
             titleSource: suppliedTitle ? "user" : "default",
+            ...(input.scheduled === undefined ? {} : { scheduled: scheduledOrigin(input.scheduled, "session.scheduled") }),
             createdAt: now,
             updatedAt: now,
         };
@@ -121,6 +122,8 @@ export class SessionCatalog {
                 sessionFile: nextSessionFile ?? current.sessionFile,
                 updatedAt: this.#clock().toISOString(),
                 ...(promptTitle ? { title: promptTitle, titleSource: "prompt" } : {}),
+                // Only the user's own prompts carry text here; a scheduled run prompts the runtime directly.
+                ...(options.prompt && current.scheduled ? { scheduled: { ...current.scheduled, replied: true } } : {}),
             };
             records.set(id, updated);
         });
@@ -254,9 +257,9 @@ function parseCatalog(value) {
     exactKeys(file, ["version", "sessions"], "session catalog");
     if (file["version"] !== 1)
         throw new Error("Session catalog version must be 1");
-    if (!Array.isArray(file["sessions"]) || file["sessions"].length > 1_000) {
-        throw new Error("Session catalog sessions must be an array of at most 1000 entries");
-    }
+    // No size limit: the daemon loads only the sessions in use, so a long history never stops it starting.
+    if (!Array.isArray(file["sessions"]))
+        throw new Error("Session catalog sessions must be an array");
     return {
         version: 1,
         sessions: file["sessions"].map((value, index) => parseRecord(value, `session catalog.sessions[${index}]`)),
@@ -264,7 +267,7 @@ function parseCatalog(value) {
 }
 function parseRecord(value, path) {
     const record = object(value, path);
-    exactKeys(record, ["id", "sessionFile", "cwd", "title", "titleSource", "createdAt", "updatedAt"], path, ["pinned", "contextWindow"]);
+    exactKeys(record, ["id", "sessionFile", "cwd", "title", "titleSource", "createdAt", "updatedAt"], path, ["pinned", "contextWindow", "scheduled"]);
     const titleSource = record["titleSource"];
     if (titleSource !== "default" && titleSource !== "user" && titleSource !== "prompt" && titleSource !== "compaction") {
         throw new Error(`${path}.titleSource is invalid`);
@@ -280,6 +283,7 @@ function parseRecord(value, path) {
         titleSource,
         ...(pinned ? { pinned } : {}),
         ...(record["contextWindow"] === undefined ? {} : { contextWindow: contextWindow(record["contextWindow"], `${path}.contextWindow`) }),
+        ...(record["scheduled"] === undefined ? {} : { scheduled: scheduledRecord(record["scheduled"], `${path}.scheduled`) }),
         createdAt: timestamp(record["createdAt"], `${path}.createdAt`),
         updatedAt: timestamp(record["updatedAt"], `${path}.updatedAt`),
     };
@@ -298,6 +302,24 @@ function exactKeys(value, expectedKeys, path, optionalKeys = []) {
         throw new Error(`${path} contains unknown fields: ${unknown.join(", ")}`);
     if (missing.length > 0)
         throw new Error(`${path} is missing fields: ${missing.join(", ")}`);
+}
+function scheduledOrigin(value, path) {
+    const origin = object(value, path);
+    exactKeys(origin, ["jobId", "runId"], path);
+    return {
+        jobId: boundedString(origin["jobId"], `${path}.jobId`, 128),
+        runId: boundedString(origin["runId"], `${path}.runId`, 128),
+    };
+}
+function scheduledRecord(value, path) {
+    const origin = object(value, path);
+    exactKeys(origin, ["jobId", "runId"], path, ["replied"]);
+    if (origin["replied"] !== undefined && origin["replied"] !== true)
+        throw new Error(`${path}.replied must be true when present`);
+    return {
+        ...scheduledOrigin({ jobId: origin["jobId"], runId: origin["runId"] }, path),
+        ...(origin["replied"] === true ? { replied: true } : {}),
+    };
 }
 function contextWindow(value, path) {
     if (!Number.isSafeInteger(value) || value < MIN_SESSION_CONTEXT_WINDOW || value > MAX_SESSION_CONTEXT_WINDOW) {

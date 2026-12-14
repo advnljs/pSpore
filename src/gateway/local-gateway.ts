@@ -76,12 +76,13 @@ const DEFAULT_MAX_REPLAY_BYTES = 16 * 1_048_576;
 
 /**
  * Frames on one connection are otherwise handled strictly in order. A manual
- * compaction waits on the model for as long as the summary takes, so in order
- * it would hold back everything the same client sends after it — including the
- * Stop meant to end it. Session-level ordering is still enforced by the
- * application, which serializes commands per session.
+ * compaction waits on the model for as long as the summary takes, and a manual
+ * job run answers only once the run ends, so in order either would hold back
+ * everything the same client sends after it — the Stop meant to end a summary,
+ * or a reply to the session a run is working in. Session-level ordering is still
+ * enforced by the application, which serializes commands per session.
  */
-const DETACHED_COMMANDS: ReadonlySet<string> = new Set(["session.compact"]);
+const DETACHED_COMMANDS: ReadonlySet<string> = new Set(["session.compact", "job.run"]);
 
 interface ConnectionState {
   socket: Socket;

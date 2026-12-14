@@ -1,7 +1,7 @@
 /** The destination is resolved from authoritative state, never from popup IPC. */
 export function notificationSession(record, state) {
     const id = record.target.kind === "session" ? record.target.sessionId
-        : record.source.kind === "agent" ? record.source.sessionId : `run:${record.source.runId}`;
+        : record.source.kind === "agent" ? record.source.sessionId : record.source.sessionId ?? `run:${record.source.runId}`;
     return Object.hasOwn(state.sessions, id) ? id : undefined;
 }
 export function shouldPresentNotification(workspaceActive, selectedSessionId, destination) {

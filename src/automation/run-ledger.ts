@@ -92,7 +92,7 @@ export class RunLedger {
 
   transition(
     id: string,
-    patch: Pick<RunRecord, "status"> & Partial<Pick<RunRecord, "startedAt" | "finishedAt" | "reason" | "error">>,
+    patch: Pick<RunRecord, "status"> & Partial<Pick<RunRecord, "startedAt" | "finishedAt" | "reason" | "error" | "sessionId">>,
   ): Promise<RunRecord> {
     return this.#serialize(async () => {
       const current = this.#runs.get(id);

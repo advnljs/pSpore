@@ -7,6 +7,7 @@ export interface NotificationRecord {
     level: NotificationLevel;
     title: string;
     body: string;
+    /** A run's `sessionId` is the session it worked in, which the user can open from the notification. */
     source: {
         kind: "agent";
         sessionId: string;
@@ -14,6 +15,7 @@ export interface NotificationRecord {
         kind: "run";
         runId: string;
         jobId?: string;
+        sessionId?: string;
     };
     target: {
         kind: "local-notification";

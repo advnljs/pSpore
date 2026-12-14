@@ -13,7 +13,8 @@ export interface NotificationRecord {
   level: NotificationLevel;
   title: string;
   body: string;
-  source: { kind: "agent"; sessionId: string } | { kind: "run"; runId: string; jobId?: string };
+  /** A run's `sessionId` is the session it worked in, which the user can open from the notification. */
+  source: { kind: "agent"; sessionId: string } | { kind: "run"; runId: string; jobId?: string; sessionId?: string };
   target: { kind: "local-notification" } | { kind: "session"; sessionId: string };
 }
 
@@ -92,7 +93,12 @@ export class NotificationService {
       level: run.status === "succeeded" ? "success" : run.status === "blocked" ? "warning" : "error",
       title: run.jobId ? `Job ${run.jobId}: ${run.status}` : `Run ${run.source}: ${run.status}`,
       body: detail,
-      source: { kind: "run", runId: run.id, ...(run.jobId === undefined ? {} : { jobId: run.jobId }) },
+      source: {
+        kind: "run",
+        runId: run.id,
+        ...(run.jobId === undefined ? {} : { jobId: run.jobId }),
+        ...(run.sessionId === undefined ? {} : { sessionId: run.sessionId }),
+      },
       target:
         run.delivery.kind === "session"
           ? { kind: "session", sessionId: run.delivery.sessionId }
@@ -154,12 +160,14 @@ function parseSource(value: unknown, path: string): NotificationRecord["source"]
   if (value["kind"] === "agent" && exactKeys(value, ["kind", "sessionId"])) {
     return { kind: "agent", sessionId: boundedText(value["sessionId"], `${path}.sessionId`, 128) };
   }
-  if (value["kind"] === "run" && exactKeys(value, ["kind", "runId", "jobId"], ["jobId"])) {
+  if (value["kind"] === "run" && exactKeys(value, ["kind", "runId", "jobId", "sessionId"], ["jobId", "sessionId"])) {
     const jobId = value["jobId"];
+    const sessionId = value["sessionId"];
     return {
       kind: "run",
       runId: boundedText(value["runId"], `${path}.runId`, 128),
       ...(jobId === undefined ? {} : { jobId: boundedText(jobId, `${path}.jobId`, 128) }),
+      ...(sessionId === undefined ? {} : { sessionId: boundedText(sessionId, `${path}.sessionId`, 128) }),
     };
   }
   throw new Error(`${path} has invalid source`);

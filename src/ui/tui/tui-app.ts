@@ -480,6 +480,11 @@ export class PsporeTuiApp {
       if (input.startsWith("/select ")) {
         const selected = this.#store.selectSession(input.slice(8).trim());
         this.#store.setNotice(`Selected session ${selected}`);
+        // An older session is listed without being loaded; load it now.
+        if (this.#store.snapshot().kernel.sessions[selected]?.dormant) {
+          await this.#command("session.open", {}, selected);
+          return;
+        }
         // A session can arrive with its history held back; fetch its tail now
         // rather than show an empty conversation until the reader scrolls.
         if (this.#store.snapshot().kernel.sessions[selected]?.messages.length === 0) void this.#loadOlderHistory();

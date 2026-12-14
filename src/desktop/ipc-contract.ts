@@ -155,6 +155,8 @@ export type DesktopCommand =
   /** `tokens: null` clears the cap so the session follows the model again. */
   | { action: "session.context-window"; sessionId: string; tokens: number | null }
   | { action: "session.delete"; sessionId: string }
+  /** Loads a listed session that is not loaded yet. */
+  | { action: "session.open"; sessionId: string }
   | { action: "session.transcript"; sessionId: string; from?: number; limit?: number }
   | { action: "session.interrupted"; sessionId: string }
   | { action: "session.interrupted.dismiss"; sessionId: string; id: string }
@@ -273,6 +275,7 @@ export function decodeDesktopCommand(value: unknown): DesktopCommand {
     case "abort":
     case "compact":
     case "session.delete":
+    case "session.open":
     case "session.interrupted":
       exactKeys(input, ["action", "sessionId"], action);
       return { action, sessionId: identifier(input["sessionId"], `${action}.sessionId`) };
@@ -484,6 +487,8 @@ export function toProtocolInvocation(
       return { type: command.action, payload: { tokens: command.tokens }, sessionId: command.sessionId };
     case "session.delete":
       return { type: "session.delete", payload: {}, sessionId: command.sessionId };
+    case "session.open":
+      return { type: "session.open", payload: {}, sessionId: command.sessionId };
     case "session.transcript":
       return {
         type: "session.transcript",

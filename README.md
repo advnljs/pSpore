@@ -172,6 +172,9 @@ The desktop app uses the same service as the TUI. It also adds a few things of i
   inside folded tool steps.
 - **Rename and pin sessions** using the controls on each root session row. Pinned sessions appear
   first. Context compaction can update the session's automatic title and preserves names you set.
+- **Keep as many sessions as you like.** The service loads pinned sessions and the 50 most
+  recently used when it starts, and loads any other session when you open it. The list shows the
+  newest 1,000; older sessions stay saved on disk.
 - **Start a child agent or cap the context window from the title.** Right after the conversation's
   title, **Child agent** starts a child task under that session, and the **Window** button shows the
   session's context window. Select **Window** to open a slider: let go to apply a smaller cap, or drag
@@ -294,10 +297,14 @@ A job is a five-field cron definition in `workspace/jobs/<job-id>.json`. Every r
 and you can trigger or cancel a run yourself. There is an example in
 [`examples/jobs/heartbeat.json`](examples/jobs/heartbeat.json).
 
-An agent job (`"kind": "agent"`) can leave `budget` out to get the limits of a regular session.
-Its token limits add up every model request of the run, so an agent job below 200,000 input or
-32,000 output tokens is refused. An older job file set lower still loads and uses the default
-for that limit, and the service log says so.
+Each run of an agent job (`"kind": "agent"`) opens a new session. The desktop folds these
+sessions under **Scheduled tasks**, collapsed by default, where you can read a run, reply to it
+or pin it. Like any session, it compacts its context as it grows, so an agent job needs no
+`budget`; `timeoutMs` bounds the whole run. If you do set a budget, its token limits add up every
+model request of the run, so an agent job below 200,000 input or 32,000 output tokens is refused.
+An older job file set lower still loads and runs without that budget, and the service log says so.
+The newest 20 run sessions of each job, and 100 in all, are kept; a session you pinned or replied
+to is yours and is never removed. Run records stay in the ledger.
 
 ```bash
 p-spore schedule put job.json      # create or update a job from a file

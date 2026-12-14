@@ -1,9 +1,16 @@
-import type { RootSessionMetadata, RootSessionTitleSource } from "../domain/runtime.js";
-export interface RootSessionRecord extends RootSessionMetadata {
+import type { RootSessionMetadata, RootSessionTitleSource, ScheduledSessionOrigin } from "../domain/runtime.js";
+export interface RootSessionRecord extends Omit<RootSessionMetadata, "scheduled"> {
     id: string;
     sessionFile: string;
     cwd: string;
     titleSource: RootSessionTitleSource;
+    /**
+     * A scheduled job's run opened this session. `replied` is set once the user sends
+     * it a message: the conversation is then theirs, and retention never removes it.
+     */
+    scheduled?: ScheduledSessionOrigin & {
+        replied?: true;
+    };
 }
 export interface SessionCatalogOptions {
     path: string;
@@ -24,6 +31,7 @@ export declare class SessionCatalog {
         sessionFile: string;
         cwd: string;
         title?: string;
+        scheduled?: ScheduledSessionOrigin;
     }): Promise<RootSessionRecord>;
     initializeNotes(id: string): Promise<string | undefined>;
     /**

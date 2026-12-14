@@ -2,6 +2,7 @@ import { Cron } from "croner";
 
 import type { JobStore } from "./job-store.js";
 import type { RunLedger } from "./run-ledger.js";
+import { runSessionId } from "./run-session.js";
 import type { JobDefinition, RunRecord, RunStatus, RunTriggerSpec } from "./types.js";
 
 export interface RunExecutionResult {
@@ -196,9 +197,11 @@ export class Scheduler {
       return this.#skip(record, "global scheduler concurrency budget exhausted");
     }
 
+    const sessionId = runSessionId(record);
     const running = await this.#options.ledger.transition(record.id, {
       status: "running",
       startedAt: this.#clock().toISOString(),
+      ...(sessionId === undefined ? {} : { sessionId }),
     });
     this.#publish(running);
     const controller = new AbortController();
@@ -322,7 +325,7 @@ function toTrigger(
     policyRef: job.policyRef,
     concurrency: job.concurrency,
     timeoutMs: job.timeoutMs,
-    budget: structuredClone(job.budget),
+    ...(job.budget === undefined ? {} : { budget: structuredClone(job.budget) }),
     delivery: structuredClone(job.delivery),
   };
 }

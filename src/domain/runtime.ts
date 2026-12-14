@@ -143,8 +143,15 @@ export interface RootSessionMetadata {
   pinned?: boolean;
   /** Context window cap in tokens; unset follows the model's own window. */
   contextWindow?: number;
+  /** Set when a run of a scheduled job opened this session. */
+  scheduled?: ScheduledSessionOrigin;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ScheduledSessionOrigin {
+  jobId: string;
+  runId: string;
 }
 
 /**
@@ -193,6 +200,8 @@ export interface SessionMetadata {
   lastError?: string;
   /** A finished child task: its runtime is closed and this view is kept for reading. */
   retired?: true;
+  /** A saved root session that is not loaded; opening it or sending it a message loads it. */
+  dormant?: true;
 }
 
 /**

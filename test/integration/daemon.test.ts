@@ -2,11 +2,16 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, test } from "node:test";
 
-import { AgentApplication } from "../../src/application/agent-application.js";
+import {
+  AgentApplication,
+  LISTED_ROOT_SESSIONS,
+  RESTORED_ROOT_SESSIONS,
+  SCHEDULED_SESSIONS_PER_JOB,
+} from "../../src/application/agent-application.js";
 import { defaultConfig } from "../../src/config/config.js";
 import { encodeUnicodeText } from "../../src/documents/plain-text.js";
 import { PsporeDaemon, type DaemonRuntimeFactoryContext } from "../../src/daemon/daemon.js";
@@ -176,7 +181,7 @@ describe("daemon vertical slice", () => {
     });
     const run = await client.command<RunRecord>("job.run", { jobId: "fresh-memory" });
     assert.equal(run.status, "succeeded");
-    assert.equal(runtime.contextFiles.get(`run:${run.id}`)?.at(-1)?.content, corrected);
+    assert.equal(runtime.contextFiles.get(run.sessionId ?? "")?.at(-1)?.content, corrected);
     assert.equal(runtime.contextFiles.get(second.sessionId)?.at(-1)?.content, projected);
   });
 
@@ -327,7 +332,7 @@ describe("daemon vertical slice", () => {
     assert.equal(await readFile(join(jobs, "invalid.json"), "utf8"), "{ invalid job");
   });
 
-  test("keeps an older agent job whose token budget is below the minimum and runs it with the default", async () => {
+  test("keeps an older agent job whose token budget is below the minimum and runs it without that budget", async () => {
     const home = await configuredHome();
     const { paths } = await initializePsporeHome(home);
     const jobs = join(paths.workspace, "jobs");
@@ -346,14 +351,280 @@ describe("daemon vertical slice", () => {
     });
     const hello = await client.connect();
     assert.equal(hello.snapshot.daemon.phase, "ready");
-    assert.ok(warnings.some((warning) => warning.includes("menu.json") && warning.includes("maxInputTokens 40000 is below the agent job minimum 200000")));
+    assert.ok(warnings.some((warning) => warning.includes("menu.json")
+      && warning.includes("maxInputTokens 40000 is below the agent job minimum 200000")
+      && warning.includes("so its runs go without a budget")));
     const [menu] = await client.command<JobDefinition[]>("jobs.list", {});
-    assert.equal(menu?.budget.maxInputTokens, 500_000);
-    assert.equal(menu?.budget.maxOutputTokens, 100_000);
+    assert.equal(menu?.budget, undefined);
     await assert.rejects(
       client.command("job.put", { job: legacy, expectedSha256: menu?.sourceSha256 ?? null }),
-      /maxInputTokens 40000 is below the agent job minimum 200000;.*Leave budget out to use the defaults/,
+      /maxInputTokens 40000 is below the agent job minimum 200000;.*Leave budget out unless the user asks for a limit/,
     );
+  });
+
+  test("runs each agent job in a new listed session that the user can continue once the run ends", async (t) => {
+    const home = await configuredHome();
+    const { paths } = await initializePsporeHome(home);
+    const runtime = new FakeRuntime(false, paths.sessions);
+    const created: AgentSessionSpec[] = [];
+    const resumed: ResumeSessionSpec[] = [];
+    const create = runtime.create.bind(runtime);
+    const resume = runtime.resume.bind(runtime);
+    t.mock.method(runtime, "create", async (spec: AgentSessionSpec) => {
+      created.push(spec);
+      return create(spec);
+    });
+    t.mock.method(runtime, "resume", async (spec: ResumeSessionSpec) => {
+      resumed.push(spec);
+      return resume(spec);
+    });
+    const daemon = await PsporeDaemon.start({ home, runtimeFactory: async () => runtime });
+    const client = new ProtocolClient({ socketPath: paths.socket, clientId: "scheduled-session-test" });
+    let restarted: PsporeDaemon | undefined;
+    cleanups.push(async () => {
+      runtime.finishAll();
+      await client.close();
+      await daemon.stop();
+      await restarted?.stop();
+      await rm(home, { recursive: true, force: true });
+    });
+    await client.connect();
+    await client.command("job.put", { job: { ...agentJobFile("menu"), delivery: { kind: "local-notification" } }, expectedSha256: null });
+    const pending = client.command<RunRecord>("job.run", { jobId: "menu" });
+
+    await waitFor(() => Object.values(daemon.kernel.snapshot().sessions).some((session) =>
+      session.rootSession?.scheduled?.jobId === "menu" && session.status === "running"));
+    const working = Object.values(daemon.kernel.snapshot().sessions).find((session) => session.rootSession?.scheduled);
+    const sessionId = working?.sessionId ?? "";
+    const runId = working?.rootSession?.scheduled?.runId ?? "";
+    assert.equal(sessionId, `session-run-${runId}`);
+    assert.equal(working?.rootSession?.title, "menu");
+    assert.equal(working?.rootSession?.titleSource, "user");
+    assert.deepEqual(working?.messages.map(({ text }) => text), ["Write next week's menu"]);
+    assert.equal(daemon.kernel.snapshot().runs[runId]?.sessionId, sessionId);
+    assert.equal(Object.keys(daemon.kernel.snapshot().sessions).some((id) => id.startsWith("run:")), false);
+    const spec = created.find((candidate) => candidate.sessionId === sessionId);
+    assert.deepEqual(spec?.authorization, {
+      agentPath: ["automation", "menu", runId],
+      runId,
+      jobId: "menu",
+      allowedApprovalScopes: ["once", "session", "job"],
+    });
+    const catalog = JSON.parse(await readFile(paths.sessionCatalog, "utf8")) as { sessions: Array<Record<string, unknown>> };
+    assert.deepEqual(catalog.sessions.find((record) => record["id"] === sessionId)?.["scheduled"], { jobId: "menu", runId });
+
+    runtime.finishAll();
+    const run = await pending;
+    assert.equal(run.status, "succeeded");
+    assert.equal(run.sessionId, sessionId);
+    // Once the run settles, the session stays listed with what it showed, unloaded.
+    await waitFor(() => daemon.kernel.snapshot().sessions[sessionId]?.dormant === true);
+    const listed = daemon.kernel.snapshot().sessions[sessionId];
+    assert.deepEqual(listed?.messages.map(({ text }) => text), ["Write next week's menu", "fake reply"]);
+    assert.equal(listed?.rootSession?.scheduled?.runId, runId);
+    assert.equal(resumed.length, 0);
+    await waitFor(() => daemon.kernel.snapshot().notifications.some((notification) =>
+      notification.source.kind === "run" && notification.source.sessionId === sessionId));
+    // Pinning it needs no loading.
+    await client.command("session.pin", { pinned: true }, { sessionId });
+    assert.equal(daemon.kernel.snapshot().sessions[sessionId]?.rootSession?.pinned, true);
+    assert.equal(daemon.kernel.snapshot().sessions[sessionId]?.dormant, true);
+
+    // Replying loads it as an ordinary conversation, without the job's authority.
+    await client.command("session.prompt", { text: "Make Thursday vegetarian", mode: "prompt" }, { sessionId });
+    assert.equal(resumed.find((candidate) => candidate.sessionId === sessionId)?.authorization, undefined);
+    assert.equal(daemon.kernel.snapshot().sessions[sessionId]?.dormant, undefined);
+    runtime.finishAll();
+    await runtime.waitForIdle(sessionId);
+    const replied = JSON.parse(await readFile(paths.sessionCatalog, "utf8")) as { sessions: Array<Record<string, unknown>> };
+    const record = replied.sessions.find((candidate) => candidate["id"] === sessionId);
+    assert.deepEqual(record?.["scheduled"], { jobId: "menu", runId, replied: true });
+    assert.equal(record?.["title"], "menu");
+
+    // A restart lists it again like any other saved session.
+    await client.close();
+    await daemon.stop();
+    restarted = await PsporeDaemon.start({ home, runtimeFactory: async () => new FakeRuntime(true, paths.sessions) });
+    assert.equal(restarted.kernel.snapshot().sessions[sessionId]?.rootSession?.scheduled?.jobId, "menu");
+  });
+
+  test("ends a scheduled run when the user deletes its session while it works", async () => {
+    const home = await configuredHome();
+    const { paths } = await initializePsporeHome(home);
+    const runtime = new FakeRuntime(false, paths.sessions);
+    const daemon = await PsporeDaemon.start({ home, runtimeFactory: async () => runtime });
+    const client = new ProtocolClient({ socketPath: paths.socket, clientId: "scheduled-delete-test" });
+    cleanups.push(async () => {
+      runtime.finishAll();
+      await client.close();
+      await daemon.stop();
+      await rm(home, { recursive: true, force: true });
+    });
+    await client.connect();
+    await client.command("job.put", { job: agentJobFile("menu"), expectedSha256: null });
+    const running = () => Object.values(daemon.kernel.snapshot().sessions)
+      .find((session) => session.rootSession?.scheduled && session.status === "running")?.sessionId;
+
+    const deletedRun = client.command<RunRecord>("job.run", { jobId: "menu" });
+    await waitFor(() => running() !== undefined);
+    const doomed = running() ?? "";
+    await client.command("session.delete", {}, { sessionId: doomed });
+    const failed = await deletedRun;
+    assert.equal(failed.status, "failed");
+    assert.match(failed.error ?? "", /was deleted before the run finished/);
+    assert.equal(daemon.kernel.snapshot().sessions[doomed], undefined);
+    const catalog = JSON.parse(await readFile(paths.sessionCatalog, "utf8")) as { sessions: Array<Record<string, unknown>> };
+    assert.equal(catalog.sessions.some((record) => record["id"] === doomed), false);
+
+    // The job keeps running on schedule; the next run gets a session of its own.
+    const next = client.command<RunRecord>("job.run", { jobId: "menu" });
+    await waitFor(() => running() !== undefined && running() !== doomed);
+    runtime.finishAll();
+    assert.equal((await next).status, "succeeded");
+  });
+
+  test("keeps the newest sessions of each job and never removes one the user pinned or replied to", async () => {
+    const home = await configuredHome();
+    const { paths } = await initializePsporeHome(home);
+    const runtime = new FakeRuntime(true, paths.sessions);
+    const daemon = await PsporeDaemon.start({ home, runtimeFactory: async () => runtime });
+    const client = new ProtocolClient({ socketPath: paths.socket, clientId: "scheduled-retention-test" });
+    cleanups.push(async () => {
+      await client.close();
+      await daemon.stop();
+      await rm(home, { recursive: true, force: true });
+    });
+    await client.connect();
+    await client.command("job.put", { job: agentJobFile("menu"), expectedSha256: null });
+    await client.command("session.prompt", { text: "An ordinary conversation", mode: "prompt" }, { sessionId: "main" });
+    const runs: RunRecord[] = [];
+    const runOnce = async () => {
+      const run = await client.command<RunRecord>("job.run", { jobId: "menu" });
+      assert.equal(run.status, "succeeded");
+      runs.push(run);
+      return run.sessionId ?? "";
+    };
+    const pinned = await runOnce();
+    await client.command("session.pin", { pinned: true }, { sessionId: pinned });
+    const repliedTo = await runOnce();
+    await client.command("session.prompt", { text: "Swap Monday and Tuesday", mode: "prompt" }, { sessionId: repliedTo });
+    await runtime.waitForIdle(repliedTo);
+    for (let index = 0; index < SCHEDULED_SESSIONS_PER_JOB + 1; index++) await runOnce();
+
+    const oldestPrunable = runs[2]?.sessionId ?? "";
+    await waitFor(() => daemon.kernel.snapshot().sessions[oldestPrunable] === undefined);
+    const catalog = JSON.parse(await readFile(paths.sessionCatalog, "utf8")) as { sessions: Array<Record<string, unknown>> };
+    const listed = new Set(catalog.sessions.map((record) => String(record["id"])));
+    assert.equal(listed.has(oldestPrunable), false);
+    assert.ok(listed.has(pinned), "a pinned session is the user's");
+    assert.ok(listed.has(repliedTo), "a session the user replied to is the user's");
+    assert.ok(listed.has("main"), "ordinary sessions are never pruned");
+    for (const run of runs.slice(3)) assert.ok(listed.has(run.sessionId ?? ""), `${run.id} is among the newest`);
+    assert.equal(catalog.sessions.filter((record) => record["scheduled"] !== undefined).length, SCHEDULED_SESSIONS_PER_JOB + 2);
+    // The run's history stays in the ledger after its session is gone.
+    const ledger = await client.command<RunRecord[]>("runs.list", {});
+    assert.equal(ledger.find((run) => run.id === runs[2]?.id)?.sessionId, oldestPrunable);
+  });
+
+  test("loads only recent sessions at startup and the rest when opened, with no limit on saved sessions", async (t) => {
+    const home = await configuredHome();
+    const { paths } = await initializePsporeHome(home);
+    const seed = await PsporeDaemon.start({ home, runtimeFactory: async () => new FakeRuntime(true, paths.sessions) });
+    const seedClient = new ProtocolClient({ socketPath: paths.socket, clientId: "seed-sessions" });
+    await seedClient.connect();
+    const template = await seedClient.command<SessionView>("session.create", { title: "Template" });
+    await seedClient.close();
+    await seed.stop();
+
+    // A long history: more sessions than are listed, written as an older build left them.
+    const catalog = JSON.parse(await readFile(paths.sessionCatalog, "utf8")) as { version: 1; sessions: Array<Record<string, unknown>> };
+    const base = catalog.sessions.find((record) => record["id"] === template.sessionId) ?? {};
+    const directory = dirname(String(base["sessionFile"]));
+    const total = LISTED_ROOT_SESSIONS + 10;
+    const at = (index: number) => new Date(Date.UTC(2026, 0, 1) + index * 60_000).toISOString();
+    const sessions = await Promise.all(Array.from({ length: total }, async (_value, index) => {
+      const id = `session-history-${String(index).padStart(4, "0")}`;
+      const sessionFile = join(directory, `${id}.jsonl`);
+      await writeFile(sessionFile, `${JSON.stringify(baseSnapshot({ ...({} as AgentSessionSpec), sessionId: id, cwd: String(base["cwd"]) }))}\n`);
+      return {
+        ...base,
+        id,
+        sessionFile,
+        title: index === 400 ? "Plan the move" : `History ${index}`,
+        titleSource: index === 400 ? "prompt" : "user",
+        ...(index === 0 ? { pinned: true } : {}),
+        createdAt: at(index),
+        updatedAt: at(index),
+      };
+    }));
+    await writeFile(paths.sessionCatalog, JSON.stringify({ version: 1, sessions }), { mode: 0o600 });
+
+    const runtime = new FakeRuntime(true, paths.sessions);
+    const resumed: string[] = [];
+    const resume = runtime.resume.bind(runtime);
+    t.mock.method(runtime, "resume", async (spec: ResumeSessionSpec) => {
+      resumed.push(spec.sessionId);
+      return resume(spec);
+    });
+    const daemon = await PsporeDaemon.start({ home, runtimeFactory: async () => runtime });
+    const client = new ProtocolClient({ socketPath: paths.socket, clientId: "dormant-sessions" });
+    cleanups.push(async () => {
+      await client.close();
+      await daemon.stop();
+      await rm(home, { recursive: true, force: true });
+    });
+    const hello = await client.connect();
+    assert.equal(hello.snapshot.daemon.phase, "ready");
+    // The pinned session and the most recently used ones load; nothing else does.
+    assert.equal(resumed.length, RESTORED_ROOT_SESSIONS + 1);
+    assert.ok(resumed.includes("session-history-0000"));
+    assert.ok(resumed.includes(`session-history-${String(total - 1).padStart(4, "0")}`));
+    const roots = () => Object.values(daemon.kernel.snapshot().sessions).filter((session) => session.rootSession);
+    assert.equal(roots().length, LISTED_ROOT_SESSIONS);
+    assert.equal(roots().filter((session) => session.dormant).length, LISTED_ROOT_SESSIONS - RESTORED_ROOT_SESSIONS - 1);
+    // The oldest unpinned sessions stay saved, unlisted.
+    assert.equal(daemon.kernel.snapshot().sessions["session-history-0001"], undefined);
+    assert.equal(daemon.kernel.snapshot().sessions["session-history-0010"], undefined);
+    assert.equal(daemon.kernel.snapshot().sessions["session-history-0011"]?.dormant, true);
+    assert.equal(hello.snapshot.sessions["session-history-0011"]?.dormant, true);
+    // A title taken from the first message lists like one.
+    assert.equal(daemon.kernel.snapshot().sessions["session-history-0400"]?.firstUserText, "Plan the move");
+
+    const dormant = "session-history-0500";
+    assert.deepEqual(daemon.kernel.snapshot().sessions[dormant]?.messages, []);
+    assert.equal(await client.command("session.transcript", {}, { sessionId: dormant }), null);
+    await client.command("session.rename", { title: "Renamed while unloaded" }, { sessionId: dormant });
+    assert.equal(daemon.kernel.snapshot().sessions[dormant]?.rootSession?.title, "Renamed while unloaded");
+    assert.equal(daemon.kernel.snapshot().sessions[dormant]?.dormant, true);
+    const opened = await client.command<SessionView>("session.open", {}, { sessionId: dormant });
+    assert.equal(opened.dormant, undefined);
+    assert.equal(opened.rootSession?.title, "Renamed while unloaded");
+    assert.equal(daemon.kernel.snapshot().sessions[dormant]?.dormant, undefined);
+    assert.ok(resumed.includes(dormant));
+    // Opening a loaded session changes nothing.
+    await client.command("session.open", {}, { sessionId: dormant });
+    assert.equal(resumed.filter((id) => id === dormant).length, 1);
+
+    // Sending a message to an unloaded session loads it first.
+    await client.command("session.prompt", { text: "Pick this back up", mode: "prompt" }, { sessionId: "session-history-0600" });
+    await runtime.waitForIdle("session-history-0600");
+    assert.deepEqual(runtime.required("session-history-0600").messages.map(({ text }) => text), ["Pick this back up", "fake reply"]);
+
+    // An unloaded session deletes like any other.
+    const deleted = await client.command<{ deleted: boolean }>("session.delete", {}, { sessionId: "session-history-0700" });
+    assert.equal(deleted.deleted, true);
+    assert.equal(daemon.kernel.snapshot().sessions["session-history-0700"], undefined);
+    await assert.rejects(client.command("session.open", {}, { sessionId: "session-history-0700" }), /Root session does not exist/);
+
+    // New sessions never fail for the size of the history; the list stays bounded.
+    await client.command("session.create", { title: "New one" });
+    await client.command("session.create", { title: "Another" });
+    assert.equal(roots().length, LISTED_ROOT_SESSIONS);
+    assert.equal(daemon.kernel.snapshot().sessions["session-history-0011"], undefined, "the oldest listed one makes room");
+    assert.equal(daemon.kernel.snapshot().sessions["session-history-0012"]?.dormant, true);
+    const saved = JSON.parse(await readFile(paths.sessionCatalog, "utf8")) as { sessions: Array<Record<string, unknown>> };
+    assert.equal(saved.sessions.length, total - 1 /* deleted */ + 2 /* created */);
+    assert.ok(saved.sessions.some((record) => record["id"] === "session-history-0011"), "unlisting deletes nothing");
   });
 
   test("publishes ready before a BOOT agent run settles", async () => {
@@ -1520,7 +1791,7 @@ async function configuredHome(): Promise<string> {
   return home;
 }
 
-/** Agent jobs take the default budget: token limits below the agent minimum are refused. */
+/** Agent jobs leave budget out, as the schedule tool tells the model to; token limits below the agent minimum are refused. */
 function agentJobFile(id: string): Record<string, unknown> {
   const { budget: _budget, ...job } = jobFile(id);
   return { ...job, kind: "agent", payload: { prompt: "Write next week's menu" } };

@@ -16,7 +16,7 @@ export declare class RunLedger {
         claimed: boolean;
         record: RunRecord;
     }>;
-    transition(id: string, patch: Pick<RunRecord, "status"> & Partial<Pick<RunRecord, "startedAt" | "finishedAt" | "reason" | "error">>): Promise<RunRecord>;
+    transition(id: string, patch: Pick<RunRecord, "status"> & Partial<Pick<RunRecord, "startedAt" | "finishedAt" | "reason" | "error" | "sessionId">>): Promise<RunRecord>;
     get(id: string): RunRecord | undefined;
     findSlot(slotKey: string): RunRecord | undefined;
     latestForJob(jobId: string): RunRecord | undefined;

@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
-import { DEFAULT_ROOT_AGENT_BUDGET } from "../automation/run-budget.js";
 import type { RunBudget } from "../automation/types.js";
 import type { AgentSessionSpec, RuntimeEvent, RuntimeUsage, SessionForkPoint, SessionView } from "../domain/runtime.js";
 import { estimateTokens } from "../memory/tokenizer.js";
@@ -142,7 +141,15 @@ export class AgentManager {
     this.#maxConcurrentAgents = positiveInteger(options.maxConcurrentAgents, "maxConcurrentAgents");
     this.#maxDepth = positiveInteger(options.maxDepth ?? 2, "maxDepth");
     this.#maxChildrenPerParent = positiveInteger(options.maxChildrenPerParent ?? 4, "maxChildrenPerParent");
-    this.#defaultRootBudget = structuredClone(options.defaultRootBudget ?? { ...DEFAULT_ROOT_AGENT_BUDGET });
+    this.#defaultRootBudget = structuredClone(
+      options.defaultRootBudget ?? {
+        maxTurns: 64,
+        maxToolCalls: 256,
+        maxInputTokens: 500_000,
+        maxOutputTokens: 100_000,
+        maxChildren: 32,
+      },
+    );
     validateBudget(this.#defaultRootBudget, "defaultRootBudget");
     this.#clock = options.clock ?? (() => new Date());
     this.#idFactory = options.idFactory ?? randomUUID;
