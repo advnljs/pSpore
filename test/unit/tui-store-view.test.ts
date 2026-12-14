@@ -983,3 +983,51 @@ describe("TUI draft ownership", () => {
     assert.doesNotMatch(screen(), /synthetic key value|test endpoint|conversation draft/);
   });
 });
+
+test("folds the sessions of scheduled runs under one line and keeps the selected one listed", () => {
+  const initial = hello();
+  const main = initial.snapshot.sessions["main"];
+  assert.ok(main);
+  const scheduled = (id: string, runId: string, updatedAt: string): SessionView => ({
+    ...main,
+    sessionId: id,
+    upstreamSessionId: `pi-${id}`,
+    messages: [],
+    firstUserText: "Write next week's menu",
+    dormant: true,
+    rootSession: {
+      // The daemon names a run's session after its job.
+      title: "friday-menu",
+      titleSource: "user",
+      createdAt: updatedAt,
+      updatedAt,
+      scheduled: { jobId: "friday-menu", runId },
+    },
+  });
+  const store = new TuiStore();
+  store.applyHello({
+    ...initial,
+    snapshot: {
+      ...initial.snapshot,
+      sessions: {
+        ...initial.snapshot.sessions,
+        "session-run-1": scheduled("session-run-1", "1", "2026-12-11T07:00:00.000Z"),
+        "session-run-2": scheduled("session-run-2", "2", "2026-12-12T07:00:00.000Z"),
+      },
+    },
+  });
+  const list = () => {
+    const plain = stripTerminalSequences(renderTuiSnapshot(store.snapshot(), 160, 45, "", { color: false }).join("\n"));
+    return plain.slice(plain.indexOf("SESSIONS"), plain.indexOf("WORKSPACE"));
+  };
+  const folded = list();
+  assert.match(folded, /▸Scheduled tasks \(2\)/);
+  assert.doesNotMatch(folded, /friday-menu/, "folded runs stay out of the list");
+  assert.ok(folded.indexOf("Scheduled tasks") < folded.indexOf("hello"), "the group comes before ordinary sessions");
+
+  assert.equal(store.selectSession("session-run-1"), "session-run-1");
+  const selected = list();
+  assert.match(selected, /▸Scheduled tasks \(2\)/);
+  assert.equal(selected.match(/friday-menu/g)?.length, 1, "only the selected run is listed while the group is folded");
+  assert.match(selected, /●\s*friday-menu/);
+});

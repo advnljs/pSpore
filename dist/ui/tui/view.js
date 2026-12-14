@@ -275,7 +275,7 @@ function renderSessionList(state, width, color) {
     const lines = [paint("SESSIONS", "section", color)];
     for (const item of presentSessions(state.kernel, state.selectedSessionId)) {
         if (item.kind === "group") {
-            // Scheduled runs stay folded here; `/session <id>` still opens one.
+            // Scheduled runs stay folded here; `/select <id>` still opens one.
             const tone = item.status === "running" ? "live" : "muted";
             lines.push(`${paint("▸", "border", color)}${paint(`Scheduled tasks (${item.count ?? 0})`, tone, color)}`);
             continue;

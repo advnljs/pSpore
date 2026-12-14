@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import type { SessionView } from "../../src/domain/runtime.js";
 import { initialKernelState } from "../../src/kernel/state.js";
 import {
   decodeAgentInstanceId,
@@ -309,4 +310,50 @@ test("desktop validates snapshots, hello frames, event types, and JSON bounds", 
     cursor = next;
   }
   assert.throws(() => assertSafeProtocolValue(nested), /nesting depth/);
+});
+
+test("desktop opens a listed session on demand and accepts the sessions of scheduled runs", () => {
+  const paths = { stagingPath: (name: string) => `/private/workspace/staging/${name}` };
+  const open = { action: "session.open", sessionId: "session-run-0c72b0f5" } as const;
+  assert.deepEqual(decodeDesktopCommand(open), open);
+  assert.deepEqual(toProtocolInvocation(open, paths), { type: "session.open", payload: {}, sessionId: "session-run-0c72b0f5" });
+  for (const input of [
+    { action: "session.open" },
+    { action: "session.open", sessionId: "" },
+    { action: "session.open", sessionId: "a".repeat(129) },
+    { action: "session.open", sessionId: "main", text: "load and run this" },
+  ]) {
+    assert.throws(() => decodeDesktopCommand(input), /session\.open|unknown|sessionId/);
+  }
+
+  const view: SessionView = {
+    sessionId: "session-run-0c72b0f5",
+    upstreamSessionId: "upstream-run",
+    cwd: "/workspace",
+    status: "idle",
+    thinking: "off",
+    messageCount: 4,
+    messageOffset: 4,
+    queue: { steering: [], followUp: [] },
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, costUsd: 0 },
+    messages: [],
+    dormant: true,
+    rootSession: {
+      title: "friday-menu",
+      titleSource: "default",
+      createdAt: "2026-12-11T07:00:00.000Z",
+      updatedAt: "2026-12-11T07:03:00.000Z",
+      scheduled: { jobId: "friday-menu", runId: "0c72b0f5" },
+    },
+  };
+  const snapshot = { ...initialKernelState(), sessions: { [view.sessionId]: view } };
+  assert.deepEqual(validateKernelState(snapshot), snapshot);
+  const withView = (patch: Record<string, unknown>) => ({ ...snapshot, sessions: { [view.sessionId]: { ...view, ...patch } } });
+  assert.throws(() => validateKernelState(withView({ dormant: false })), /dormant must be true/);
+  for (const scheduled of [{ jobId: "friday-menu" }, { jobId: "", runId: "0c72b0f5" }, { jobId: "x".repeat(129), runId: "0c72b0f5" }, "friday-menu"]) {
+    assert.throws(
+      () => validateKernelState(withView({ rootSession: { ...view.rootSession, scheduled } })),
+      /rootSession\.scheduled/,
+    );
+  }
 });

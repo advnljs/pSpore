@@ -54,6 +54,26 @@ describe("durable notifications", () => {
     await restarted.initialize();
     assert.equal(restarted.list().length, 2);
     assert.deepEqual(restored.map((record) => record.title), ["Review ready", "Job daily: succeeded"]);
+    assert.deepEqual(restarted.list()[1]?.source, { kind: "run", runId: "run-local-notification", jobId: "daily" });
+  });
+
+  test("keeps the session a scheduled run opened, across a restart", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pspore-notifications-"));
+    roots.push(root);
+    const path = join(root, "notifications.jsonl");
+    const options = { path, recoveryDirectory: join(root, "recovery"), onNotification: () => undefined };
+    const service = new NotificationService(options);
+    await service.initialize();
+    await service.deliverRun({
+      ...run("local-notification"),
+      activity: { kind: "agent", prompt: "Write next week's menu", cwd: "/tmp" },
+      sessionId: "session-run-run-local-notification",
+    });
+    const source = { kind: "run", runId: "run-local-notification", jobId: "daily", sessionId: "session-run-run-local-notification" };
+    assert.deepEqual(service.list()[0]?.source, source);
+    const restarted = new NotificationService(options);
+    await restarted.initialize();
+    assert.deepEqual(restarted.list()[0]?.source, source);
   });
 });
 

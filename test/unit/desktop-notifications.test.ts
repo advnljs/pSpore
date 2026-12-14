@@ -126,6 +126,11 @@ test("notification route prioritizes explicit target, then agent/run source, and
   record.target = { kind: "local-notification" };
   record.source = { kind: "run", runId: "job-1" };
   assert.equal(notificationSession(record, state), "run:job-1");
+  // A scheduled run reports into the session it opened, and only while that session exists.
+  record.source = { kind: "run", runId: "job-2", sessionId: "session-run-job-2" };
+  assert.equal(notificationSession(record, state), undefined);
+  state.sessions = { ...state.sessions, "session-run-job-2": { ...main, sessionId: "session-run-job-2" } };
+  assert.equal(notificationSession(record, state), "session-run-job-2");
   record.source = { kind: "agent", sessionId: "__proto__" };
   assert.equal(notificationSession(record, state), undefined);
 });
