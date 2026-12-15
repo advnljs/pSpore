@@ -1,0 +1,90 @@
+name: Verify npm 0.1.82
+on:
+  push:
+    branches:
+      - claude/npm-verify-082
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Run 0.1.82 scheduled session and catalog regressions
+        run: |
+          npm ci
+          timeout 600s node_modules/.bin/tsx --test test/integration/daemon.test.ts test/integration/local-gateway.test.ts test/unit/cron-job-store.test.ts test/unit/desktop-ipc-validation.test.ts test/unit/desktop-notifications.test.ts test/unit/notification-service.test.ts test/unit/session-catalog.test.ts test/unit/session-list-groups.test.ts test/unit/tui-store-view.test.ts
+      - name: Prepare verified package and clean prefix
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --version
+          stage="$RUNNER_TEMP/npm-stage"
+          output="$RUNNER_TEMP/npm-proof"
+          registry=https://registry.npmjs.org
+          mkdir -p "$output" "$stage"
+          git archive HEAD package.json README.md LICENSE dist | tar -x -C "$stage"
+          npm pack "$stage" --ignore-scripts --pack-destination "$output" --json > "$output/pack.json"
+          artifact="$output/p-spore-0.1.82.tgz"
+          sha256sum "$artifact" | tee "$output/sha256"
+          # The candidate packed on the release machine must be these same bytes.
+          printf '%s  %s\n' "$(cat .github/npm-verify-082/candidate.sha256)" "$artifact" | sha256sum --check
+          python3 - "$stage" "$artifact" <<'PY'
+          import pathlib, sys, tarfile
+          stage = pathlib.Path(sys.argv[1])
+          with tarfile.open(sys.argv[2]) as archive:
+              members = archive.getmembers()
+              for item in members:
+                  relative = pathlib.PurePosixPath(item.name).relative_to("package")
+                  assert item.isfile() and ".." not in relative.parts
+                  assert relative.parts[0] in {"package.json", "README.md", "LICENSE", "dist"}
+                  assert "bin" not in relative.parts or relative.name == ".gitkeep"
+                  assert archive.extractfile(item).read() == (stage / relative).read_bytes(), item.name
+              print(f"Verified {len(members)} entries against files tracked in Git")
+          PY
+          source="$artifact"
+          if [[ -f .github/npm-verify-082/registry.sha256 ]]; then
+            expected="$(cat .github/npm-verify-082/registry.sha256)"
+            mkdir "$output/public"
+            for attempt in $(seq 1 20); do
+              latest="$(npm view p-spore@latest version --registry="$registry" --cache "$RUNNER_TEMP/npm-latest-cache" --prefer-online --fetch-retries=0)" || latest=
+              if [[ "$latest" == '0.1.82' ]]; then break; fi
+              sleep 6
+            done
+            [[ "$latest" == '0.1.82' ]]
+            npm pack p-spore@0.1.82 --registry="$registry" --cache "$RUNNER_TEMP/npm-download-cache" --pack-destination "$output/public" --json > "$output/public-pack.json"
+            printf '%s  %s\n' "$expected" "$output/public/p-spore-0.1.82.tgz" | sha256sum --check
+            source=p-spore@0.1.82
+          fi
+          echo "Installing ${source}"
+          npm install "$source" --registry="$registry" --prefix "$output/prefix" --cache "$RUNNER_TEMP/npm-fresh-cache" --no-audit --no-fund --omit=dev
+      - name: Run both CLI entry points, a scheduled run and an isolated Daemon
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/npm-proof"
+          bin="$output/prefix/node_modules/.bin"
+          "$bin/pspore" version | grep -F 'pSpore 0.1.82'
+          "$bin/p-spore" version | grep -F 'pSpore 0.1.82'
+          (cd "$output/prefix" && node --input-type=module -e 'await import("./node_modules/p-spore/dist/pi/pi-runtime-adapter.js"); console.log("runtime modules load")')
+          test ! -e "$output/prefix/node_modules/@earendil-works/pi-ai" || echo "pi-ai was hoisted by this npm version"
+          # A job stored with a 40000 input budget runs in its own listed
+          # session; a catalog past 1000 entries still starts and lists.
+          node .github/npm-verify-082/acceptance.mjs "$output/prefix/node_modules/p-spore" "$bin" "$output/acceptance"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: npm-082-proof
+          path: |
+            ${{ runner.temp }}/npm-proof/p-spore-0.1.82.tgz
+            ${{ runner.temp }}/npm-proof/*.json
+            ${{ runner.temp }}/npm-proof/sha256
+            ${{ runner.temp }}/npm-proof/acceptance/
+          retention-days: 1
