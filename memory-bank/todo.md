@@ -1,5 +1,10 @@
 # Todo
 
+## 2026-12-17 V3 与后续版本
+
+- P1 / 待 Windows 现场复验。只用 V3。验证旧机 certutil、CMD、Windows Script Host 和 WMI 的完整流程以及图形升级失败后的准确报错。不要按 ANOMALY 字样推断系统中一定安装了哪种软件。快捷方式仍需在该机复核。
+- P1 / 待下次发版。合入 codex/win10-install-compat 的安装脚本与滑块改动，执行完整检查，先发 GitHub 再发同版本 npm 并实装。
+
 ## 2026-12-17 Windows 兼容升级
 
 - P1 待实体 Win10 复核。用解压后的 overlay 加单个兼容 CMD 检查原故障机，再用后续包验证 PowerShell 5.1、Unicode 快捷方式和同名项目保护。无现场原始错误，编码或额外输出只是候选原因。

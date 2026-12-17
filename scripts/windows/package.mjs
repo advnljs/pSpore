@@ -7,6 +7,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 
 import { optimizeAppDependencies } from "./app-dependencies.mjs";
+import { buildConsoleUpgrade } from "./build-compat-upgrade.mjs";
 import { assertExplorerPaths, downloadsPrefix, shortenDependencyPaths } from "./explorer-paths.mjs";
 import { readPrivateStorageAssets } from "./private-storage-assets.mjs";
 import { OVERLAY_ENTRIES, WINDOWS_LOCALE_PACKS } from "./overlay-layout.mjs";
@@ -180,6 +181,7 @@ async function prepareOverlay(bundle, directory) {
   if (!template.includes(marker)) throw new Error("Missing Node runtime hash placeholder in the upgrade launcher.");
   const launcher = template.replace(marker, runtimeSha256["resources/node/node.exe"]).replace(/\r?\n/g, "\r\n");
   for (const label of ["覆盖升级.cmd", "Upgrade pSpore.cmd"]) await writeFile(join(directory, label), launcher);
+  await writeFile(join(directory, "Win10 Console Upgrade.cmd"), buildConsoleUpgrade());
 }
 
 await mkdir(output, { recursive: true });

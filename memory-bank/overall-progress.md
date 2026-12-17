@@ -1,5 +1,11 @@
 # Overall Progress
 
+## 2026-12-17 17:26 CST — 更正单文件升级器并加入 Windows overlay
+
+- 用户现场反馈第一版在启动后仍有 JSON 错误，控制台另见 ANOMALY 提示，缺少出错后的完整文本，未能确认原因。打包验证发现首两次独立生成错误使用了 Node 下载 ZIP 的摘要，校验 node.exe 会失败，已撤下这两份临时文件。之前的文件级回归没有执行 CMD 预检。
+- 改进 scripts/windows 的兼容入口生成、进程检查、打包、验包和回归，补充 docs/windows-10.md。交付 pSpore-Win10-Upgrade-v3.cmd，SHA-256 为 39bd7aec19cf61e6021db38476b5752ecaf9953e64c6d26a5d9d113629710104。以 0.1.72 的 node.exe 实算值、公开 0.1.83 清单和原始 CMD 复核脚本内固定值。用 V3 提取出的升级器再跑 0.1.72 → 0.1.83，9,887 项 SHA、同版重跑、回滚、保留两运行时和数据样例通过。macOS 模拟进程占用检查。
+- Windows 脚本测试 33 通过、2 项原生 Windows 用例跳过。最新构建的两个本地 ZIP 核验 9,888 项与运行时通过，overlay 的命令行入口逐字节等于交付的 V3，dist 与提交一致。仅用于下次发版，未改版本和远端发布。
+
 ## 2026-12-17 17:22 CST — 会话窗口滑块
 
 - 更新 src/desktop/renderer、对应 dist、双语 README 和 test/desktop/child-sessions.mjs。弹层由 340px 加宽至 560px。100k 触发上限下有 69 个位置。

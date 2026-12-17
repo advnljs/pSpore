@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, win32 } from "node:path";
 import { test } from "node:test";
-import { win32 } from "node:path";
+import { runInNewContext } from "node:vm";
 
 import { readShellResult, runWindowsShell } from "./app/powershell-result.mjs";
+import { buildConsoleUpgrade } from "./build-compat-upgrade.mjs";
 import {
   classifyOverlayProcesses, closeOverlayProcesses, matchesLegacyDesktopConfirmation, matchesOverlayAgentEndpoint,
 } from "./overlay-processes.mjs";
@@ -18,6 +23,63 @@ const login = { sessionId: 2, ownerSid: "S-1-5-21-1040" };
 
 const row = (pid, path, commandLine, time = creationTime) => ({ ...login, pid, path, commandLine, creationTime: time });
 const daemon = `"${node}" "${cli}" --home "${home}" daemon`;
+
+test("the standalone console entry extracts only its four helpers and verifies its own process before allowing a swap", async t => {
+  const work = await mkdtemp(join(tmpdir(), "pspore-console-"));
+  t.after(() => rm(work, { recursive: true, force: true }));
+  const script = buildConsoleUpgrade();
+  const [header, ...parts] = script.split(/^@@PSPORE-FILE@@\r\n/m);
+  assert.equal(parts.length, 4);
+  assert.doesNotMatch(header, /powershell|__NODE_SHA256__/i);
+  const runtimes = JSON.parse(await readFile(join(import.meta.dirname, "runtimes.json"), "utf8"));
+  assert.ok(!header.includes(runtimes.node.sha256), "never hash node.exe against the download ZIP digest");
+  const extract = header.match(/"!runtime!" -e "(.+?)"\r/)[1];
+  const entry = join(work, "Win10 Console Upgrade.cmd");
+  await writeFile(entry, script);
+  execFileSync(process.execPath, ["-e", extract], {
+    env: { ...process.env, PSPORE_COMPAT_CMD: entry, PSPORE_COMPAT_WORK: work },
+  });
+  const names = ["apply-overlay.mjs", "overlay-layout.mjs", "overlay-processes.mjs", "compat-idle.js"];
+  assert.deepEqual(await Promise.all(names.map(name => readFile(join(work, name), "utf8"))), parts);
+
+  // Simulate Windows Script Host with unrelated installs, a missing self
+  // record, and both kinds of blocker. No external process is stopped.
+  function scan(rows) {
+    const quit = new Error("WScript.Quit");
+    let status;
+    assert.throws(() => runInNewContext(parts[3], {
+      WScript: { Arguments: { Item: i => [target, 10][i] }, Quit(code) { status = code; throw quit; } },
+      GetObject: () => ({ ExecQuery: () => rows }),
+      Enumerator: class {
+        index = 0;
+        atEnd() { return this.index === rows.length; }
+        item() { return rows[this.index]; }
+        moveNext() { this.index++; }
+      },
+    }), error => error === quit);
+    return status;
+  }
+  const self = { ProcessId: 10, ExecutablePath: node };
+  assert.equal(scan([]), 23);
+  assert.equal(scan([{ ...self, ExecutablePath: gui }]), 23);
+  assert.equal(scan([self, { ProcessId: 11, ExecutablePath: "D:\\Elsewhere\\pSpore.exe" }]), 22);
+  assert.equal(scan([self, { ProcessId: 12, ExecutablePath: node.toUpperCase() }]), 10);
+  assert.equal(scan([self, { ProcessId: 13, ExecutablePath: gui }]), 10);
+});
+
+test("Windows Script Host recognizes the updater under a Unicode installation path",
+  { skip: process.platform !== "win32" }, async t => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "升级测试 & ! ")));
+    t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
+    const runtime = join(root, "resources", "node");
+    await mkdir(runtime, { recursive: true });
+    await copyFile(process.execPath, join(runtime, "node.exe"));
+    execFileSync(join(runtime, "node.exe"), ["--input-type=module", "-e", `
+      import { inspectOverlayProcesses } from "./compat-processes.mjs";
+      const result = await inspectOverlayProcesses(process.env.TEST_INSTALL, { excludePid: process.pid });
+      if (result.blockers.length) process.exitCode = 1;
+    `], { cwd: import.meta.dirname, env: { ...process.env, TEST_INSTALL: root }, timeout: 60_000 });
+  });
 
 test("identifies only the chosen portable app, skips its updater and preserves other CLI users", () => {
   const result = classifyOverlayProcesses(target, [

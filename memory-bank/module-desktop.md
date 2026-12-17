@@ -1,5 +1,9 @@
 # Module: Electron Desktop
 
+## 2026-12-17 旧 Win10 命令行升级 V3
+
+`scripts/windows/build-compat-upgrade.mjs` 现在生成命令行脚本。打包时写入 overlay 的 `Win10 Console Upgrade.cmd`。CMD 使用 certutil 核验 node.exe 自身的 SHA-256（与打包流程共用固定值），再用该 Node 提取升级器到本次临时目录。原清单、载荷、锁、日志和备份沿用原位置。Windows Script Host 运行 compat-idle.js 查询 WMI，只有确认本次 Node 且没有同安装的其他进程时，退出码 22 才表示可继续。管道输出不参与进程判定。脚本不自动停止任何程序，无法确认占用情况则退出。
+
 ## 2026-12-17 会话上下文细调
 
 标题栏 `contextWindowStops` 在 32,768 与跟随端点之间列出整千值，保留外部精确值，常用值通过原生 datalist 提供刻度和吸附。数值大于百万时显示至千位。窗口弹层宽度 560px，按会话容器限制宽度和锚点位置。保持原来的上限来源、去抖和未收到保存回执时的保护。

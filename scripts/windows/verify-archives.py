@@ -79,7 +79,10 @@ def verify(full_zip, overlay_zip, electron_zip=None):
         helpers = set(contents) - {"payload/" + name for name in payload}
         check(helpers == {"overlay-manifest.json", "apply-overlay.mjs", "overlay-layout.mjs",
                           "overlay-processes.mjs", "overlay-gui.ps1", "overlay-discovery.ps1", "app/powershell-result.mjs",
-                          "覆盖升级.cmd", "Upgrade pSpore.cmd"}, "Unexpected contents outside the upgrade payload")
+                          "覆盖升级.cmd", "Upgrade pSpore.cmd", "Win10 Console Upgrade.cmd"}, "Unexpected contents outside the upgrade payload")
+        console = overlay.read(contents["Win10 Console Upgrade.cmd"]).split(b"\r\n@@PSPORE-FILE@@\r\n")
+        check(len(console) == 5 and manifest["runtimeSha256"]["resources/node/node.exe"].encode() in console[0],
+              "Missing console upgrade scripts or runtime pin")
         check(overlay.read(contents["app/powershell-result.mjs"]) == full.read(installed["resources/app/powershell-result.mjs"]),
               "Upgrade and shortcut PowerShell helpers differ")
         launcher = overlay.read(contents["Upgrade pSpore.cmd"])
