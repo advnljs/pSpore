@@ -73,6 +73,10 @@ const RUNTIME_EVENT_TYPES = new Set([
 
 export function validateKernelState(value: unknown): KernelState {
   assertSafeProtocolValue(value);
+  return validateClonedKernelState(structuredClone(value));
+}
+
+function validateClonedKernelState(value: unknown): KernelState {
   const state = record(value, "kernel state");
   exactKeys(
     state,
@@ -92,7 +96,7 @@ export function validateKernelState(value: unknown): KernelState {
   validateRecordCollection(state["mcpServers"], "kernel state.mcpServers", "serverId");
   validateRecordCollection(state["resources"], "kernel state.resources", "key");
   record(state["indexing"], "kernel state.indexing");
-  return structuredClone(state) as unknown as KernelState;
+  return state as unknown as KernelState;
 }
 
 function validateActiveTranscripts(value: unknown): void {
@@ -111,7 +115,7 @@ function validateActiveTranscripts(value: unknown): void {
 
 export function validateServerHello(value: unknown): ServerHelloFrame {
   assertSafeProtocolValue(value);
-  const hello = record(value, "server hello");
+  const hello = record(structuredClone(value), "server hello");
   exactKeys(
     hello,
     ["v", "kind", "id", "protocolVersion", "instanceId", "streamId", "latestSeq", "replayFromSeq", "snapshot", "capabilities"],
@@ -131,13 +135,13 @@ export function validateServerHello(value: unknown): ServerHelloFrame {
     if (!Array.isArray(capabilities) || capabilities.length > 128) throw new Error("server hello.capabilities must be a bounded array");
     for (const capability of capabilities) identifier(capability, "server hello.capabilities");
   }
-  validateKernelState(hello["snapshot"]);
-  return structuredClone(hello) as unknown as ServerHelloFrame;
+  validateClonedKernelState(hello["snapshot"]);
+  return hello as unknown as ServerHelloFrame;
 }
 
 export function validateEventEnvelope(value: unknown): EventEnvelope {
   assertSafeProtocolValue(value);
-  const event = record(value, "event");
+  const event = record(structuredClone(value), "event");
   exactKeys(
     event,
     ["v", "kind", "id", "streamId", "seq", "ts", "correlationId", "causationId", "durable", "skipped", "type", "payload"],
@@ -169,12 +173,16 @@ export function validateEventEnvelope(value: unknown): EventEnvelope {
     validateTranscriptItem(payload["item"], "event.payload.item");
   }
   validateEventPayload(type, payload);
-  return structuredClone(event) as unknown as EventEnvelope;
+  return event as unknown as EventEnvelope;
 }
 
-export function validateProtocolResult<T = unknown>(value: T): T {
+export function validateProtocolResult<T = unknown>(value: T, command?: string): T {
   if (value !== undefined) assertSafeProtocolValue(value);
-  return structuredClone(value);
+  const result = structuredClone(value);
+  if (result !== null && (command === "session.open" || command === "session.transcript")) {
+    validateMessageArray(record(result, command)["messages"], `${command}.messages`);
+  }
+  return result;
 }
 
 export function assertSafeProtocolValue(value: unknown): void {
@@ -374,18 +382,27 @@ function validateMessageArray(value: unknown, path: string): void {
 
 function validateMessageDetails(message: Record<string, unknown>, path: string): void {
   if (message["thinking"] !== undefined) boundedString(message["thinking"], `${path}.thinking`, MAX_STRING_LENGTH, true);
-  optionalBoundedString(message["toolCallId"], `${path}.toolCallId`, MAX_STRING_LENGTH);
-  optionalBoundedString(message["toolName"], `${path}.toolName`, MAX_STRING_LENGTH);
+  // A pre-0.1.83 daemon may still be running after a desktop upgrade. On the
+  // private clone only, omit blank tool metadata without losing message offsets.
+  for (const key of ["toolCallId", "toolName"]) {
+    if (message[key] !== undefined && !boundedString(message[key], `${path}.${key}`, MAX_STRING_LENGTH, true).trim()) {
+      delete message[key];
+    }
+  }
   if (message["isError"] !== undefined && typeof message["isError"] !== "boolean") throw new Error(`${path}.isError is invalid`);
   if (message["toolCalls"] === undefined) return;
   const calls = message["toolCalls"];
   if (!Array.isArray(calls) || calls.length > MAX_COLLECTION_ENTRIES) throw new Error(`${path}.toolCalls is invalid`);
-  for (const [index, call] of calls.entries()) {
+  const complete = calls.filter((call, index) => {
     const value = record(call, `${path}.toolCalls[${index}]`);
-    boundedString(value["id"], `${path}.toolCalls[${index}].id`, MAX_STRING_LENGTH);
-    boundedString(value["name"], `${path}.toolCalls[${index}].name`, MAX_STRING_LENGTH);
+    const id = boundedString(value["id"], `${path}.toolCalls[${index}].id`, MAX_STRING_LENGTH, true);
+    const name = boundedString(value["name"], `${path}.toolCalls[${index}].name`, MAX_STRING_LENGTH, true);
     boundedString(value["input"], `${path}.toolCalls[${index}].input`, MAX_STRING_LENGTH, true);
-  }
+    return id.trim().length > 0 && name.trim().length > 0;
+  });
+  if (complete.length === calls.length) return;
+  if (complete.length) message["toolCalls"] = complete;
+  else delete message["toolCalls"];
 }
 
 function validateStringArray(value: unknown, path: string): void {

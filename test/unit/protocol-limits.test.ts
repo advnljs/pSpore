@@ -12,10 +12,44 @@ import {
   MAX_PUBLISHED_VALUE_CHARS,
   publishedTextTruncation,
 } from "../../src/protocol/limits.js";
-import { assertSafeProtocolValue, validateKernelState } from "../../src/desktop/validation.js";
+import {
+  assertSafeProtocolValue, validateEventEnvelope, validateKernelState, validateProtocolResult, validateServerHello,
+} from "../../src/desktop/validation.js";
 import { initialKernelState, type KernelState } from "../../src/kernel/state.js";
 
 describe("published protocol bounds", () => {
+  test("handles blank tool fields from a running older daemon without changing its frames", () => {
+    const base = kernelStateWithToolOutput("result");
+    const valid = { id: "call-1", name: "list", input: "{}" };
+    const partial = { ...valid, id: "" };
+    const assistant = { role: "assistant", text: "kept", toolCalls: [partial, { ...valid, name: " " }, valid] };
+    const result = { role: "toolResult", text: "result", toolCallId: "", toolName: "", isError: true };
+    const session = { ...base.sessions["session-1"]!, messages: [assistant, result], messageCount: 2 };
+    const snapshot = { ...base, sessions: { "session-1": session } };
+    const expected = [{ ...assistant, toolCalls: [valid] }, { role: "toolResult", text: "result", isError: true }];
+    const hello = { v: 1, kind: "hello_ack", id: "hello", protocolVersion: 1, instanceId: "daemon",
+      streamId: "stream", latestSeq: 0, replayFromSeq: 1, snapshot };
+    assert.deepEqual(validateServerHello(hello).snapshot.sessions["session-1"]?.messages, expected);
+    assert.deepEqual(validateKernelState(snapshot).sessions["session-1"]?.messages, expected);
+    for (const command of ["session.open", "session.transcript"]) {
+      assert.deepEqual(validateProtocolResult(session, command).messages, expected);
+    }
+    const event = { v: 1, kind: "event", id: "event", streamId: "stream", seq: 1,
+      ts: "2026-12-17T00:00:00Z", durable: true, type: "session.snapshot", payload: { session, revision: 1 } };
+    assert.deepEqual(validateEventEnvelope(event).payload, { session: { ...session, messages: expected }, revision: 1 });
+    const item = { id: "item", status: "aborted", ts: event.ts, ...assistant, toolCalls: [partial] };
+    const payload = { sessionId: session.sessionId, upstreamSessionId: session.upstreamSessionId, item };
+    assert.deepEqual(validateEventEnvelope({ ...event, type: "transcript.item.finished", payload }).payload,
+      { ...payload, item: { id: "item", status: "aborted", ts: event.ts, role: "assistant", text: "kept" } });
+    assert.equal(assistant.toolCalls.length, 3);
+    assert.equal(result.toolCallId, "");
+    for (const invalid of [{ id: 1 }, { id: NUL }, { name: null }, { id: "x".repeat(MAX_PROTOCOL_STRING_CHARS + 1) }, { input: 42 }]) {
+      const messages = [{ ...assistant, toolCalls: [{ ...partial, ...invalid }] }];
+      assert.throws(() => validateKernelState({ ...base, sessions: { "session-1": { ...session, messages } } }),
+        /bounded string|exceeds/);
+    }
+  });
+
   test("keeps every published value inside what a client will accept", () => {
     const value = {
       result: "x".repeat(MAX_PROTOCOL_STRING_CHARS * 2),

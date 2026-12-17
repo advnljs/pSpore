@@ -276,7 +276,8 @@ test("Windows Agent upgrade waits for all existing work and a fresh, compatible 
     assert.equal(bridge.canRestartToApplySettings, false);
     assert.equal(restarts, 0);
     await bridge.dispatch({ action: "jobs.list" });
-    await bridge.dispatch({ action: "session.transcript", sessionId: "session-later" });
+    const page = await bridge.dispatch({ action: "session.transcript", sessionId: "session-later" });
+    assert.deepEqual(page, { sessionId: "session-later", from: 0, count: 1, messages: [{ role: "assistant", text: "Partial" }] });
     await bridge.dispatch({ action: "approval.resolve", approvalId: "approval-desktop-smoke", approved: true, scope: "once" });
     assert.deepEqual(original.commands.map(({ type }) => type), ["jobs.list", "session.transcript", "approval.resolve"]);
     await assert.rejects(bridge.upgradeAgent("stale-instance", restart), /后台连接已变化/);
@@ -381,6 +382,10 @@ class FakeProtocolClient {
   async command<T = unknown>(type: string, payload: unknown, options: Record<string, unknown> = {}): Promise<T> {
     this.commands.push({ type, payload, options });
     if (type === "status.get" && this.status) return await this.status() as T;
+    if (type === "session.transcript") {
+      return { sessionId: options["sessionId"], from: 0, count: 1,
+        messages: [{ role: "assistant", text: "Partial", toolCalls: [{ id: "", name: "read", input: "{}" }] }] } as T;
+    }
     return { ok: true } as T;
   }
 

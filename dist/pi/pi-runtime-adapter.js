@@ -2765,13 +2765,18 @@ function hasCompactionCut(session, needsBoundary) {
 function toBranchMessage(entry) {
     return { id: entry.id, ...toRuntimeMessage(entry.message) };
 }
+// Interrupted streams can leave an unfinished tool block in Pi's JSONL.
+// Only publish linkable calls. Keep the message and any unlinked result text.
+function hasToolField(value) {
+    return typeof value === "string" && value.trim().length > 0;
+}
 function toRuntimeMessage(message) {
     const candidate = asRecord(message);
     const content = Array.isArray(candidate["content"]) ? candidate["content"].map(asRecord) : [];
     const thinking = content.filter((block) => block["type"] === "thinking" && typeof block["thinking"] === "string")
         .map((block) => block["thinking"]).join("\n");
     const toolCalls = content.flatMap((block) => {
-        if (block["type"] !== "toolCall" || typeof block["id"] !== "string" || typeof block["name"] !== "string")
+        if (block["type"] !== "toolCall" || !hasToolField(block["id"]) || !hasToolField(block["name"]))
             return [];
         return [{ id: block["id"], name: block["name"], input: toolInputText(publishedArticleValue(block["name"], block["arguments"] ?? {})) }];
     });
@@ -2780,8 +2785,8 @@ function toRuntimeMessage(message) {
         text: messageText(message),
         ...(thinking ? { thinking } : {}),
         ...(toolCalls.length ? { toolCalls } : {}),
-        ...(typeof candidate["toolCallId"] === "string" ? { toolCallId: candidate["toolCallId"] } : {}),
-        ...(typeof candidate["toolName"] === "string" ? { toolName: candidate["toolName"] } : {}),
+        ...(hasToolField(candidate["toolCallId"]) ? { toolCallId: candidate["toolCallId"] } : {}),
+        ...(hasToolField(candidate["toolName"]) ? { toolName: candidate["toolName"] } : {}),
         ...(typeof candidate["isError"] === "boolean" ? { isError: candidate["isError"] } : {}),
     };
 }

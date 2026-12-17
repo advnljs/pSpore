@@ -149,7 +149,7 @@ export class DaemonBridge {
         const result = await client.command(invocation.type, invocation.payload, {
             ...(invocation.sessionId === undefined ? {} : { sessionId: invocation.sessionId }),
         });
-        return validateProtocolResult(result);
+        return validateProtocolResult(result, invocation.type);
     }
     async #connectLoop() {
         let attempt = 0;
