@@ -1,5 +1,9 @@
 # Module: Electron Desktop
 
+## 2026-12-17 Windows 安装脚本
+
+升级进程检测和桌面快捷方式共用 `scripts/windows/app/powershell-result.mjs`。PowerShell 将 JSON 按 UTF-8 字节直接写入一对 RS / US 分隔符，Node 严格接收唯一一段。升级包在载荷以外带一份辅助程序，便携版随 resources/app 更新。安装元数据允许 UTF-8 BOM，异常指出文件。单文件入口复用同一套源码，临时释放辅助文件，沿用原清单和载荷。
+
 ## LLM 重试状态（2026-12-11）
 
 会话下方的 `#run-activity` 在等待重试时使用琥珀色显示次数与倒计时。第 10 次重试仍失败时显示红色 LLM 错误，恢复或停止时退出重试状态。桌面切换或重新连接后读取当前会话快照，文案沿用现有中英翻译表。

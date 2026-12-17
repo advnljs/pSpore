@@ -1,5 +1,9 @@
 # Todo
 
+## 2026-12-17 Windows 兼容升级
+
+- P1 待实体 Win10 复核。用解压后的 overlay 加单个兼容 CMD 检查原故障机，再用后续包验证 PowerShell 5.1、Unicode 快捷方式和同名项目保护。无现场原始错误，编码或额外输出只是候选原因。
+
 ## 2026-12-17　0.1.83 Linux 存量会话恢复
 
 - P0｜进行中。原生 Linux 检查、GitHub Release 和同版本 npm 发布实装复验。当前 registry 最新为 0.1.79。

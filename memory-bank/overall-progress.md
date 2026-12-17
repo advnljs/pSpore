@@ -1,5 +1,11 @@
 # Overall Progress
 
+## 2026-12-17 17:13 CST — Win10 单文件升级和发行脚本
+
+- d556273 修改 scripts/windows 的进程检测、快捷方式、打包、校验和测试，新增单文件生成器。交付 pSpore-Win10-Upgrade.cmd，SHA-256 为 4008d8748ea2c7c3fdadc0265ca6ef867a77de187078ad2204b4ab1e5a1e2ca8。
+- 宿主 Node 24.22.3 用尾随空字节复现 position 999，未确认现场原因。Windows 脚本测试 32 通过、1 项 Windows 专属跳过，类型检查、4 项版本测试、Windows 构建和 9,888 文件双包核验通过。独立提取单文件的程序后 25 通过、1 跳过。macOS PowerShell 7.7.1 验证提取、语法、中文、杂项输出和错误。
+- 隔离旧 0.1.72 Windows 安装文件使用已核对 SHA 的公开 0.1.83 overlay，在 macOS 模拟进程占用检查，9,887 项 SHA、同版重跑、回滚、双运行时和用户样例保留均通过。未运行 Windows GUI。用于下次发行，本轮未改公开版本或发布。
+
 ## 2026-12-17 09:23 CST — 0.1.83 Linux 历史会话启动修复
 
 - 使用 51 个隔离 Pi 会话在 0.1.82 重现桌面握手报错 `messages[57].toolCalls[0].id must be a non-empty bounded string`。修复 Pi 消息投影及桌面旧后台兼容，保留正文、可用调用、工具输出与消息位置。同步版本及 dist。
