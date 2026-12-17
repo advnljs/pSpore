@@ -264,10 +264,12 @@ async function checkShortcutFixture() {
     const resources = join(fixture, "resources");
     const runtime = join(resources, "node");
     await mkdir(runtime, { recursive: true });
+    await mkdir(join(resources, "app"));
     const launcher = await readFile(join(import.meta.dirname, "create-desktop-shortcut.cmd"), "utf8");
     await Promise.all([
       copyFile(process.execPath, join(fixture, "pSpore.exe")),
       copyFile(process.execPath, join(runtime, "node.exe")),
+      copyFile(join(import.meta.dirname, "app/powershell-result.mjs"), join(resources, "app/powershell-result.mjs")),
       copyFile(join(import.meta.dirname, "desktop-shortcut.mjs"), join(resources, "desktop-shortcut.mjs")),
       copyFile(join(import.meta.dirname, "pspore.ico"), join(resources, "pSpore.ico")),
       ...["创建桌面快捷方式.cmd", "Create Desktop Shortcut.cmd"].map((name) =>

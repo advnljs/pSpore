@@ -165,7 +165,9 @@ async function prepareOverlay(bundle, directory) {
     electronVersion: runtimes.electron.version, nodeVersion: runtimes.node.version, runtimeSha256, files,
   };
   await writeFile(join(directory, "overlay-manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
-  for (const script of ["apply-overlay.mjs", "overlay-layout.mjs", "overlay-processes.mjs"]) {
+  // The updater must use its own helper before the payload has been verified.
+  await mkdir(join(directory, "app"));
+  for (const script of ["apply-overlay.mjs", "overlay-layout.mjs", "overlay-processes.mjs", "app/powershell-result.mjs"]) {
     await copyFile(join(import.meta.dirname, script), join(directory, script));
   }
   for (const script of ["overlay-gui.ps1", "overlay-discovery.ps1"]) {
@@ -242,6 +244,7 @@ try {
   const shortened = await shortenDependencyPaths(app, lock.packages, `${downloadsPrefix(`${name}-overlay`)}upgrade/payload/resources/app/`);
   console.log(`Windows dependencies: shortened ${shortened} paths for Explorer extraction`);
   await writeFile(join(app, "package.json"), `${JSON.stringify({ ...metadata, main: "dist/desktop/main.js" }, null, 2)}\n`);
+  await copyFile(join(import.meta.dirname, "app/powershell-result.mjs"), join(app, "powershell-result.mjs"));
   await copyFile(join(import.meta.dirname, "desktop-shortcut.mjs"), join(resource, "desktop-shortcut.mjs"));
   await copyFile(join(import.meta.dirname, "shortcut-shell-link.cs"), join(resource, "shortcut-shell-link.cs"));
   await copyFile(join(import.meta.dirname, "pspore.ico"), join(resource, "pSpore.ico"));

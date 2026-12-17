@@ -6,6 +6,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
+import { runWindowsShell } from "./app/powershell-result.mjs";
+
 const runFile = promisify(execFile);
 const samePath = (a, b) => typeof a === "string" && win32.normalize(a).toLowerCase() === win32.normalize(b).toLowerCase();
 
@@ -87,16 +89,6 @@ export function classifyOverlayProcesses(target, inventory, { excludePid = proce
   return result;
 }
 
-async function powershell(script, variables, timeout) {
-  const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "PSMODULEPATH"));
-  const executable = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const source = "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);\n" + script;
-  const { stdout } = await runFile(executable, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(source, "utf16le").toString("base64")], {
-    env: { ...environment, ...variables }, windowsHide: true, timeout, maxBuffer: 2 ** 20,
-  });
-  return JSON.parse(stdout);
-}
-
 const inventoryScript = String.raw`
 $gui = Join-Path $env:PSPORE_OVERLAY_TARGET 'pSpore.exe'
 $node = Join-Path $env:PSPORE_OVERLAY_TARGET 'resources\node\node.exe'
@@ -118,12 +110,12 @@ $rows = @(Get-CimInstance Win32_Process -Filter "Name = 'pSpore.exe' OR Name = '
   }
 })
 @{processes=$rows; sessionId=[Diagnostics.Process]::GetCurrentProcess().SessionId;
-  ownerSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value} | ConvertTo-Json -Depth 4 -Compress
+  ownerSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value}
 `;
 
 async function queryProcesses(target, excludePid) {
   if (process.platform !== "win32") throw new Error("Checking a Windows installation requires Windows.");
-  const { processes, sessionId, ownerSid } = await powershell(inventoryScript, { PSPORE_OVERLAY_TARGET: target }, 30_000);
+  const { processes, sessionId, ownerSid } = await runWindowsShell("Check running pSpore processes", inventoryScript, { PSPORE_OVERLAY_TARGET: target });
   if (!Array.isArray(processes) || !Number.isInteger(sessionId) || typeof ownerSid !== "string") {
     throw new Error("Windows returned an invalid process inventory.");
   }
@@ -242,14 +234,14 @@ if ($force) {
   $owner = if ($native) { (Invoke-CimMethod -InputObject $native -MethodName GetOwnerSid).Sid }
   if (!$native -or $native.ExecutablePath -ne $item.path -or $native.SessionId -ne [Diagnostics.Process]::GetCurrentProcess().SessionId -or
       $owner -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
-    @{detail='The selected desktop changed. Retry a normal shutdown before confirming again.'} | ConvertTo-Json -Compress
+    @{detail='The selected desktop changed. Retry a normal shutdown before confirming again.'}
     return
   }
 }
 try {
   $message = [OverlayRestartManager]::RequestExit([int]$item.pid, [long]$item.creationTime, [string]$item.path, $force)
 } catch [ArgumentException] { $message = '' }
-@{detail=$message} | ConvertTo-Json -Compress
+@{detail=$message}
 `;
 
 async function closeDesktop(processInfo, modern, force, timeout) {
@@ -260,7 +252,7 @@ async function closeDesktop(processInfo, modern, force, timeout) {
     await runFile(processInfo.path, args, { env, windowsHide: true, timeout });
     return "";
   }
-  const result = await powershell(restartManagerScript, {
+  const result = await runWindowsShell("Close pSpore desktop", restartManagerScript, {
     PSPORE_OVERLAY_PROCESS: JSON.stringify(processInfo), PSPORE_FORCE_LEGACY_DESKTOP: force ? "1" : "0",
   }, timeout);
   return result.detail;
@@ -273,7 +265,7 @@ try {
   $same = $native.MainModule.FileName -eq $item.path -and ([string]$native.StartTime.ToFileTimeUtc()) -eq $item.creationTime -and
     $native.SessionId -eq [Diagnostics.Process]::GetCurrentProcess().SessionId
 } catch [ArgumentException] { $same = $false }
-@{matches=$same} | ConvertTo-Json -Compress
+@{matches=$same}
 `;
 
 export function matchesOverlayAgentEndpoint(agent, endpoint, socketPath, expectedInstance) {
@@ -283,8 +275,8 @@ export function matchesOverlayAgentEndpoint(agent, endpoint, socketPath, expecte
 
 async function stopAgent(agent, timeout, verifiedPayload) {
   const deadline = Date.now() + timeout;
-  const { matches } = await powershell(processIdentityScript, { PSPORE_OVERLAY_PROCESS: JSON.stringify(agent) }, Math.min(timeout, 15_000));
-  if (!matches) return "The selected Agent process changed before shutdown.";
+  const { matches } = await runWindowsShell("Check pSpore Agent identity", processIdentityScript, { PSPORE_OVERLAY_PROCESS: JSON.stringify(agent) }, Math.min(timeout, 15_000));
+  if (matches !== true) return "The selected Agent process changed before shutdown.";
   const run = join(await realpath(agent.home), "run");
   const endpointPath = join(run, "endpoint.json");
   const socketPath = join(run, "daemon.transport.json");

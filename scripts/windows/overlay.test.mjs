@@ -426,3 +426,18 @@ test("requires every supported locale and rejects non-language entries in the ov
   }
   assert.deepEqual(await backupNames(target), []);
 });
+
+test("reads BOM-prefixed UTF-8 metadata but refuses extra data and names the damaged file before replacing anything", async t => {
+  const { overlay, target, runtimes } = await fixture(t);
+  const installed = join(target, "resources/app/package.json");
+  const text = await readFile(installed, "utf8");
+  for (const suffix of ["\0", "{}", Buffer.from([255])]) {
+    await writeFile(installed, Buffer.concat([Buffer.from(text), Buffer.from(suffix)]));
+    await assert.rejects(updateInstallation(overlay, target, false, idle), /package\.json/);
+    assert.deepEqual(await backupNames(target), []);
+    await assertUnmanaged(target, runtimes);
+  }
+  await writeFile(installed, "\ufeff" + text);
+  await updateInstallation(overlay, target, false, idle);
+  assert.equal(await version(target), newVersion);
+});

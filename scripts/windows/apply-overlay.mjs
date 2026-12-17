@@ -97,7 +97,12 @@ async function statEntry(path, kind) {
 
 async function readJson(path) {
   if (!await statEntry(path, "file")) throw new Error(`Required file is missing: ${path}`);
-  return JSON.parse(await readFile(path, "utf8"));
+  const bytes = await readFile(path);
+  try {
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    throw new Error(chinese ? `文件不是有效的 UTF-8 JSON：${path}` : `Invalid UTF-8 JSON file: ${path}`);
+  }
 }
 
 async function digest(path) {

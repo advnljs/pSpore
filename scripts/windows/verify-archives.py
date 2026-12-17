@@ -78,8 +78,10 @@ def verify(full_zip, overlay_zip, electron_zip=None):
         check(set(manifest["files"]) == payload == expected, "Full ZIP, upgrade payload and manifest paths differ")
         helpers = set(contents) - {"payload/" + name for name in payload}
         check(helpers == {"overlay-manifest.json", "apply-overlay.mjs", "overlay-layout.mjs",
-                          "overlay-processes.mjs", "overlay-gui.ps1", "overlay-discovery.ps1",
+                          "overlay-processes.mjs", "overlay-gui.ps1", "overlay-discovery.ps1", "app/powershell-result.mjs",
                           "覆盖升级.cmd", "Upgrade pSpore.cmd"}, "Unexpected contents outside the upgrade payload")
+        check(overlay.read(contents["app/powershell-result.mjs"]) == full.read(installed["resources/app/powershell-result.mjs"]),
+              "Upgrade and shortcut PowerShell helpers differ")
         launcher = overlay.read(contents["Upgrade pSpore.cmd"])
         check(launcher == overlay.read(contents["覆盖升级.cmd"]), "The two upgrade launchers differ")
         check(manifest["runtimeSha256"]["resources/node/node.exe"].encode() in launcher,
