@@ -5,7 +5,7 @@ import type { InterruptedRequest, SessionView, RuntimeMessage, RuntimeToolCall }
 import type { ResourceCatalogEntry, SkillCatalogEntry, StagedResourceInspection } from "../../plugins/types.js";
 import { publishedTextTruncation } from "../../protocol/limits.js";
 import type { ApprovalRequest } from "../../policy/approval-service.js";
-import { MIN_SESSION_CONTEXT_WINDOW } from "../../settings/compaction-settings.js";
+import { MAX_SESSION_CONTEXT_WINDOW, MIN_SESSION_CONTEXT_WINDOW } from "../../settings/compaction-settings.js";
 import { defaultModelFor, type ProviderOption } from "../../settings/llm-settings.js";
 import {
   clockTime,
@@ -364,6 +364,7 @@ const elements = {
   contextWindowButton: byId<HTMLButtonElement>("context-window-button"),
   contextWindowPopover: byId<HTMLElement>("context-window-popover"),
   contextWindowSlider: byId<HTMLInputElement>("context-window-slider"),
+  contextWindowTicks: byId<HTMLDataListElement>("context-window-ticks"),
   contextWindowValue: byId<HTMLOutputElement>("context-window-value"),
   contextWindowMinLabel: byId<HTMLElement>("context-window-min-label"),
   contextWindowMaxLabel: byId<HTMLElement>("context-window-max-label"),
@@ -1083,8 +1084,9 @@ function contextWindowOwner(snapshot: DesktopStoreSnapshot): string {
   return selectedAgent(snapshot)?.rootId ?? snapshot.selectedSessionId;
 }
 
-/** Slider stops a cap can take below the model's window; decimal so the labels read cleanly. */
-const CONTEXT_WINDOW_STOPS = [
+/** Native range ticks attract the pointer without restricting keyboard steps. */
+const CONTEXT_WINDOW_STEP = 1_000;
+const CONTEXT_WINDOW_TICKS = [
   50_000, 64_000, 100_000, 128_000, 160_000, 200_000, 256_000, 400_000, 500_000,
   800_000, 1_000_000, 1_500_000, 2_000_000, 3_000_000, 4_000_000, 6_000_000, 8_000_000,
 ];
@@ -1110,20 +1112,27 @@ function contextWindowCeiling(context: NonNullable<SessionView["context"]>): Con
 }
 
 /**
- * The positions the slider offers: the smallest allowed cap, the usual stops
- * under the ceiling, a cap set elsewhere (the CLI takes any integer) so it can
- * still be shown, and last the ceiling itself — no cap.
+ * Retain exact bounds and any non-round cap set elsewhere. Only the last
+ * position clears the cap, even when the ceiling isn't a multiple of 1k.
  */
 function contextWindowStops(ceiling: number, current: number | undefined): number[] {
-  const stops = new Set([MIN_SESSION_CONTEXT_WINDOW, ...CONTEXT_WINDOW_STOPS].filter((tokens) => tokens < ceiling));
-  if (current !== undefined && current < ceiling) stops.add(current);
-  return [...[...stops].sort((left, right) => left - right), ceiling];
+  if (ceiling <= MIN_SESSION_CONTEXT_WINDOW) return [ceiling];
+  const stops = [MIN_SESSION_CONTEXT_WINDOW];
+  const first = Math.ceil(MIN_SESSION_CONTEXT_WINDOW / CONTEXT_WINDOW_STEP) * CONTEXT_WINDOW_STEP;
+  for (let tokens = first; tokens < ceiling && tokens <= MAX_SESSION_CONTEXT_WINDOW; tokens += CONTEXT_WINDOW_STEP) {
+    stops.push(tokens);
+  }
+  if (current !== undefined && current > MIN_SESSION_CONTEXT_WINDOW && current < ceiling && current % CONTEXT_WINDOW_STEP !== 0) {
+    stops.push(current);
+    stops.sort((left, right) => left - right);
+  }
+  stops.push(ceiling);
+  return stops;
 }
 
 function formatWindow(tokens: number): string {
-  if (tokens < 1_000_000) return formatTokens(tokens);
-  const millions = tokens / 1_000_000;
-  return `${Number.isInteger(millions) ? millions : millions.toFixed(1)}M`;
+  if (tokens % CONTEXT_WINDOW_STEP !== 0) return tokens.toLocaleString();
+  return tokens < 1_000_000 ? formatTokens(tokens) : `${tokens / 1_000_000}M`;
 }
 
 function renderContextWindowChip(snapshot: DesktopStoreSnapshot): void {
@@ -1196,6 +1205,9 @@ function fillContextWindow(snapshot: DesktopStoreSnapshot): boolean {
   contextWindowTarget = { sessionId: ownerId, stops, follows: ceiling.follows, shown: root.contextWindow };
   const slider = elements.contextWindowSlider;
   slider.max = String(stops.length - 1);
+  elements.contextWindowTicks.replaceChildren(...CONTEXT_WINDOW_TICKS
+    .filter((tokens) => tokens < ceiling.tokens)
+    .map((tokens) => new Option(formatWindow(tokens), String(stops.indexOf(tokens)))));
   const stored = root.contextWindow === undefined ? -1 : stops.indexOf(root.contextWindow);
   slider.value = String(stored < 0 ? stops.length - 1 : stored);
   slider.disabled = stops.length < 2;
@@ -1210,8 +1222,8 @@ function fillContextWindow(snapshot: DesktopStoreSnapshot): boolean {
         ? t("设置里的自动压缩触发窗口是 {tokens} tokens，已经不能再调小。", { tokens })
         : t("模型窗口 {tokens} tokens，已经不能再调小。", { tokens })
       : settings
-        ? t("拖动后松开即生效；最右端跟随设置里的自动压缩触发窗口（{tokens} tokens）。", { tokens })
-        : t("拖动后松开即生效；最右端跟随模型（{tokens} tokens）。", { tokens }),
+        ? t("松开滑块即生效，也可用方向键微调。最右端跟随设置里的自动压缩触发窗口（{tokens} tokens）。", { tokens })
+        : t("松开滑块即生效，也可用方向键微调。最右端跟随模型（{tokens} tokens）。", { tokens }),
     // A cap stored above the ceiling (the CLI takes any integer) sits at the far right without being it.
     root.contextWindow !== undefined && root.contextWindow > ceiling.tokens
       ? t("当前上限 {tokens} tokens 高于这里的最大值，拖动后会被替换。", { tokens: root.contextWindow.toLocaleString() })

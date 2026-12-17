@@ -136,7 +136,7 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
 
   const reports = [];
   const shots = process.env.PSPORE_DESKTOP_SHOTS;
-  const win = new BrowserWindow({ width: 1920, height: 1080, useContentSize: true, show: true, webPreferences: {
+  const win = new BrowserWindow({ width: 1920, height: 1080, useContentSize: true, enableLargerThanScreen: true, show: true, webPreferences: {
     preload: join(scratch, "fixture-preload.cjs"), contextIsolation: true, sandbox: true,
   } });
   ipcMain.handle("fixture:bootstrap", () => ({
@@ -538,7 +538,9 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
   assert.equal((await text("#context-window-value")).trim(), "100k · 跟随设置");
   assert.equal((await text("#context-window-max-label")).trim(), "100k · 跟随设置");
   assert.match(await text("#context-window-hint"), /自动压缩触发窗口（100,000 tokens）/);
-  assert.equal(await evaluate(`document.querySelector('#context-window-slider').max`), "3", "32k, 50k, 64k and the trigger");
+  assert.equal(await evaluate(`document.querySelector('#context-window-slider').max`), "68", "32,768 then 33k through 100k");
+  assert.deepEqual(await evaluate(`Array.from(document.querySelector('#context-window-slider').list.options, o => o.label)`), ["50k", "64k"]);
+  await evaluate(`Promise.all(document.querySelector('#context-window-popover').getAnimations().map(a => a.finished)).then(() => true)`);
   const popover = await evaluate(`(() => {
     const b = document.querySelector('#context-window-popover').getBoundingClientRect();
     const button = document.querySelector('#context-window-button').getBoundingClientRect();
@@ -546,27 +548,50 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
     return { top: b.top, left: b.left, bottom: b.bottom, right: b.right, buttonBottom: button.bottom, buttonLeft: button.left, onTop: document.querySelector('#context-window-popover').contains(hit) };
   })()`);
   assert.ok(popover.top >= popover.buttonBottom && Math.abs(popover.left - popover.buttonLeft) <= 1 && popover.onTop && popover.right <= 1920 && popover.bottom <= 1080, `popover drops below its button, unclipped: ${JSON.stringify(popover)}`);
-  // Arrow keys step through the stops; the save waits for them to settle.
+  const sliderBox = await evaluate(`(() => {
+    const b = document.querySelector('#context-window-slider').getBoundingClientRect();
+    return { left: b.left, width: b.width, y: Math.round(b.top + b.height / 2) };
+  })()`);
+  assert.ok(sliderBox.width >= 500 && sliderBox.left + sliderBox.width < popover.right);
+  // Arrow keys step by 1k; the save waits for them to settle.
   await key("Left");
   await key("Left");
   await key("Right");
-  await waitFor(async () => (await text("#context-window-value")).trim() === "64k", "slider shows the stop it rests on");
+  await waitFor(async () => (await text("#context-window-value")).trim() === "99k", "one step below the trigger");
   await waitFor(() => windowCommands().length === 1, "one save after the keys settle");
   await new Promise((done) => setTimeout(done, 500));
-  assert.deepEqual(windowCommands(), [{ action: "session.context-window", sessionId: parentId, tokens: 64_000 }]);
+  assert.deepEqual(windowCommands(), [{ action: "session.context-window", sessionId: parentId, tokens: 99_000 }]);
+  capTo(99_000);
+  await waitFor(async () => (await text("#context-window-button")).trim() === "窗口 99k", "keyboard cap echoed");
+  // Drag through intermediate values. A held pointer previews without saving.
+  const point = (fraction) => ({ x: Math.round(sliderBox.left + 8 + fraction * (sliderBox.width - 16)), y: sliderBox.y });
+  win.webContents.sendInputEvent({ type: "mouseDown", button: "left", clickCount: 1, ...point(67 / 68) });
+  win.webContents.sendInputEvent({ type: "mouseMove", modifiers: ["leftButtonDown"], ...point(0.5) });
+  await waitFor(async () => (await text("#context-window-value")).trim() === "66k", "intermediate drag preview");
+  await new Promise((done) => setTimeout(done, 320));
+  assert.equal(windowCommands().length, 1, "dragging does not commit");
+  win.webContents.sendInputEvent({ type: "mouseUp", button: "left", clickCount: 1, ...point(0.5) });
+  await waitFor(() => windowCommands().length === 2, "intermediate cap saved");
+  assert.deepEqual(windowCommands()[1], { action: "session.context-window", sessionId: parentId, tokens: 66_000 });
+  capTo(66_000);
+  await waitFor(async () => (await text("#context-window-button")).trim() === "窗口 66k", "intermediate cap echoed");
+  await shoot("08-context-window-popover");
+  await key("Left");
+  await key("Left");
+  await waitFor(() => windowCommands().length === 3, "64k still reachable");
+  assert.equal(windowCommands()[2].tokens, 64_000);
   capTo(64_000);
   await waitFor(async () => (await text("#context-window-button")).trim() === "窗口 64k", "capped chip");
   assert.equal(await evaluate(`document.querySelector('#context-window-button').classList.contains('capped')`), true);
-  assert.equal(await evaluate(`document.querySelector('#context-window-slider').value`), "2", "the slider stays where it was saved");
-  await shoot("08-context-window-popover");
+  assert.equal(await evaluate(`document.querySelector('#context-window-slider').value`), "32", "the slider stays where it was saved");
   // A press at the start of the track picks the smallest cap.
   const track = await evaluate(`(() => { const b = document.querySelector('#context-window-slider').getBoundingClientRect(); return { x: Math.round(b.left + 3), y: Math.round(b.top + b.height / 2) }; })()`);
   win.webContents.sendInputEvent({ type: "mouseDown", button: "left", clickCount: 1, ...track });
   win.webContents.sendInputEvent({ type: "mouseUp", button: "left", clickCount: 1, ...track });
-  await waitFor(() => windowCommands().length === 2, "drag to the start saved");
-  assert.deepEqual(windowCommands()[1], { action: "session.context-window", sessionId: parentId, tokens: 32_768 });
+  await waitFor(() => windowCommands().length === 4, "drag to the start saved");
+  assert.deepEqual(windowCommands()[3], { action: "session.context-window", sessionId: parentId, tokens: 32_768 });
   capTo(32_768);
-  await waitFor(async () => (await text("#context-window-button")).trim() === "窗口 33k", "smallest cap shown");
+  await waitFor(async () => (await text("#context-window-button")).trim() === "窗口 32,768", "smallest cap shown");
   await key("Escape");
   await waitFor(() => evaluate(`document.querySelector('#context-window-popover').hidden && document.activeElement?.id === 'context-window-button'`), "Escape closes and returns focus");
   assert.match(await evaluate(`document.querySelector('#context-window-button').title`), /32,768.*128,000/);
@@ -574,10 +599,10 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
   // The far end follows the model again; a press outside closes the popover.
   await click("#context-window-button");
   await waitFor(() => evaluate(`!document.querySelector('#context-window-popover').hidden`), "popover reopened");
-  assert.equal((await text("#context-window-value")).trim(), "33k");
+  assert.equal((await text("#context-window-value")).trim(), "32,768");
   await key("End");
-  await waitFor(() => windowCommands().length === 3, "follow-model saved");
-  assert.deepEqual(windowCommands()[2], { action: "session.context-window", sessionId: parentId, tokens: null });
+  await waitFor(() => windowCommands().length === 5, "follow-model saved");
+  assert.deepEqual(windowCommands()[4], { action: "session.context-window", sessionId: parentId, tokens: null });
   capTo(null);
   await waitFor(async () => (await text("#context-window-button")).trim() === "窗口 128k", "chip follows the model again");
   await click("#transcript");
@@ -601,7 +626,31 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
   assert.match(await text("#context-window-hint"), /跟随模型（128,000 tokens）/);
   await key("Escape");
   await waitFor(() => evaluate(`document.querySelector('#context-window-popover').hidden`), "closed with the model as the far right");
-  assert.equal(windowCommands().length, 3, "opening and closing the popover saves nothing");
+  capTo(72_345);
+  await waitFor(async () => (await text("#context-window-button")).trim() === "窗口 72,345", "exact external cap");
+  await click("#context-window-button");
+  await waitFor(async () => (await text("#context-window-value")).trim() === "72,345", "opening preserves an arbitrary external cap");
+  await key("Escape");
+  await waitFor(() => evaluate(`document.querySelector('#context-window-popover').hidden`), "closed over an exact external cap");
+  // A long title pushes the trigger near the right edge. Keep the wider track
+  // inside the conversation and retain precision above a million tokens.
+  kernel.sessions[parentId].rootSession.title = "上下文与会话测试".repeat(10);
+  capTo(1_001_000, 2_000_000, 2_000_000);
+  await waitFor(async () => (await text("#context-window-button")).trim() === "窗口 1.001M", "million-token cap keeps 1k precision");
+  await click("#context-window-button");
+  await waitFor(() => evaluate(`!document.querySelector('#context-window-popover').hidden`), "long title popover");
+  await evaluate(`Promise.all(document.querySelector('#context-window-popover').getAnimations().map(a => a.finished)).then(() => true)`);
+  assert.ok(await evaluate(`(() => {
+    const panel = document.querySelector('#context-window-popover').getBoundingClientRect();
+    const column = document.querySelector('.conversation').getBoundingClientRect();
+    const button = document.querySelector('#context-window-button').getBoundingClientRect();
+    return panel.right <= column.right && panel.left >= column.left && panel.left < button.left
+      && panel.right >= button.right && panel.top >= button.bottom;
+  })()`), "wide popover stays visible at the right edge");
+  await shoot("09b-context-window-long-title");
+  await key("Escape");
+  await waitFor(() => evaluate(`document.querySelector('#context-window-popover').hidden`), "closed over a large cap");
+  assert.equal(windowCommands().length, 5, "opening and closing the popover saves nothing");
   process.stdout.write("Desktop child sessions passed at 1920×1080: switching paints each conversation; task records open read-only and running tasks; briefs lead back to the parent; a record after a running group keeps the reader's place; emoji and interface marks render; held-back history loads by itself; child agents and the context window slider, which ends at the compaction trigger, sit beside the title.\n");
 }
 

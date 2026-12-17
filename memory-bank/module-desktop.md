@@ -1,5 +1,9 @@
 # Module: Electron Desktop
 
+## 2026-12-17 会话上下文细调
+
+标题栏 `contextWindowStops` 在 32,768 与跟随端点之间列出整千值，保留外部精确值，常用值通过原生 datalist 提供刻度和吸附。数值大于百万时显示至千位。窗口弹层宽度 560px，按会话容器限制宽度和锚点位置。保持原来的上限来源、去抖和未收到保存回执时的保护。
+
 ## 2026-12-17 Windows 安装脚本
 
 升级进程检测和桌面快捷方式共用 `scripts/windows/app/powershell-result.mjs`。PowerShell 将 JSON 按 UTF-8 字节直接写入一对 RS / US 分隔符，Node 严格接收唯一一段。升级包在载荷以外带一份辅助程序，便携版随 resources/app 更新。安装元数据允许 UTF-8 BOM，异常指出文件。单文件入口复用同一套源码，临时释放辅助文件，沿用原清单和载荷。

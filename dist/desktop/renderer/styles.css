@@ -724,13 +724,16 @@ select {
 .title-action:disabled { opacity: 0.45; cursor: default; }
 .title-action-icon { display: inline-flex; }
 .title-action .ui-icon { width: 14px; height: 14px; }
-.context-window-control { position: relative; display: flex; }
+.context-window-control { display: flex; }
+#context-window-button { anchor-name: --context-window-button; font-family: var(--font-sans); }
 .context-window-popover {
+  --popover-width: min(560px, calc(100cqi - 2 * var(--conversation-gutter)));
   position: absolute;
-  top: calc(100% + 8px);
-  left: 0;
+  position-anchor: --context-window-button;
+  top: calc(anchor(bottom) + 8px);
+  left: clamp(var(--conversation-gutter), anchor(left), 100% - var(--popover-width) - var(--conversation-gutter));
   z-index: 30;
-  width: 340px;
+  width: var(--popover-width);
   display: grid;
   gap: 10px;
   padding: 14px 16px 13px;
@@ -748,11 +751,11 @@ select {
 }
 .context-window-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .context-window-head strong { color: var(--text); font-size: 13.5px; font-weight: 650; }
-.context-window-head output { color: var(--muted); font: 650 13px/1 var(--font-mono); font-variant-numeric: tabular-nums; }
+.context-window-head output { color: var(--muted); font: 650 14px/1 var(--font-sans); font-variant-numeric: tabular-nums; }
 .context-window-head output.capped { color: var(--accent); }
-#context-window-slider { width: 100%; margin: 2px 0 0; accent-color: var(--accent); cursor: pointer; }
+#context-window-slider { width: 100%; padding: 3px 0; margin: 2px 0 0; accent-color: var(--accent); cursor: pointer; }
 #context-window-slider:disabled { cursor: default; opacity: 0.5; }
-.context-window-scale { display: flex; justify-content: space-between; margin-top: -4px; color: var(--faint); font: 11.5px/1 var(--font-mono); }
+.context-window-scale { display: flex; justify-content: space-between; color: var(--muted); font: 12px/1 var(--font-sans); font-variant-numeric: tabular-nums; }
 .context-window-hint { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.55; }
 .context-window-error { margin: 0; color: var(--rust); font-size: 12.5px; line-height: 1.5; }
 #session-search-button[aria-expanded="true"] { color: var(--accent); background: var(--accent-soft); }

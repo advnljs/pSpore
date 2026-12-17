@@ -126,7 +126,8 @@
                           <strong id="context-window-label">会话上下文窗口</strong>
                           <output id="context-window-value" for="context-window-slider">—</output>
                         </div>
-                        <input id="context-window-slider" type="range" min="0" max="1" step="1" value="1" aria-labelledby="context-window-label" />
+                        <input id="context-window-slider" type="range" min="0" max="1" step="1" value="1" list="context-window-ticks" aria-labelledby="context-window-label" />
+                        <datalist id="context-window-ticks"></datalist>
                         <div class="context-window-scale"><span id="context-window-min-label">32k</span><span id="context-window-max-label">跟随模型</span></div>
                         <p id="context-window-hint" class="context-window-hint"></p>
                         <p id="context-window-error" class="context-window-error" role="alert" hidden></p>

@@ -177,8 +177,8 @@ The desktop app uses the same service as the TUI. It also adds a few things of i
   newest 1,000; older sessions stay saved on disk.
 - **Start a child agent or cap the context window from the title.** Right after the conversation's
   title, **Child agent** starts a child task under that session, and the **Window** button shows the
-  session's context window. Select **Window** to open a slider: let go to apply a smaller cap, or drag
-  to the far right to follow the model again.
+  session's context window. Drag the slider or use the arrow keys to adjust the cap in 1,000-token
+  increments. The far right clears the cap and follows the automatic compaction trigger or the model limit.
 - **Long histories load as you open them.** A conversation that arrives without its messages, which
   can happen in a home with many long sessions, shows that it is loading and fetches its history
   instead of looking empty.

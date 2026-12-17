@@ -1,5 +1,10 @@
 # Overall Progress
 
+## 2026-12-17 17:22 CST — 会话窗口滑块
+
+- 更新 src/desktop/renderer、对应 dist、双语 README 和 test/desktop/child-sessions.mjs。弹层由 340px 加宽至 560px。100k 触发上限下有 69 个位置。
+- 构建通过。Electron 桌面测试在 macOS 的 1920×1080 通过，覆盖 99k 方向键、按住预览、松手保存 66k、回到 64k、最小值和清除上限、外部 72,345、长标题和 1.001M。一次启动被宿主限制到 928 高，测试窗口允许超出屏幕后保留 1080 高断言复验通过。截图 08、09b 已检查。i18n 和 IPC 定向测试 16 项通过，在测试进程补足 Linux 进程起始标记后会话上限持久化和重启集成测试通过。
+
 ## 2026-12-17 17:13 CST — Win10 单文件升级和发行脚本
 
 - d556273 修改 scripts/windows 的进程检测、快捷方式、打包、校验和测试，新增单文件生成器。交付 pSpore-Win10-Upgrade.cmd，SHA-256 为 4008d8748ea2c7c3fdadc0265ca6ef867a77de187078ad2204b4ab1e5a1e2ca8。
