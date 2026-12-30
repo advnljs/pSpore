@@ -55,7 +55,7 @@ import { formatElapsed, presentIndexing } from "./indexing-view.js";
 import { reconcileChildren } from "./dom-reconcile.js";
 import { conversationRows, conversationRowText, isToolMessage, toolCallSummary, type ChildTaskRows, type ConversationRow } from "./conversation.js";
 import { appendMarkdown, createMarkdownSurface } from "./markdown-view.js";
-import { uiIcon } from "./icons.js";
+import { uiIcon, type UiIconName } from "./icons.js";
 import { createSessionSearch } from "./session-search.js";
 import {
   animateMessagesIn,
@@ -107,7 +107,7 @@ let activeApprovalId: string | undefined;
 let renderSequence = 0;
 let settingsOpen = false;
 let savingSettings = false;
-let responsiveMode: "expansive" | "wide" | "compact" | "narrow" | undefined;
+let responsiveMode: "wide" | "compact" | "narrow" | undefined;
 let introPlayed = false;
 let lastConnectionPhase = "";
 let settleTimer: number | undefined;
@@ -741,7 +741,6 @@ function bindStaticActions(): void {
   });
   elements.navigationToggle.addEventListener("click", () => {
     setPanelState("navigation", document.documentElement.dataset["navigation"] !== "open");
-    scheduleResizeReflow();
   });
   elements.inspectorToggle.addEventListener("click", () => {
     if (articles.isOpen()) {
@@ -1050,13 +1049,13 @@ function scheduleResizeReflow(): void {
 const RESIZE_REFLOW_MS = 120;
 
 function syncResponsivePanels(force: boolean): void {
-  // Only a full desktop viewport has room for all three columns; narrower windows keep the conversation dominant.
+  // Start with the conversation even on a wide screen. Open the inspector on demand.
   const width = window.innerWidth;
-  const nextMode = width <= 1_160 ? "narrow" : width <= 1_320 ? "compact" : width < 1_600 ? "wide" : "expansive";
+  const nextMode = width <= 1_160 ? "narrow" : width <= 1_320 ? "compact" : "wide";
   if (!force && nextMode === responsiveMode) return;
   responsiveMode = nextMode;
   setPanelState("navigation", nextMode !== "narrow");
-  setPanelState("inspector", nextMode === "expansive");
+  setPanelState("inspector", false);
 }
 
 function setPanelState(panel: "navigation" | "inspector", open: boolean): void {
@@ -1068,6 +1067,7 @@ function setPanelState(panel: "navigation" | "inspector", open: boolean): void {
     : open ? t("收起检查器") : t("展开检查器");
   button.setAttribute("aria-label", label);
   button.title = label;
+  if (initialized) scheduleResizeReflow();
 }
 
 function selectInspectorTab(selected: InspectorTab): void {
@@ -2181,6 +2181,16 @@ function updateScheduledGroupRow(row: ScheduledGroupRowView, group: SessionListI
   row.toggle.setAttribute("aria-label", label);
 }
 
+const SESSION_MARKS: Readonly<Record<string, { label: string; icon?: UiIconName }>> = {
+  idle: { label: t("空闲") },
+  running: { label: t("运行中"), icon: "spinner" },
+  queued: { label: t("排队中"), icon: "clock" },
+  succeeded: { label: t("已完成"), icon: "check" },
+  failed: { label: t("失败"), icon: "alert" },
+  cancelled: { label: t("已取消"), icon: "close" },
+  budget_exhausted: { label: t("预算已用尽"), icon: "stop" },
+};
+
 function createSessionRow(sessionId: string): SessionRowView {
   const node = element("div", "session-row");
   const select = element("button", "session-item") as HTMLButtonElement;
@@ -2203,11 +2213,10 @@ function createSessionRow(sessionId: string): SessionRowView {
   pinMark.hidden = true;
   const summary = element("small", "session-summary");
   const status = element("span", "session-status-mark");
-  const meta = element("span", "session-meta");
-  meta.append(status);
+  status.setAttribute("role", "img");
   primary.append(name, pinMark);
   copy.append(primary, summary);
-  select.append(element("i", "node-dot"), copy, meta);
+  select.append(status, copy);
   node.append(select);
   return { node, select, name, summary, time, status, pinMark, signature: "" };
 }
@@ -2430,13 +2439,20 @@ function updateSessionButton(row: SessionRowView, session: SessionListItem): voi
   row.summary.textContent = summary ?? "";
   row.summary.title = summary ?? "";
   row.summary.hidden = !summary;
-  row.status.textContent = status;
+  // Keep an active spinner in place across selection changes and live updates.
+  if (row.status.dataset["state"] !== status) {
+    const mark = SESSION_MARKS[status];
+    row.status.dataset["state"] = status;
+    row.status.title = mark?.label ?? status;
+    row.status.setAttribute("aria-label", row.status.title);
+    row.status.replaceChildren(...(mark?.icon ? [uiIcon(mark.icon)] : []));
+  }
   if (createdAt === undefined) {
     row.time.remove();
   } else {
     row.time.textContent = listTime(createdAt);
     row.time.dateTime = createdAt;
-    if (!row.time.parentNode) row.status.before(row.time);
+    if (!row.time.parentNode) row.summary.after(row.time);
   }
 }
 

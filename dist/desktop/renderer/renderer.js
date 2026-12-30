@@ -623,7 +623,6 @@ function bindStaticActions() {
     });
     elements.navigationToggle.addEventListener("click", () => {
         setPanelState("navigation", document.documentElement.dataset["navigation"] !== "open");
-        scheduleResizeReflow();
     });
     elements.inspectorToggle.addEventListener("click", () => {
         if (articles.isOpen()) {
@@ -951,14 +950,14 @@ function scheduleResizeReflow() {
 /** Long enough that a drag settles first, short enough to feel immediate. */
 const RESIZE_REFLOW_MS = 120;
 function syncResponsivePanels(force) {
-    // Only a full desktop viewport has room for all three columns; narrower windows keep the conversation dominant.
+    // Start with the conversation even on a wide screen. Open the inspector on demand.
     const width = window.innerWidth;
-    const nextMode = width <= 1_160 ? "narrow" : width <= 1_320 ? "compact" : width < 1_600 ? "wide" : "expansive";
+    const nextMode = width <= 1_160 ? "narrow" : width <= 1_320 ? "compact" : "wide";
     if (!force && nextMode === responsiveMode)
         return;
     responsiveMode = nextMode;
     setPanelState("navigation", nextMode !== "narrow");
-    setPanelState("inspector", nextMode === "expansive");
+    setPanelState("inspector", false);
 }
 function setPanelState(panel, open) {
     document.documentElement.dataset[panel] = open ? "open" : "closed";
@@ -969,6 +968,8 @@ function setPanelState(panel, open) {
         : open ? t("收起检查器") : t("展开检查器");
     button.setAttribute("aria-label", label);
     button.title = label;
+    if (initialized)
+        scheduleResizeReflow();
 }
 function selectInspectorTab(selected) {
     for (const tab of elements.inspectorTabs) {
@@ -2091,6 +2092,15 @@ function updateScheduledGroupRow(row, group) {
     row.toggle.title = label;
     row.toggle.setAttribute("aria-label", label);
 }
+const SESSION_MARKS = {
+    idle: { label: t("空闲") },
+    running: { label: t("运行中"), icon: "spinner" },
+    queued: { label: t("排队中"), icon: "clock" },
+    succeeded: { label: t("已完成"), icon: "check" },
+    failed: { label: t("失败"), icon: "alert" },
+    cancelled: { label: t("已取消"), icon: "close" },
+    budget_exhausted: { label: t("预算已用尽"), icon: "stop" },
+};
 function createSessionRow(sessionId) {
     const node = element("div", "session-row");
     const select = element("button", "session-item");
@@ -2114,11 +2124,10 @@ function createSessionRow(sessionId) {
     pinMark.hidden = true;
     const summary = element("small", "session-summary");
     const status = element("span", "session-status-mark");
-    const meta = element("span", "session-meta");
-    meta.append(status);
+    status.setAttribute("role", "img");
     primary.append(name, pinMark);
     copy.append(primary, summary);
-    select.append(element("i", "node-dot"), copy, meta);
+    select.append(status, copy);
     node.append(select);
     return { node, select, name, summary, time, status, pinMark, signature: "" };
 }
@@ -2346,7 +2355,14 @@ function updateSessionButton(row, session) {
     row.summary.textContent = summary ?? "";
     row.summary.title = summary ?? "";
     row.summary.hidden = !summary;
-    row.status.textContent = status;
+    // Keep an active spinner in place across selection changes and live updates.
+    if (row.status.dataset["state"] !== status) {
+        const mark = SESSION_MARKS[status];
+        row.status.dataset["state"] = status;
+        row.status.title = mark?.label ?? status;
+        row.status.setAttribute("aria-label", row.status.title);
+        row.status.replaceChildren(...(mark?.icon ? [uiIcon(mark.icon)] : []));
+    }
     if (createdAt === undefined) {
         row.time.remove();
     }
@@ -2354,7 +2370,7 @@ function updateSessionButton(row, session) {
         row.time.textContent = listTime(createdAt);
         row.time.dateTime = createdAt;
         if (!row.time.parentNode)
-            row.status.before(row.time);
+            row.summary.after(row.time);
     }
 }
 function renderConversation(snapshot) {

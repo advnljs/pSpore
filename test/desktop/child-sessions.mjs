@@ -680,10 +680,26 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
   await evaluate(`${get(pinned)}.scrollIntoView({ block: "start" })`);
   assert.equal(await sidebarWidth(), 300);
   assert.ok(await nameFits(), "eight Chinese characters fit beside the pin and timestamp");
+  const chatWidth = () => evaluate("document.querySelector('.conversation').offsetWidth");
+  const wideChat = await chatWidth();
+  assert.equal(await evaluate("document.querySelector('#inspector-panel').offsetWidth"), 0, "inspector starts closed");
+  await click("#inspector-toggle");
+  assert.ok(await chatWidth() < wideChat && await evaluate("document.querySelector('#inspector-panel').offsetWidth > 0"));
+  await click("#inspector-close");
+  assert.equal(await chatWidth(), wideChat, "closing the inspector returns its space to chat");
+  assert.ok(await evaluate(`(() => {
+    const mark = state => document.querySelector('.session-item.' + state + ' .session-status-mark');
+    const spinner = mark('running').querySelector('.ui-icon-spinner');
+    return mark('idle').title === '空闲' && mark('running').getAttribute('aria-label') === '运行中'
+      && mark('succeeded').querySelector('.ui-icon-check') !== null
+      && [...document.querySelectorAll('.session-status-mark')].every(node => !node.textContent && node.offsetWidth > 0)
+      && getComputedStyle(spinner).animationName === (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'none' : 'spin');
+  })()`), "accessible status icons replace text and respect the motion preference");
   assert.ok(await evaluate(`(() => {
     const list = document.querySelector('.sessions-section');
     const long = document.querySelector('.session-name[title^="产品设计"]');
     return list.scrollHeight > list.clientHeight && list.scrollWidth === list.clientWidth
+      && long.clientWidth >= 15 * parseFloat(getComputedStyle(long).fontSize)
       && long.scrollWidth > long.clientWidth && getComputedStyle(long).textOverflow === "ellipsis";
   })()`), "long names truncate within the scrolling rail");
   await shoot("10-session-sidebar");
@@ -691,6 +707,13 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
   win.webContents.sendInputEvent({ type: "mouseMove", ...hover });
   await waitFor(() => evaluate(`getComputedStyle(${get(pinned)}.closest('.session-row').querySelector('.session-rename')).opacity === "1"`), "actions replace the metadata");
   assert.ok(await nameFits(), "row actions leave the pinned name readable");
+  assert.ok(await evaluate(`(() => {
+    const item = ${get(pinned)};
+    const actions = item.nextElementSibling.getBoundingClientRect();
+    return item.querySelector('.session-name').getBoundingClientRect().bottom <= actions.top
+      && item.querySelector('.session-summary').getBoundingClientRect().right <= actions.left;
+  })()`), "actions clear both the title and summary");
+  await shoot("10b-session-actions");
   await evaluate(`(() => { const input = document.querySelector('#composer-input'); input.focus(); input.value = '本地草稿'; input.setSelectionRange(1, 3); })()`);
   const handlePoint = () => evaluate(`(() => {
     const b = document.querySelector('#navigation-resize').getBoundingClientRect();

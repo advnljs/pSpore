@@ -172,6 +172,8 @@ The desktop app uses the same service as the TUI. It also adds a few things of i
   inside folded tool steps.
 - **Resize the session sidebar** by dragging its right edge or focusing the divider and using the
   left and right arrow keys. The app remembers the width. Double-click the divider to reset it.
+  Hover over the icon beside a session to check its status. The inspector starts closed. Use the
+  top bar to open it.
 - **Rename and pin sessions** using the controls on each root session row. Pinned sessions appear
   first. Context compaction can update the session's automatic title and preserves names you set.
 - **Keep as many sessions as you like.** The service loads pinned sessions and the 50 most

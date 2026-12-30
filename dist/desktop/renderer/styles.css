@@ -545,8 +545,17 @@ kbd .ui-icon { width: 12px; height: 12px; vertical-align: -2px; }
 }
 .session-row.arming .session-action:not(.session-delete) { display: none; }
 .session-pin-mark { display: inline-flex; flex: none; color: var(--accent); }
-.session-row:has(.session-delete:not(:disabled)):is(:hover, :focus-within, .arming) .session-meta { display: none; }
-.session-row:has(.session-delete:not(:disabled)):is(:hover, :focus-within, .arming) .session-item { padding-right: 90px; }
+/* The actions replace the date on the second line. The title never moves. */
+.session-row:has(.session-time, .session-summary:not([hidden])) .session-actions {
+  top: auto;
+  bottom: 3px;
+  transform: none;
+}
+.session-row:has(.session-delete:not(:disabled)):is(:hover, :focus-within, .arming) {
+  .session-summary:not([hidden]) { margin-right: 84px; }
+  .session-summary:not([hidden]) + .session-time { display: none; }
+  .session-primary:has(+ .session-summary[hidden]:last-child) { margin-right: 84px; }
+}
 .session-row:has(.agent-row-options) .session-item { padding-right: 38px; }
 .agent-row-options { position: absolute; top: 50%; right: 7px; transform: translateY(-50%); }
 .agent-options-trigger,
@@ -607,7 +616,7 @@ kbd .ui-icon { width: 12px; height: 12px; vertical-align: -2px; }
   width: 100%;
   min-height: 52px;
   display: grid;
-  grid-template-columns: 7px minmax(0, 1fr) auto;
+  grid-template-columns: 12px minmax(0, 1fr);
   align-items: center;
   gap: 7px;
   padding: 9px 8px 9px var(--indent);
@@ -631,27 +640,50 @@ kbd .ui-icon { width: 12px; height: 12px; vertical-align: -2px; }
   border-bottom: 1px solid var(--border-strong);
   border-bottom-left-radius: 7px;
 }
-.session-item .node-dot { position: relative; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); transition: background-color 150ms var(--motion-out); }
-.session-item.running .node-dot { background: var(--live); }
-.session-item.running .node-dot::after { content: ""; position: absolute; inset: -4px; border: 1px solid var(--live); border-radius: 50%; animation: spore-pulse 2.6s var(--motion-out) infinite; }
-.session-item.failed .node-dot { background: var(--rust); }
-.session-item .session-copy { min-width: 0; }
+.session-status-mark {
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 16px;
+  color: var(--muted);
+}
+.session-status-mark:empty::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+.session-status-mark .ui-icon { width: 14px; height: 14px; stroke-width: 2.5; }
+.session-item.running .session-status-mark { color: var(--live); }
+.session-item.failed .session-status-mark { color: var(--rust); }
+.session-item.budget_exhausted .session-status-mark { color: var(--honey); }
+@media (prefers-reduced-motion: no-preference) {
+  .session-status-mark .ui-icon-spinner { animation: spin 1s linear infinite; }
+}
+.session-item .session-copy {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  row-gap: 6px;
+}
 .session-item .session-name,
 .session-item .session-summary:not([hidden]) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-item .session-primary {
+  grid-column: 1 / -1;
   display: flex;
   align-items: center;
   gap: 5px;
 }
 .session-item .session-name { min-width: 0; font: 650 14px/1.3 var(--font-sans); }
-.session-item .session-meta { display: grid; justify-items: end; gap: 6px; }
 .session-item .session-time {
   color: var(--faint);
-  font: 400 11.5px/1.2 var(--font-sans);
+  font: 400 11.5px/16px var(--font-sans);
   font-variant-numeric: tabular-nums;
 }
-.session-item .session-summary { margin-top: 5px; color: var(--muted); font-size: 12px; }
-.session-item .session-status-mark { color: var(--faint); font: 11px/1 var(--font-mono); letter-spacing: 0.06em; }
+.session-summary:not([hidden]) + .session-time { margin-left: 8px; }
+.session-item .session-summary { color: var(--muted); font-size: 12px; line-height: 16px; }
 /* Sessions opened by scheduled runs fold under one header. */
 .session-group-row { position: relative; }
 .session-group {
@@ -680,8 +712,6 @@ kbd .ui-icon { width: 12px; height: 12px; vertical-align: -2px; }
 .session-group-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-group-count { color: var(--faint); font: 600 11px/1 var(--font-mono); font-variant-numeric: tabular-nums; }
 .session-item[data-group="scheduled"] { --indent: calc(23px + var(--session-depth, 0) * 14px); }
-.session-item.running .session-status-mark { color: var(--live); }
-.session-item.failed .session-status-mark { color: var(--rust); }
 
 .rail-summary { flex: 0 0 auto; padding: 4px 14px 14px; }
 .rail-summary .subsection-heading { margin: 0 0 9px; }

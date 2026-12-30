@@ -889,6 +889,10 @@ async function runSmoke(
     "document.querySelector('#run-activity')?.hidden === true",
   );
   if (fixture) {
+    // Open the inspector explicitly for the live activity and three-column resize probes.
+    await waitForRenderer(target, "document.querySelector('#inspector-toggle')?.getAttribute('aria-expanded') === 'false' && document.querySelector('#inspector-panel')?.offsetWidth === 0", 5_000);
+    await target.webContents.executeJavaScript("document.querySelector('#inspector-toggle').click()");
+    await waitForRenderer(target, "document.querySelector('#inspector-panel')?.offsetWidth > 0", 5_000);
     const base = daemonBridge.bootstrap();
     const cursors = { ...base.cursors, "desktop-smoke": 10 };
     fixtureState = createDesktopSmokeState(base.snapshot, false);
@@ -1366,6 +1370,7 @@ async function runSmoke(
   await waitForRenderer(target, "document.querySelector('#settings-overlay')?.hidden === true", 2_000);
   await target.webContents.executeJavaScript("document.activeElement?.blur()");
 
+  if (fixture) await target.webContents.executeJavaScript("document.querySelector('#inspector-close').click()");
   target.setContentSize(1_440, 900);
   await settlePaint();
   const mediumLayout = await readResponsiveLayout(target);
