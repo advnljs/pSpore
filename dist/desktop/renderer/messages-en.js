@@ -117,6 +117,8 @@ export const EN_MESSAGES = Object.freeze({
     "移除引用 {value}": "Remove reference {value}",
     "收起会话栏": "Collapse sessions",
     "展开会话栏": "Expand sessions",
+    "调整会话栏宽度": "Resize the session sidebar",
+    "拖动或用左右方向键调整会话栏宽度，双击恢复默认宽度": "Drag or use the left and right arrow keys to resize the sidebar. Double-click to reset.",
     "收起检查器": "Collapse inspector",
     "展开检查器": "Expand inspector",
     "读取设置中…": "Loading settings…",

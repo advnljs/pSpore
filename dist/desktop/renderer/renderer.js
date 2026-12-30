@@ -12,6 +12,7 @@ import { DAEMON_NOT_CONNECTED_MESSAGE, } from "../ipc-contract.js";
 import { composeMessageWithFileReferences, composerFileReference, composerFileReferenceName, mergeComposerFileReferences, } from "./composer-file-references.js";
 import { parseArticleReceipt } from "../../articles/receipt.js";
 import { ArticlePanel } from "./article-panel.js";
+import { bindNavigationResize } from "./navigation-resize.js";
 import { CompactionPanel, compactionNotNeeded } from "./compaction-panel.js";
 import { formatElapsed, presentIndexing } from "./indexing-view.js";
 import { reconcileChildren } from "./dom-reconcile.js";
@@ -535,6 +536,10 @@ function playIntroOnce() {
     introChoreography(elements.topbar, [elements.navigationPanel, elements.conversationPanel, elements.inspectorPanel]);
 }
 function bindStaticActions() {
+    bindNavigationResize(byId("main-workspace"), byId("navigation-resize"), () => {
+        articles.relayout();
+        scheduleResizeReflow();
+    });
     elements.sessionSpawnButton.querySelector(".title-action-icon")?.append(uiIcon("spawn"));
     elements.sessionSpawnButton.addEventListener("click", () => openAgentCompose(contextWindowOwner(store.snapshot())));
     elements.contextWindowButton.addEventListener("click", () => {
@@ -618,6 +623,7 @@ function bindStaticActions() {
     });
     elements.navigationToggle.addEventListener("click", () => {
         setPanelState("navigation", document.documentElement.dataset["navigation"] !== "open");
+        scheduleResizeReflow();
     });
     elements.inspectorToggle.addEventListener("click", () => {
         if (articles.isOpen()) {
@@ -2108,9 +2114,11 @@ function createSessionRow(sessionId) {
     pinMark.hidden = true;
     const summary = element("small", "session-summary");
     const status = element("span", "session-status-mark");
+    const meta = element("span", "session-meta");
+    meta.append(status);
     primary.append(name, pinMark);
     copy.append(primary, summary);
-    select.append(element("i", "node-dot"), copy, status);
+    select.append(element("i", "node-dot"), copy, meta);
     node.append(select);
     return { node, select, name, summary, time, status, pinMark, signature: "" };
 }
@@ -2346,7 +2354,7 @@ function updateSessionButton(row, session) {
         row.time.textContent = listTime(createdAt);
         row.time.dateTime = createdAt;
         if (!row.time.parentNode)
-            row.pinMark.after(row.time);
+            row.status.before(row.time);
     }
 }
 function renderConversation(snapshot) {

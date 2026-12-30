@@ -145,9 +145,17 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
   }));
   ipcMain.handle("fixture:selection", (_, id) => { reports.push(id); });
   const dispatched = [];
+  let hasArticle = false;
   const refuseTranscript = new Set(["session-epsilon"]);
   ipcMain.handle("fixture:dispatch", (_, command) => {
     dispatched.push(command);
+    if (hasArticle && command.action === "article.list" && command.sessionId === parentId) {
+      return { articles: [{ id: "plan", title: "项目进度" }] };
+    }
+    if (command.action === "article.get") {
+      const text = "## 进度安排\n\n本周完成需求核对，下周评审。";
+      return { title: "项目进度", version: 1, text, offset: 0, length: text.length };
+    }
     if (command.action !== "session.transcript") return [];
     if (refuseTranscript.delete(command.sessionId)) throw new Error("transcript temporarily unavailable");
     const all = histories[command.sessionId];
@@ -651,6 +659,83 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
   await key("Escape");
   await waitFor(() => evaluate(`document.querySelector('#context-window-popover').hidden`), "closed over a large cap");
   assert.equal(windowCommands().length, 5, "opening and closing the popover saves nothing");
+
+  // Exercise the actual split handle, including a pinned name, a full date and a scrollbar.
+  const title = "季度项目进度汇总";
+  const root = kernel.sessions[parentId];
+  Object.assign(root.rootSession, { title, pinned: true, createdAt: "2023-10-16T08:00:00.000Z" });
+  root.compactionSummary = "核对交付日期与下一步安排";
+  for (let i = 1; i <= 16; i++) {
+    const id = `sidebar-${i}`;
+    kernel.sessions[id] = rootView(id, `产品设计评审记录与需求优先级调整方案（第 ${i} 版）`, [], "2023-07-06T07:00:00.000Z");
+  }
+  publish("idle");
+  const pinned = row(title);
+  const sidebarWidth = () => evaluate("document.querySelector('#navigation-panel').offsetWidth");
+  const nameFits = () => evaluate(`(() => {
+    const name = ${get(pinned)}.querySelector('.session-name');
+    return name.clientWidth > 0 && name.scrollWidth <= name.clientWidth;
+  })()`);
+  await waitFor(() => exists(pinned), "eight-character session title");
+  await evaluate(`${get(pinned)}.scrollIntoView({ block: "start" })`);
+  assert.equal(await sidebarWidth(), 300);
+  assert.ok(await nameFits(), "eight Chinese characters fit beside the pin and timestamp");
+  assert.ok(await evaluate(`(() => {
+    const list = document.querySelector('.sessions-section');
+    const long = document.querySelector('.session-name[title^="产品设计"]');
+    return list.scrollHeight > list.clientHeight && list.scrollWidth === list.clientWidth
+      && long.scrollWidth > long.clientWidth && getComputedStyle(long).textOverflow === "ellipsis";
+  })()`), "long names truncate within the scrolling rail");
+  await shoot("10-session-sidebar");
+  const hover = await evaluate(`(() => { const b = ${get(pinned)}.getBoundingClientRect(); return { x: Math.round(b.left + 60), y: Math.round(b.top + b.height / 2) }; })()`);
+  win.webContents.sendInputEvent({ type: "mouseMove", ...hover });
+  await waitFor(() => evaluate(`getComputedStyle(${get(pinned)}.closest('.session-row').querySelector('.session-rename')).opacity === "1"`), "actions replace the metadata");
+  assert.ok(await nameFits(), "row actions leave the pinned name readable");
+  await evaluate(`(() => { const input = document.querySelector('#composer-input'); input.focus(); input.value = '本地草稿'; input.setSelectionRange(1, 3); })()`);
+  const handlePoint = () => evaluate(`(() => {
+    const b = document.querySelector('#navigation-resize').getBoundingClientRect();
+    return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) };
+  })()`);
+  const dragPoint = await handlePoint();
+  win.webContents.sendInputEvent({ type: "mouseDown", button: "left", clickCount: 1, ...dragPoint });
+  win.webContents.sendInputEvent({ type: "mouseMove", button: "left", ...dragPoint, x: dragPoint.x + 80 });
+  win.webContents.sendInputEvent({ type: "mouseUp", button: "left", clickCount: 1, ...dragPoint, x: dragPoint.x + 80 });
+  await waitFor(async () => await sidebarWidth() === 380, "drag past the divider");
+  assert.deepEqual(await evaluate(`(() => { const input = document.activeElement; return [input.value, input.selectionStart, input.selectionEnd]; })()`), ["本地草稿", 1, 3]);
+  await click("#navigation-toggle");
+  assert.equal(await sidebarWidth(), 0);
+  assert.equal(await evaluate("document.querySelector('#navigation-resize').offsetWidth"), 0);
+  await click("#navigation-toggle");
+  assert.equal(await sidebarWidth(), 380);
+  hasArticle = true;
+  await win.loadFile(join(contents, "desktop/renderer/index.html"));
+  await waitFor(() => evaluate('document.documentElement.dataset.ready === "true"'), "sidebar reload");
+  assert.equal(await sidebarWidth(), 380, "width persisted after reload");
+  await click("#open-article-button");
+  const balanced = () => evaluate(`(() => {
+    const chat = document.querySelector('.conversation').getBoundingClientRect();
+    const article = document.querySelector('#article-panel').getBoundingClientRect();
+    return Math.abs(chat.width - article.width) <= 1 && chat.right < article.left && article.right <= innerWidth;
+  })()`);
+  await waitFor(balanced, "document opens beside chat");
+  await evaluate("document.querySelector('#navigation-resize').focus()");
+  await key("Right");
+  await waitFor(async () => await sidebarWidth() === 396, "sidebar keyboard step");
+  await key("Home");
+  await waitFor(async () => await sidebarWidth() === 248, "minimum sidebar width");
+  await key("End");
+  await waitFor(async () => await sidebarWidth() === 432, "maximum sidebar width");
+  assert.ok(await balanced(), "resizing the sidebar keeps the document split");
+  await click("#theme-toggle");
+  await shoot("11-wide-sidebar-and-document");
+  const reset = await handlePoint();
+  for (const clickCount of [1, 2]) {
+    win.webContents.sendInputEvent({ type: "mouseDown", button: "left", clickCount, ...reset });
+    win.webContents.sendInputEvent({ type: "mouseUp", button: "left", clickCount, ...reset });
+  }
+  await waitFor(async () => await sidebarWidth() === 300, "double-click resets the sidebar");
+  assert.ok(await balanced(), "reset keeps the document split");
+  process.stdout.write("Session sidebar passed at 1920×1080 with a pinned eight-character title, drag, reload, keyboard, document split and reset.\n");
   process.stdout.write("Desktop child sessions passed at 1920×1080: switching paints each conversation; task records open read-only and running tasks; briefs lead back to the parent; a record after a running group keeps the reader's place; emoji and interface marks render; held-back history loads by itself; child agents and the context window slider, which ends at the compaction trigger, sit beside the title.\n");
 }
 

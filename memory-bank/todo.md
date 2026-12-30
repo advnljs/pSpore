@@ -1,9 +1,13 @@
 # Todo
 
+## 2026-12-30 会话栏 0.1.84
+
+- P0 / 进行中。核验 Linux CI、Windows 与 ARM64 构建、公开 GitHub Release，之后发布同版本 npm 并从 registry 全新安装验证。npm 登录需要网页授权。
+
 ## 2026-12-17 V3 与后续版本
 
 - P1 / 待 Windows 现场复验。只用 V3。验证旧机 certutil、CMD、Windows Script Host 和 WMI 的完整流程以及图形升级失败后的准确报错。不要按 ANOMALY 字样推断系统中一定安装了哪种软件。快捷方式仍需在该机复核。
-- P1 / 待下次发版。合入 codex/win10-install-compat 的安装脚本与滑块改动，执行完整检查，先发 GitHub 再发同版本 npm 并实装。
+- 已纳入 0.1.84 候选。codex/win10-install-compat 的安装脚本与滑块改动随会话栏一起验证。
 
 ## 2026-12-17 Windows 兼容升级
 

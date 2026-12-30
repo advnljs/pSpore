@@ -1,5 +1,7 @@
 # Project Navigation
 
+桌面会话栏宽度由 `src/desktop/renderer/navigation-resize.ts` 管理，分隔条与列表布局见同目录的 `index.html`、`styles.css` 和 `renderer.ts`。构建后执行 `node test/desktop/child-sessions.mjs --compiled-dir dist`，设 `PSPORE_DESKTOP_SHOTS` 到已有目录可查看截图 10、11。
+
 Windows 单文件升级入口用 `node scripts/windows/build-compat-upgrade.mjs OUTPUT.cmd` 生成，指定新文件，放在原 Windows x64 升级包的 overlay-manifest.json 旁双击。用 `node --test scripts/windows/*.test.mjs` 和 `npm run package:windows` 检查。
 
 历史工具调用兼容性见 `src/pi/pi-runtime-adapter.ts` 的 `toRuntimeMessage` 和 `src/desktop/validation.ts` 的 `validateMessageDetails`。在 Linux 上运行 `node --import tsx --test test/integration/session-tool-history.test.ts test/integration/desktop-daemon-bridge.test.ts test/unit/protocol-limits.test.ts` 检查启动、按需打开及旧后台兼容。
