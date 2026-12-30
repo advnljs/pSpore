@@ -24,7 +24,8 @@ export function createDesktopSmokeState(base: KernelState | null, includeApprova
     },
     {
       role: "assistant",
-      text: "长代码块会在自身容器中滚动，不会撑破会话布局：\n\n```ts\nexport async function reconcileAuthoritativeSnapshot(snapshot: KernelState, cursor: number): Promise<void> {\n  const deliberatelyLongIdentifierForHorizontalOverflowVerification = snapshot.sessions['main']?.messages.map((message) => message.text).join(' → ');\n  await commit({ snapshot, cursor, deliberatelyLongIdentifierForHorizontalOverflowVerification });\n}\n```\n\n接下来等待子 Agent 汇总资源信任检查。",
+      // Exercise horizontal scrolling even at 1920px with the inspector closed.
+      text: "长代码块会在自身容器中滚动，不会撑破会话布局：\n\n```ts\nexport async function reconcileAuthoritativeSnapshot(snapshot: KernelState, cursor: number): Promise<void> {\n  const deliberatelyLongIdentifierForHorizontalOverflowVerification = snapshot.sessions['main']?.messages.filter((message) => message.role === 'assistant' || message.role === 'user').map((message, index) => [index, message.role, message.text].join(' ')).join(' → ');\n  await commit({ snapshot, cursor, deliberatelyLongIdentifierForHorizontalOverflowVerification });\n}\n```\n\n接下来等待子 Agent 汇总资源信任检查。",
     },
     { role: "user", text: "同时确认 MCP 不会在启动时被提前连接。" },
     { role: "assistant", text: "已确认：MCP 保持 idle，只会在 discover、ping 或实际调用时按需连接；不受信配置会 fail closed。" },
