@@ -1067,9 +1067,12 @@ export class PiRuntimeAdapter implements AgentRuntimePort {
             : {}),
         },
       });
-      // Turn retries and summarization both use the wrapped model call. Avoid
-      // stacking Pi's exponential backoff on top of pSpore's fixed schedule.
-      services.settingsManager.applyOverrides({ retry: { enabled: false } });
+      services.settingsManager.applyOverrides({
+        // Drain direct inputs together at the next poll. Leave follow-ups on their own schedule.
+        steeringMode: "all",
+        // The wrapped model call already handles retries for turns and summaries.
+        retry: { enabled: false },
+      });
       const refresh = spec.authorization === undefined ? spec.refreshPinnedMemory : undefined;
       let activeFiles = contextFiles;
       let agentsFiles = contextFiles.map(({ path, content }) => ({ path, content }));

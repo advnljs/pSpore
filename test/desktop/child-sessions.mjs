@@ -665,9 +665,11 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
   const root = kernel.sessions[parentId];
   Object.assign(root.rootSession, { title, pinned: true, createdAt: "2023-10-16T08:00:00.000Z" });
   root.compactionSummary = "核对交付日期与下一步安排";
+  // Force overflow even on minimal Linux images with narrow fallback glyphs.
+  const longTitle = "产品设计评审记录与需求优先级调整方案 · Quarterly product planning and release readiness review";
   for (let i = 1; i <= 16; i++) {
     const id = `sidebar-${i}`;
-    kernel.sessions[id] = rootView(id, `产品设计评审记录与需求优先级调整方案（第 ${i} 版）`, [], "2023-07-06T07:00:00.000Z");
+    kernel.sessions[id] = rootView(id, `${longTitle}（第 ${i} 版）`, [], "2023-07-06T07:00:00.000Z");
   }
   publish("idle");
   const pinned = row(title);
@@ -684,9 +686,9 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
   const wideChat = await chatWidth();
   assert.equal(await evaluate("document.querySelector('#inspector-panel').offsetWidth"), 0, "inspector starts closed");
   await click("#inspector-toggle");
-  assert.ok(await chatWidth() < wideChat && await evaluate("document.querySelector('#inspector-panel').offsetWidth > 0"));
+  await waitFor(async () => await chatWidth() < wideChat && await evaluate("document.querySelector('#inspector-panel').offsetWidth > 0"), "inspector opens beside chat");
   await click("#inspector-close");
-  assert.equal(await chatWidth(), wideChat, "closing the inspector returns its space to chat");
+  await waitFor(async () => await chatWidth() === wideChat, "closing the inspector returns its space to chat");
   assert.ok(await evaluate(`(() => {
     const mark = state => document.querySelector('.session-item.' + state + ' .session-status-mark');
     const spinner = mark('running').querySelector('.ui-icon-spinner');
@@ -695,13 +697,18 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
       && [...document.querySelectorAll('.session-status-mark')].every(node => !node.textContent && node.offsetWidth > 0)
       && getComputedStyle(spinner).animationName === (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'none' : 'spin');
   })()`), "accessible status icons replace text and respect the motion preference");
-  assert.ok(await evaluate(`(() => {
+  const rail = await evaluate(`(() => {
     const list = document.querySelector('.sessions-section');
     const long = document.querySelector('.session-name[title^="产品设计"]');
-    return list.scrollHeight > list.clientHeight && list.scrollWidth === list.clientWidth
-      && long.clientWidth >= 15 * parseFloat(getComputedStyle(long).fontSize)
-      && long.scrollWidth > long.clientWidth && getComputedStyle(long).textOverflow === "ellipsis";
-  })()`), "long names truncate within the scrolling rail");
+    return { vertical: list.scrollHeight - list.clientHeight, horizontal: list.scrollWidth - list.clientWidth,
+      titleWidth: long.clientWidth, textWidth: long.scrollWidth, fontSize: parseFloat(getComputedStyle(long).fontSize),
+      overflow: getComputedStyle(long).textOverflow };
+  })()`);
+  assert.ok(rail.vertical > 0, "long list scrolls vertically");
+  assert.equal(rail.horizontal, 0, "the sidebar never scrolls horizontally");
+  assert.ok(rail.titleWidth >= 15 * rail.fontSize, `title space: ${JSON.stringify(rail)}`);
+  assert.ok(rail.textWidth > rail.titleWidth, `long title exceeds available width: ${JSON.stringify(rail)}`);
+  assert.equal(rail.overflow, "ellipsis");
   await shoot("10-session-sidebar");
   const hover = await evaluate(`(() => { const b = ${get(pinned)}.getBoundingClientRect(); return { x: Math.round(b.left + 60), y: Math.round(b.top + b.height / 2) }; })()`);
   win.webContents.sendInputEvent({ type: "mouseMove", ...hover });
@@ -726,10 +733,10 @@ async function exerciseRenderer(BrowserWindow, ipcMain, contents, scratch) {
   await waitFor(async () => await sidebarWidth() === 380, "drag past the divider");
   assert.deepEqual(await evaluate(`(() => { const input = document.activeElement; return [input.value, input.selectionStart, input.selectionEnd]; })()`), ["本地草稿", 1, 3]);
   await click("#navigation-toggle");
-  assert.equal(await sidebarWidth(), 0);
+  await waitFor(async () => await sidebarWidth() === 0, "sidebar collapses");
   assert.equal(await evaluate("document.querySelector('#navigation-resize').offsetWidth"), 0);
   await click("#navigation-toggle");
-  assert.equal(await sidebarWidth(), 380);
+  await waitFor(async () => await sidebarWidth() === 380, "sidebar reopens at its previous width");
   hasArticle = true;
   await win.loadFile(join(contents, "desktop/renderer/index.html"));
   await waitFor(() => evaluate('document.documentElement.dataset.ready === "true"'), "sidebar reload");

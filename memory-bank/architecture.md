@@ -1,5 +1,9 @@
 # Architecture
 
+## 2026-12-30 消息调度
+
+Pi 会话创建时仅覆盖引导队列的取出方式为 `steeringMode: "all"`，继续沿用 Pi 的普通队列策略。无需合并消息正文或更改客户端、协议、持久化格式。已进入同一次模型请求的多条消息仍各有身份。
+
 ## 2026-12-30 会话栏布局
 
 桌面渲染器用 `--navigation-width` 同步网格首列与分隔条位置，复用文稿最小宽度和对话最小宽度。尺寸变化调用 `ArticlePanel.relayout()` 和会话虚拟列表的延迟重排。首选宽度只存于桌面 `localStorage` 的 `pspore.desktop.navigationWidth`，窗口变窄时临时限宽。右侧检查器按需打开，窗口放大时不自动占用对话区。Daemon、协议与会话数据保持不变。

@@ -1,5 +1,11 @@
 # Overall Progress
 
+## 2026-12-30 15:55 CST — 多条引导同轮交付，普通队列维持逐条处理
+
+- 在 `src/pi/pi-runtime-adapter.ts` 和对应 dist 中将 Pi 的 steeringMode 设为 all，更新中英文 README。新增工具执行中混合排队的契约测试，修改前 3 条直接发送与 2 条普通消息会触发 5 次后续请求，修改后为 3 次。对照模型实际输入和回复关联 ID，确认提升的消息按序参与，同轮消息仍各自独立，普通队列按顺序逐条交付。
+- e461af2 的 x64 全量检查通过，但 ARM64 的 Electron 长标题组合断言失败，未建 tag。更新 `test/desktop/child-sessions.mjs`，加长溢出样例，逐项检查标题宽度、截断和滚动，异步等待开合布局。Mac Electron 1920×1080 复验通过。
+- `npm run typecheck`、`npm run build` 和 11 项定向用例通过。macOS 以 realpath 解析 TMPDIR 后运行时契约 78/78 通过。原环境 `npm run check` 615 通过、84 失败、18 跳过，失败项与 68d0be4 完全相同。Linux 全量、桌面发行和 npm 发布仍待验证。
+
 ## 2026-12-30 15:45 CST — 宽对话区的代码滚动验证
 
 - 7dee638 的 Linux x64 全量 702 通过、14 跳过。ARM64 首轮 MCP 用例未及时到达 ready，重跑通过全量测试，Electron 验收在长代码滚动断言失败，发行在建 tag 前停止。该提交的 npm 候选已用隔离 Linux 通过双 CLI 和 Daemon 实装，未发布。后续候选需重新打包验收。

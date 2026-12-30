@@ -1,5 +1,9 @@
 # Module: Kernel Runtime
 
+## 2026-12-30 多条直接发送
+
+`src/pi/pi-runtime-adapter.ts` 构造 Pi 服务时用 `applyOverrides` 令同一次轮询取出全部待发 steer，保留每条 user 消息。首条命令由回复的 `correlationId` 关联，其余由 `payload.relatedPromptIds` 关联。普通消息仍用 Pi 的 follow-up 队列，默认逐条取出。通过桌面「直接发送消息」或 TUI `/send-now N` 提前的消息按进入 steer 的顺序参与同一轮。
+
 ## 2026-12-17 旧记录中的不完整工具调用
 
 `toRuntimeMessage` 对历史分支、分页、快照和实时完成事件使用相同的展示规则。只有 ID 和名称都含有效文字的工具调用才生成卡片。结果中空白的关联字段单独省略，保留正文、错误标志和有效字段。不会猜测工具对应关系、重放工具或重写原始消息。

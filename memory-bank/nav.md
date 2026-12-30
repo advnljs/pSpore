@@ -1,5 +1,7 @@
 # Project Navigation
 
+直接发送与普通队列的混合调度由 `src/pi/pi-runtime-adapter.ts` 管理。定向验证用 `node --import tsx --test --test-name-pattern='steer|follow-up|pending messages|queued' test/contract/pi-runtime-adapter.test.ts`。
+
 桌面会话栏宽度由 `src/desktop/renderer/navigation-resize.ts` 管理，分隔条与列表布局见同目录的 `index.html`、`styles.css` 和 `renderer.ts`。构建后执行 `node test/desktop/child-sessions.mjs --compiled-dir dist`，设 `PSPORE_DESKTOP_SHOTS` 到已有目录可查看截图 10、11。
 
 Windows 单文件升级入口用 `node scripts/windows/build-compat-upgrade.mjs OUTPUT.cmd` 生成，指定新文件，放在原 Windows x64 升级包的 overlay-manifest.json 旁双击。用 `node --test scripts/windows/*.test.mjs` 和 `npm run package:windows` 检查。
