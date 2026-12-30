@@ -646,6 +646,54 @@ describe("PiRuntimeAdapter contract against Pi v0.84.1", () => {
     assert.equal(messages.at(-1)?.text, "after-follow-up");
   });
 
+  test("delivers pending steers together at the next tool boundary and follow-ups one at a time", { timeout: 8_000 }, async () => {
+    let started!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => { started = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const tool = defineTool({
+      name: "steer_gate", label: "Steer gate", description: "Wait for input", parameters: Type.Object({}),
+      execute: async () => {
+        started();
+        await held;
+        return { content: [{ type: "text" as const, text: "ready" }], details: undefined };
+      },
+    });
+    const { adapter, faux, root } = await fixture({ createTools: () => [tool] });
+    const requests: string[][] = [];
+    const respond: Parameters<typeof faux.setResponses>[0][number] = (context) => {
+      requests.push(context.messages.filter((message) => message.role === "user").map(({ content }) =>
+        typeof content === "string" ? content : content.map((part) => part.type === "text" ? part.text : "").join("")));
+      return fauxAssistantMessage(`reply ${requests.length}`);
+    };
+    faux.setResponses([fauxAssistantMessage(fauxToolCall(tool.name, {}), { stopReason: "toolUse" }),
+      respond, respond, respond, respond, respond]);
+    await adapter.create({ ...spec(root), enabledTools: [tool.name] });
+    const events: RuntimeEvent[] = [];
+    adapter.subscribe("main", (event) => events.push(event));
+    await adapter.prompt("main", "start");
+    await entered;
+    try {
+      await adapter.followUp("main", "queue A", "q1", "user");
+      await adapter.followUp("main", "promoted", "s2", "user");
+      await adapter.followUp("main", "queue B", "q2", "user");
+      await adapter.steer("main", "steer A", "s1", "user");
+      await adapter.promoteFollowUp("main", 1);
+      await adapter.steer("main", "steer B", "s3", "user");
+      assert.deepEqual(adapter.snapshot("main").queue, {
+        steering: ["steer A", "promoted", "steer B"], followUp: ["queue A", "queue B"],
+      });
+    } finally { release(); }
+    await adapter.waitForIdle("main");
+    const direct = ["start", "steer A", "promoted", "steer B"];
+    assert.deepEqual(requests, [direct, [...direct, "queue A"], [...direct, "queue A", "queue B"]]);
+    const replies = events.filter(({ type, payload }) => type === "transcript.item.finished"
+      && (payload["item"] as { role: string }).role === "assistant");
+    assert.deepEqual(replies.slice(1).map(({ correlationId, payload }) => [correlationId, payload["relatedPromptIds"]]),
+      [["s1", ["s2", "s3"]], ["q1", undefined], ["q2", undefined]]);
+    assert.deepEqual(adapter.snapshot("main").queue, { steering: [], followUp: [] });
+  });
+
   test("promotes one queued follow-up for direct delivery without duplicating it", async () => {
     const { adapter, faux, root } = await fixture({ tokensPerSecond: 120 });
     faux.setResponses([

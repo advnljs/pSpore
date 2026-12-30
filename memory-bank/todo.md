@@ -1,6 +1,6 @@
 # Todo
 
-## 2026-12-30 会话栏 0.1.84
+## 2026-12-30 会话栏与直接发送 0.1.84
 
 - P0 / 进行中。核验 Linux CI、Windows 与 ARM64 构建、公开 GitHub Release，之后发布同版本 npm 并从 registry 全新安装验证。npm 登录需要网页授权。
 

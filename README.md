@@ -282,9 +282,9 @@ p-spore help                       # every command
 
 - **Sessions** are saved and restored when the service restarts. Create one with `＋` in the desktop
   app, or with `/new [TITLE]` and `/select ID` in the TUI.
-- **Messages sent while a session is busy** wait in a queue, marked `继续排队` ("queued"). Choose
-  `直接发送消息` ("send now") in the desktop app or `/send-now N` in the TUI to send one at the next
-  safe point instead of waiting.
+- **Messages sent while a session is busy** wait in a queue and run one at a time. Choose
+  `直接发送消息` ("send now") in the desktop app or `/send-now N` in the TUI to move a message ahead.
+  At the next safe point, the model receives all pending “send now” messages together in order.
 - **Cancel pending messages** with the `Cancel` button next to a queued or send-now message. Messages already delivered to the model are no longer in the queue.
 - **Documents.** The built-in `document` tool reads `.docx`/`.doc`, `.xlsx`/`.xls`, `.pptx`/`.ppt`,
   PDF and text files. It recognizes the format from the file's contents, so a renamed file still

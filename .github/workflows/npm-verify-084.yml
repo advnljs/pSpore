@@ -29,7 +29,7 @@ jobs:
           git archive HEAD package.json README.md LICENSE dist | tar -x -C "$stage"
           npm pack "$stage" --ignore-scripts --pack-destination "$output" --json > "$output/pack.json"
           artifact="$output/p-spore-0.1.84.tgz"
-          printf '%s  %s\n' 'f4435fb90606cd65c9ebb2086bf92c8a72a2c2b55077443cd20a0436bd9d388c' "$artifact" | sha256sum --check
+          printf '%s  %s\n' 'e1663bd25b703a12bad83a97b4b16a304756497f6a54cacff4f1aedc2c7190da' "$artifact" | sha256sum --check
           python3 - "$stage" "$artifact" <<'PY'
           import pathlib, sys, tarfile
           stage = pathlib.Path(sys.argv[1])
